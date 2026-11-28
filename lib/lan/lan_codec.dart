@@ -117,3 +117,6 @@ const int lanCloseRevoked = 4403;
 
 /// تعذّر التحقق من ترخيص الطرفية منذ مدة طويلة (لا إنترنت هنا ولا هناك)
 const int lanCloseLicenseStale = 4410;
+
+/// 🌐 جهاز متصفح (آيفون) أُلغي ربطه أو لم يُربط بعد.
+const String lanWebUnpairedMessage = 'هذا الجهاز غير مربوط بحاسبة المحل — اربطه من جديد من شاشة الحاسبة';

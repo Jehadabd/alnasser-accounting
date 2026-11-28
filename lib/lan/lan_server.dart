@@ -27,6 +27,7 @@ import 'package:sqflite_common/src/mixin/import_mixin.dart'
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' show databaseFactoryFfi;
 
 import 'lan_codec.dart';
+import 'lan_web_access.dart';
 
 /// معلومات طرفية متصلة — تُعرض في شاشة «الأجهزة المتصلة».
 class LanClientInfo {
@@ -54,9 +55,18 @@ class LanDatabaseServer {
     this.transactionIdleTimeout = const Duration(seconds: 60),
     this.enableDiscovery = true,
     this.checkLicense,
+    this.web,
     SqfliteInvokeHandler? handler,
     this.log = _defaultLog,
-  }) : _handler = handler ?? (databaseFactoryFfi as SqfliteInvokeHandler);
+  }) : _handler = handler ?? (databaseFactoryFfi as SqfliteInvokeHandler) {
+    web?.onRevoked = _dropWebDevice;
+  }
+
+  /// 🌐 الآيفون والمتصفح: نسخة المتصفح + ربط الأجهزة (null = معطّل)
+  final LanWebAccess? web;
+
+  /// مهلة رسالة التعريف من المتصفح.
+  static const browserAuthTimeout = Duration(seconds: 8);
 
   /// مسار ملف قاعدة البيانات على حاسبة السيرفر. أي مسار ترسله الطرفية يُستبدل به.
   final String databasePath;
@@ -142,6 +152,12 @@ class LanDatabaseServer {
         return;
       }
 
+      if (req.uri.path == '/db' && WebSocketTransformer.isUpgradeRequest(req) &&
+          req.headers.value('x-alnaser-proto') == null) {
+        await _acceptBrowser(req);
+        return;
+      }
+
       if (req.uri.path == '/db' && WebSocketTransformer.isUpgradeRequest(req)) {
         final key = req.headers.value('x-alnaser-key') ?? '';
         final lic = req.headers.value('x-alnaser-license') ?? '';
@@ -177,28 +193,12 @@ class LanDatabaseServer {
           await socket.close(lanCloseBadProto, 'protocol $proto != $lanProtocolVersion');
           return;
         }
-        socket.pingInterval = const Duration(seconds: 10);
-        final id = _nextSessionId++;
-        final session = _LanSession(
-          server: this,
-          socket: socket,
-          licenseToken: lic,
-          info: LanClientInfo(
-            sessionId: id,
-            address: remote,
-            clientName: clientName,
-            connectedAt: DateTime.now(),
-          ),
-        );
-        _sessions[id] = session;
-        _emitClients();
-        log('🔌 اتصلت طرفية: $clientName ($remote)');
-        session.listen();
-        socket.add(jsonEncode({
-          'hello': {'name': serverName, 'proto': lanProtocolVersion}
-        }));
+        _admit(socket, remote: remote, clientName: clientName, licenseToken: lic);
         return;
       }
+
+      final w = web;
+      if (w != null && await w.handle(req)) return;
 
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
@@ -207,6 +207,112 @@ class LanDatabaseServer {
       try {
         await req.response.close();
       } catch (_) {}
+    }
+  }
+
+  /// 🌐 اتصال من متصفح (آيفون): لا ترويسات ⇒ التعريف في أول رسالة. لا يُنفَّذ أي طلب قبله.
+  Future<void> _acceptBrowser(HttpRequest req) async {
+    final remote = req.connectionInfo?.remoteAddress.address ?? '?';
+    final w = web;
+    if (w == null || LanWebAccess.foreignOrigin(req)) {
+      req.response.statusCode = HttpStatus.forbidden;
+      await req.response.close();
+      if (w != null) log('⛔ اتصال متصفح من موقع آخر رُفض ($remote)');
+      return;
+    }
+    final socket = await WebSocketTransformer.upgrade(req);
+    // قناة WebSocket تُستمَع مرة واحدة: أول رسالة = التعريف، وما بعدها للجلسة
+    final first = Completer<String?>();
+    _LanSession? session;
+    var done = false;
+    socket.listen(
+      (d) {
+        if (d is! String) return;
+        if (!first.isCompleted) {
+          first.complete(d);
+          return;
+        }
+        session?.onData(d);
+      },
+      onDone: () {
+        done = true;
+        if (!first.isCompleted) first.complete(null);
+        session?.onGone('انقطاع');
+      },
+      onError: (Object _) {
+        done = true;
+        if (!first.isCompleted) first.complete(null);
+        session?.onGone('خطأ اتصال');
+      },
+      cancelOnError: true,
+    );
+    Map<String, dynamic>? auth;
+    try {
+      final raw = await first.future.timeout(browserAuthTimeout, onTimeout: () => null);
+      if (raw != null && raw.length < 8000) {
+        final m = jsonDecode(raw);
+        if (m is Map && m['auth'] is Map) auth = Map<String, dynamic>.from(m['auth'] as Map);
+      }
+    } catch (_) {}
+    if (auth == null) {
+      await socket.close(lanCloseBadKey, 'no auth');
+      return;
+    }
+    final proto = (auth['proto'] as num?)?.toInt();
+    final clientName = '${auth['client'] ?? 'متصفح'}';
+    final token = '${auth['web'] ?? ''}';
+    final device = token.isEmpty ? null : await w.check(token);
+    if (device == null) {
+      log('⛔ متصفح غير مربوط ($remote)');
+      await socket.close(lanCloseBadKey, 'not paired');
+      return;
+    }
+    if (proto != lanProtocolVersion) {
+      await socket.close(lanCloseBadProto, 'protocol $proto != $lanProtocolVersion');
+      return;
+    }
+    if (done) return;
+    session = _admit(socket,
+        remote: remote, clientName: '🌐 ${device.name} — $clientName', webDeviceId: device.id, listen: false);
+  }
+
+  _LanSession _admit(WebSocket socket,
+      {required String remote,
+      required String clientName,
+      String licenseToken = '',
+      String? webDeviceId,
+      bool listen = true}) {
+    socket.pingInterval = const Duration(seconds: 10);
+    final id = _nextSessionId++;
+    final session = _LanSession(
+      server: this,
+      socket: socket,
+      licenseToken: licenseToken,
+      webDeviceId: webDeviceId,
+      info: LanClientInfo(
+        sessionId: id,
+        address: remote,
+        clientName: clientName,
+        connectedAt: DateTime.now(),
+      ),
+    );
+    _sessions[id] = session;
+    _emitClients();
+    log('🔌 اتصلت طرفية: $clientName ($remote)');
+    if (listen) session.listen();
+    socket.add(jsonEncode({
+      'hello': {'name': serverName, 'proto': lanProtocolVersion}
+    }));
+    return session;
+  }
+
+  /// أُلغي ربط جهاز متصفح: تُقطع جلساته فوراً.
+  void _dropWebDevice(String deviceId) {
+    for (final s in _sessions.values.toList()) {
+      if (s.webDeviceId == deviceId) {
+        log('⛔ قطع متصفح أُلغي ربطه: ${s.info.clientName}');
+        unawaited(s.close(reason: 'unpaired', code: lanCloseBadKey));
+      }
     }
   }
 
@@ -295,7 +401,11 @@ class _LanSession {
     required this.socket,
     required this.info,
     this.licenseToken = '',
+    this.webDeviceId,
   });
+
+  /// 🌐 جهاز المتصفح (لقطعه إن أُلغي ربطه)
+  final String? webDeviceId;
 
   final LanDatabaseServer server;
   final WebSocket socket;
@@ -317,16 +427,18 @@ class _LanSession {
   void listen() {
     socket.listen(
       (data) {
-        if (data is String) {
-          // لا ننتظر: كل طلب يُعالج مستقلاً، وsqflite يرتّب المعاملات بنفسه.
-          unawaited(_handleMessage(data));
-        }
+        if (data is String) onData(data);
       },
-      onDone: () => unawaited(close(reason: 'انقطاع')),
-      onError: (Object _) => unawaited(close(reason: 'خطأ اتصال')),
+      onDone: () => onGone('انقطاع'),
+      onError: (Object _) => onGone('خطأ اتصال'),
       cancelOnError: true,
     );
   }
+
+  /// رسالة من الطرفية — لا ننتظر: كل طلب يُعالج مستقلاً، وsqflite يرتّب المعاملات بنفسه.
+  void onData(String data) => unawaited(_handleMessage(data));
+
+  void onGone(String reason) => unawaited(close(reason: reason));
 
   Future<void> _handleMessage(String raw) async {
     int id = -1;

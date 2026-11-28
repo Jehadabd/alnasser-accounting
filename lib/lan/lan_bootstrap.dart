@@ -21,6 +21,7 @@ import 'lan_client.dart';
 import 'lan_codec.dart' show LanConnectionException, lanDefaultPort, lanCloseRevoked;
 import 'lan_settings.dart';
 import 'lan_server.dart';
+import 'lan_web_access.dart';
 import 'network_settings_screen.dart';
 import 'windows_autostart.dart';
 import '../services/license_service.dart';
@@ -31,6 +32,9 @@ class LanRuntime {
 
   static LanDatabaseServer? server;
   static LanClientConnection? client;
+
+  /// 🌐 الآيفون والمتصفح (حاسبة السيرفر فقط)
+  static LanWebAccess? webAccess;
   static Timer? _postingTimer;
 
   /// نتيجة الإقلاع: null = نجح، وإلا رسالة خطأ الاتصال (للطرفية).
@@ -270,12 +274,14 @@ class LanRuntime {
       final path = await DatabaseConfig.getDatabasePath();
       // القاعدة يجب أن تكون مفتوحة قبل أن تتصل أي طرفية
       await DatabaseService().database;
+      webAccess ??= LanWebAccess(webRoot: LanWebAccess.defaultWebRoot());
       server = LanDatabaseServer(
         databasePath: path,
         secret: s.secret,
         serverName: s.serverName.isEmpty ? Platform.localHostname : s.serverName,
         port: s.port,
         checkLicense: LicenseService.checkPeerToken,
+        web: webAccess,
       );
       await server!.start();
       // 🔐 قائمة أجهزة الترخيص النشطة: كل 30 دقيقة وفوراً بعد فك ربط جهاز —

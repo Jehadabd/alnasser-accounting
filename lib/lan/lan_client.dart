@@ -22,6 +22,7 @@ import 'package:sqflite_common/src/mixin/import_mixin.dart'
 import 'package:sqflite_common/sqlite_api.dart' show DatabaseFactory;
 
 import 'lan_codec.dart';
+import 'lan_socket.dart';
 
 enum LanLinkState { disconnected, connecting, connected }
 
@@ -32,6 +33,7 @@ class LanClientConnection {
     this.port = lanDefaultPort,
     this.clientName = 'طرفية',
     this.licenseToken = '',
+    this.webToken = '',
     this.connectTimeout = const Duration(seconds: 5),
     this.requestTimeout = const Duration(seconds: 90),
   });
@@ -42,6 +44,9 @@ class LanClientConnection {
 
   /// ترخيص هذا الجهاز (موقَّع): يكفي بدل رمز الربط إن كان من حساب ترخيص السيرفر نفسه
   final String licenseToken;
+
+  /// 🌐 رمز جهاز المتصفح (آيفون) — يُعطى عند ربطه من شاشة السيرفر
+  final String webToken;
   final String clientName;
   final Duration connectTimeout;
 
@@ -53,7 +58,7 @@ class LanClientConnection {
 
   static bool _isLicenseCode(int? c) => c == lanCloseRevoked || c == lanCloseLicenseStale;
 
-  WebSocket? _socket;
+  LanSocket? _socket;
   int _nextId = 1;
   final Map<int, Completer<Object?>> _pending = {};
 
@@ -85,27 +90,38 @@ class LanClientConnection {
     _setState(LanLinkState.connecting);
     try {
       // رمز الربط يُرسل في ترويسة HTTP: أي حرف غير ASCII يعني رمزاً خاطئاً حتماً.
-      if (secret.codeUnits.any((c) => c < 32 || c > 126)) {
+      if (!lanSocketSendsAuthMessage && secret.codeUnits.any((c) => c < 32 || c > 126)) {
         throw LanConnectionException('رمز الربط غير صحيح — يتكوّن من أحرف وأرقام إنجليزية فقط');
       }
-      final socket = await WebSocket.connect(
-        _uri.toString(),
-        headers: {
-          'x-alnaser-key': secret,
-          'x-alnaser-proto': '$lanProtocolVersion',
-          'x-alnaser-client': Uri.encodeComponent(clientName),
-          if (licenseToken.isNotEmpty) 'x-alnaser-license': licenseToken,
-        },
-      ).timeout(connectTimeout);
-      socket.pingInterval = const Duration(seconds: 10);
+      final LanSocket socket;
+      try {
+        socket = await openLanSocket(
+          _uri,
+          LanAuth(
+            proto: lanProtocolVersion,
+            clientName: clientName,
+            secret: secret,
+            licenseToken: licenseToken,
+            webToken: webToken,
+          ),
+          connectTimeout,
+        );
+      } on LanConnectionException {
+        rethrow;
+      } on TimeoutException {
+        rethrow;
+      } catch (e) {
+        if (e is WebSocketException || e is SocketException) rethrow;
+        throw LanConnectionException('تعذّر الاتصال بالسيرفر $host:$port');
+      }
 
       // ننتظر رسالة الترحيب من السيرفر، أو إغلاقاً برمز يشرح السبب.
       final hello = Completer<void>();
-      socket.listen(
-        (dynamic data) {
+      socket.messages.listen(
+        (String data) {
           if (!hello.isCompleted) {
             try {
-              final m = jsonDecode(data as String) as Map<String, dynamic>;
+              final m = jsonDecode(data) as Map<String, dynamic>;
               if (m.containsKey('hello')) {
                 hello.complete();
                 return;
@@ -174,6 +190,9 @@ class LanClientConnection {
   LanConnectionException _closeCodeError(int? code) {
     switch (code) {
       case lanCloseBadKey:
+        if (webToken.isNotEmpty) {
+          return LanConnectionException(lanWebUnpairedMessage);
+        }
         return LanConnectionException(secret.isEmpty
             ? 'هذا الجهاز ليس من ترخيص حاسبة السيرفر نفسه — اكتب رمز الربط الظاهر في شاشة السيرفر'
             : 'رمز الربط غير صحيح');
@@ -200,8 +219,7 @@ class LanClientConnection {
     _pending.clear();
   }
 
-  void _onMessage(dynamic data) {
-    if (data is! String) return;
+  void _onMessage(String data) {
     final Map<String, dynamic> msg;
     try {
       msg = jsonDecode(data) as Map<String, dynamic>;
@@ -233,7 +251,7 @@ class LanClientConnection {
     final id = _nextId++;
     final c = Completer<Object?>();
     _pending[id] = c;
-    socket.add(lanEncodeRequest(id, method, args));
+    socket.send(lanEncodeRequest(id, method, args));
     return c.future.timeout(requestTimeout, onTimeout: () {
       _pending.remove(id);
       throw LanConnectionException('انتهت مهلة الطلب ($method) — السيرفر مشغول أو الشبكة بطيئة');

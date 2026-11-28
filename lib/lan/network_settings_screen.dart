@@ -21,6 +21,7 @@ import 'lan_server.dart';
 import 'lan_settings.dart';
 import 'windows_autostart.dart';
 import 'shop_hotspot_card.dart';
+import 'web_access_card.dart'; // 📱 الآيفون والمتصفح
 import '../services/firebase_sync/firebase_custom_config.dart';
 import '../services/license_service.dart';
 import '../widgets/settings_kit.dart';
@@ -773,6 +774,8 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
           _addressCard(),
           // 📶 بلا راوتر: هذا الجهاز يبث شبكة المتجر ويعرض رمز الربط
           ShopHotspotServerCard(port: int.tryParse(_port.text.trim()) ?? lanDefaultPort, secret: _secret.text.trim()),
+          // 📱 الآيفون والمتصفح: نسخة المتصفح من هذه الحاسبة + ربط الأجهزة
+          WebAccessCard(ips: _ips, port: int.tryParse(_port.text.trim()) ?? lanDefaultPort),
           _clientsCard(running),
           _serverOptionsCard(),
         ],

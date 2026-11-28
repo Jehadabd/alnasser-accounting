@@ -10,6 +10,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'lan_codec.dart';
@@ -66,7 +67,7 @@ class LanSettings {
       port: prefs.getInt(_kPort) ?? lanDefaultPort,
       secret: prefs.getString(_kSecret) ?? '',
       serverName: prefs.getString(_kServerName) ?? '',
-      clientName: prefs.getString(_kClientName) ?? Platform.localHostname,
+      clientName: prefs.getString(_kClientName) ?? (kIsWeb ? 'متصفح' : Platform.localHostname),
       autoStart: prefs.getBool(_kAutoStart) ?? true,
     );
   }

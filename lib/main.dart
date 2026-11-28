@@ -56,6 +56,7 @@ import 'screens/reconciliation_prompt.dart';
 import 'web_db_init.dart'; // 🌐 تهيئة محرك قاعدة البيانات على الويب (مشروط)
 import 'lan/lan_bootstrap.dart'; // 🖧 سيرفر/طرفية على الشبكة المحلية
 import 'lan/lan_settings.dart';
+import 'lan/web_terminal.dart'; // 🌐 الآيفون على شبكة المحل (نسخة المتصفح من حاسبة السيرفر)
 import 'lan/network_settings_screen.dart';
 import 'accounting/screens/accounting_home_screen.dart'; // 🏛️ المحاسبة
 import 'org/screens/branches_warehouses_screen.dart'; // 🏢 الفروع والمخازن
@@ -236,9 +237,23 @@ void main(List<String> args) async {
   // 🖥️ الديسكتوب: sqflite_common_ffi كما كان تماماً.
   // 📱 أندرويد: الافتراضي (sqflite + sqlite3_flutter_libs بدعم FTS5) كما كان.
   if (kIsWeb) {
-    // 🌐 يُستورد عبر ملف التهيئة المشروط (web_db_init.dart) — لا يعمل import
-    // الحزمة مباشرة هنا لأنها تكسر بناء المنصات الأخرى.
-    await configureWebDatabase();
+    // 🌐 صفحة مفتوحة من حاسبة المحل (آيفون على شبكة المحل)؟ ⇒ تعمل على قاعدة الحاسبة
+    //    مباشرة. وإلا فهي نسخة الويب المعتادة (قاعدة في المتصفح + مزامنة) كما كانت.
+    final w = await WebTerminal.start();
+    switch (w.kind) {
+      case WebTerminalKind.connected:
+        databaseFactory = w.factory!;
+      case WebTerminalKind.needsPair:
+        runApp(WebPairApp(code: w.code, note: w.message));
+        return;
+      case WebTerminalKind.failed:
+        runApp(WebTerminalErrorApp(message: w.message));
+        return;
+      case WebTerminalKind.notLan:
+        // 🌐 يُستورد عبر ملف التهيئة المشروط (web_db_init.dart) — لا يعمل import
+        // الحزمة مباشرة هنا لأنها تكسر بناء المنصات الأخرى.
+        await configureWebDatabase();
+    }
   } else if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -302,7 +317,8 @@ void main(List<String> args) async {
     debugPrint('🔥 [main.dart] بدء تهيئة Firebase...');
     
     // 🧪 الوضع التجريبي: لا Firebase إطلاقاً (البيانات الوهمية لا تُرفع)
-    final customOptions = DemoMode.isOn ? null : await FirebaseCustomConfig.getCustomOptions();
+    // 🌐 متصفح على حاسبة المحل: لا Firebase — الحاسبة وحدها تتزامن
+    final customOptions = DemoMode.isOn || WebTerminal.active ? null : await FirebaseCustomConfig.getCustomOptions();
     if (customOptions != null) {
       debugPrint('✅ [main.dart] وجدت إعدادات Firebase المخصصة');
       debugPrint('✅ [main.dart] ProjectId: ${customOptions.projectId}');
