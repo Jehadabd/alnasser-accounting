@@ -108,6 +108,7 @@ class AiInvoiceEngine {
     }
 
     // ── 1) القارئ
+    final clock = Stopwatch()..start(); // ⏱️ زمن كل مرحلة في سجل التشخيص (أين يذهب الوقت)
     final readerPrompt = buildReaderPrompt(supplierName: supplierName, pastNames: pastNames(aliases, supplierId));
     final read = await AiRouter.run(
       chain: ordered(chain, cfg.readerId),
@@ -137,15 +138,18 @@ class AiInvoiceEngine {
     // ── 2) المرشحون محلياً
     final cands = [for (final l in result.lines) candidatesFor(l, products, aliases, supplierId)];
 
-    // ── 3) المطابِق — لا داعي له إن لم يكن لأي سطر مرشح (كلها مواد جديدة)
+    // ── 3) المطابِق — للأسطر المحتارة فقط. السطر الذي عرفناه يقيناً (تعلّم سابق أو الاسم نفسه)
+    //    يُحسم محلياً في الخطوة 4، والسطر بلا مرشح مادة جديدة. كل سطر لا يُرسل = رد أقصر وأسرع.
     var note = '';
     var matcherName = '';
-    if (result.lines.isNotEmpty && cands.any((c) => c.isNotEmpty)) {
-      final mChain = cfg.matcherId.isNotEmpty ? ordered(chain, cfg.matcherId) : preferOther(chain, read.entry);
+    final ask = matcherIndices(cands);
+    final readSecs = clock.elapsed.inMilliseconds / 1000;
+    if (ask.isNotEmpty) {
+      final mChain = cfg.matcherId.isNotEmpty ? ordered(chain, cfg.matcherId) : matcherChain(chain, read.entry);
       final prompt = buildMatcherPrompt(
-        lines: result.lines,
-        candidates: cands,
-        learning: learningMessages(aliases, supplierId, supplierName, products, cands),
+        lines: [for (final i in ask) result.lines[i]],
+        candidates: [for (final i in ask) cands[i]],
+        learning: learningMessages(aliases, supplierId, supplierName, products, [for (final i in ask) cands[i]]),
         supplierName: supplierName,
       );
       try {
@@ -154,28 +158,31 @@ class AiInvoiceEngine {
           keys: keys,
           onTry: (e) => onStatus?.call('يطابق المواد مع موادك…'),
           onWait: wait,
-          // ⚡ نص فقط: المطابقة اختيار من مرشحين — لا تحتاج الصورة، وإعادة رفعها كانت تضاعف الزمن
-          budget: const Duration(seconds: 75),
+          // ⚡ نص فقط: المطابقة اختيار من مرشحين — لا تحتاج الصورة
+          budget: const Duration(seconds: 60),
           send: (e, k) async {
             final text = await AiVisionClient.complete(
               provider: e.provider,
               model: e.model,
               apiKey: k.key,
               prompt: prompt,
-              timeout: const Duration(seconds: 45),
+              timeout: const Duration(seconds: 35),
             );
             _mustBeJson(text);
             return text;
           },
         );
         matcherName = m.entry.shownName;
-        applyMatcher(result.lines, AiInvoiceService.decodeJson(m.text), cands);
+        applyMatcher(result.lines, remapMatcher(AiInvoiceService.decodeJson(m.text), ask), cands);
       } catch (e) {
         // التفاصيل للتشخيص فقط — المستخدم يرى رسالة عامة بلا أسماء نماذج أو أرصدة
         debugPrint('⚠️ المطابقة الذكية: $e');
         note = 'تعذّرت المطابقة الذكية الآن — طابقتُ الأسطر محلياً، راجعها.';
       }
     }
+    debugPrint('⏱️ [AI] قراءة ${readSecs.toStringAsFixed(1)} ث • مطابقة '
+        '${(clock.elapsed.inMilliseconds / 1000 - readSecs).toStringAsFixed(1)} ث '
+        '(${ask.length} من ${result.lines.length} سطراً احتاجت النموذج)');
 
     // ── 4) ما تعلّمناه والاسم الحرفي أقوى من أي نموذج
     AiInvoiceService.applyMatching(result.lines, products, aliases, supplierId);
@@ -311,6 +318,35 @@ class AiInvoiceEngine {
   /// المطابِق التلقائي: نموذج غير القارئ أولاً (رأي ثانٍ)، والقارئ نفسه آخراً.
   static List<AiModelEntry> preferOther(List<AiModelEntry> chain, AiModelEntry reader) =>
       [...chain.where((e) => e.id != reader.id), ...chain.where((e) => e.id == reader.id)];
+
+  /// ⚡ المطابِق التلقائي: الاختيار من مرشحين مهمة نصية قصيرة — النماذج الخفيفة (Lite)
+  /// أسرع بكثير وتكفيها. ترتيبها: خفيف غير القارئ، ثم غيره، ثم القارئ نفسه.
+  static List<AiModelEntry> matcherChain(List<AiModelEntry> chain, AiModelEntry reader) {
+    bool lite(AiModelEntry e) => e.model.toLowerCase().contains('lite');
+    final others = chain.where((e) => e.id != reader.id);
+    return [...others.where(lite), ...others.where((e) => !lite(e)), ...chain.where((e) => e.id == reader.id)];
+  }
+
+  /// أسطر تحتاج المطابِق: لها مرشحون، وليس أولهم يقيناً (تعلّم سابق 2.0 أو الاسم نفسه 1.9).
+  @visibleForTesting
+  static List<int> matcherIndices(List<List<AiCandidate>> cands) => [
+        for (var i = 0; i < cands.length; i++)
+          if (cands[i].isNotEmpty && cands[i].first.score < 1.9) i,
+      ];
+
+  /// رد المطابِق مرقّم على الأسطر المرسلة فقط (0..n) ⇐ أرقام أسطر الفاتورة.
+  @visibleForTesting
+  static Map<String, dynamic> remapMatcher(Map<String, dynamic> json, List<int> asked) {
+    final items = json['lines'] ?? json['line_items'];
+    if (items is! List) return json;
+    return {
+      'lines': [
+        for (final raw in items)
+          if (raw is Map && raw['i'] is num && (raw['i'] as num).toInt() >= 0 && (raw['i'] as num).toInt() < asked.length)
+            {...Map<String, dynamic>.from(raw), 'i': asked[(raw['i'] as num).toInt()]},
+      ],
+    };
+  }
 
   static AiInvoiceResult withEngine(AiInvoiceResult r, String model, String note, {List<int> missingRows = const []}) =>
       AiInvoiceResult(
@@ -550,6 +586,7 @@ ${jsonEncode(items)}
 4. الوحدة: إن كان للمادة المختارة وحدة بنفس المعنى فاكتب sale_unit باسمها عندنا حرفياً، و units_count = رقمها عندنا — إلا إن كتبت الفاتورة تعبئة مختلفة صراحة (اذكر ذلك في reason).
 5. إن كانت الكمية × السعر لا تساوي المبلغ بوضوح (خطأ قراءة) فصحّحها في fix بما يجعلها متسقة واذكر السبب.
 6. confidence: 0.9–1 مؤكد، 0.7–0.89 جيد، 0.5–0.69 محتمل، أقل من 0.5 ⇒ matched_product_id = null.
+7. reason قصير جداً (حتى 8 كلمات) — الرد القصير أسرع.
 
 ## أرجع JSON object فقط:
 {"lines": [{"i": 0, "matched_product_id": 12, "confidence": 0.95, "reason": "تطابق: Berly=بيرلي، 1.5*2=2×1.5", "sale_unit": "لفة", "units_count": 80, "fix": null}]}

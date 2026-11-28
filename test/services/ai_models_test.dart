@@ -175,7 +175,7 @@ void main() {
       expect(calls, ['a/g1', 'b/q1']);
     });
 
-    test('خادم مشغول ⇒ إعادة بالمفتاح نفسه مرة واحدة ثم التالي؛ ورد غير صالح ⇒ النموذج التالي', () async {
+    test('خادم مشغول (503) ⇒ النموذج التالي مباشرة؛ انقطاع اتصال ⇒ إعادة مرة واحدة؛ ورد غير صالح ⇒ التالي', () async {
       final calls = <String>[];
       final r = await AiRouter.run(
         chain: [a, b],
@@ -183,12 +183,27 @@ void main() {
         send: (e, k) async {
           calls.add('${e.model}/${k.id}');
           if (e.model == 'a' && k.id == 'g1') throw AiCallException(AiErrorKind.server, 's');
+          return 'ok';
+        },
+      );
+      expect(calls, ['a/g1', 'b/q1']);
+      expect(r.entry.model, 'b');
+
+      calls.clear();
+      AiRouter.resetForTest();
+      AiRouter.retryDelay = Duration.zero;
+      final r2 = await AiRouter.run(
+        chain: [a, b],
+        keys: keys,
+        send: (e, k) async {
+          calls.add('${e.model}/${k.id}');
+          if (e.model == 'a' && k.id == 'g1') throw AiCallException(AiErrorKind.network, 'n');
           if (e.model == 'a' && k.id == 'g2') throw AiBadOutput('ليس JSON');
           return 'ok';
         },
       );
       expect(calls, ['a/g1', 'a/g1', 'a/g2', 'b/q1']);
-      expect(r.entry.model, 'b');
+      expect(r2.entry.model, 'b');
     });
 
     test('دورة واحدة فقط وحد المحاولات، ورسالة فيها كل محاولة', () async {

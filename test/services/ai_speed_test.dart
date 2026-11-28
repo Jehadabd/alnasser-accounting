@@ -158,7 +158,8 @@ void main() {
       });
     });
     final products = [
-      Product(id: 3, name: 'مصباح ليد 12 واط', unit: 'piece', unitPrice: 0, price1: 0, createdAt: DateTime(2026), lastModifiedAt: DateTime(2026)),
+      // الاسم ليس نفسه ⇒ سطر «محتار» يُرسل للمطابِق (الاسم نفسه يُحسم محلياً بلا نموذج)
+      Product(id: 3, name: 'مصباح ليد 12 واط ابيض', unit: 'piece', unitPrice: 0, price1: 0, createdAt: DateTime(2026), lastModifiedAt: DateTime(2026)),
     ];
     final r = await AiInvoiceEngine.run(
       bytes: Uint8List.fromList([137, 80, 78, 71]),
@@ -209,6 +210,70 @@ void main() {
       expect(ema, closeTo(59.5, 0.01)); // 70×0.65 + 40×0.35
       // صفحتان ⇒ 1.6 وحدة
       expect(AiReadEstimate.estimateFrom(50, 2), (50 * 1.6 * 1.15).round());
+    });
+  });
+
+  group('🧠 المطابِق للأسطر المحتارة فقط', () {
+    Product prod(int id, String n) =>
+        Product(id: id, name: n, unit: 'piece', unitPrice: 0, price1: 0, createdAt: DateTime(2026), lastModifiedAt: DateTime(2026));
+
+    test('اليقين محلياً (تعلّم/الاسم نفسه) وبلا مرشح ⇒ لا يُرسل', () {
+      final cands = [
+        [AiCandidate(prod(1, 'a'), 2.0, 'تعلّم سابق')],
+        [AiCandidate(prod(2, 'b'), 0.8, 'تشابه')],
+        <AiCandidate>[],
+        [AiCandidate(prod(3, 'c'), 1.9, 'الاسم نفسه')],
+        [AiCandidate(prod(4, 'd'), 1.2, 'قريب من اسم تعلّمناه')],
+      ];
+      expect(AiInvoiceEngine.matcherIndices(cands), [1, 4]);
+    });
+
+    test('رد المطابِق يُعاد إلى أرقام أسطر الفاتورة، والرقم خارج المرسَل يُهمل', () {
+      final out = AiInvoiceEngine.remapMatcher({
+        'lines': [
+          {'i': 0, 'matched_product_id': 5},
+          {'i': 1, 'matched_product_id': 6},
+          {'i': 2, 'matched_product_id': 7},
+        ]
+      }, [3, 7]);
+      final lines = out['lines'] as List;
+      expect(lines.map((l) => (l as Map)['i']), [3, 7]);
+      expect((lines.first as Map)['matched_product_id'], 5);
+    });
+
+    test('المطابِق التلقائي: الخفيف أولاً، والقارئ آخراً', () {
+      final reader = AiModelEntry(provider: AiProvider.gemini, model: 'gemini-3.8-flash');
+      final lite = AiModelEntry(provider: AiProvider.gemini, model: 'gemini-3.5-flash-lite');
+      final other = AiModelEntry(provider: AiProvider.gemini, model: 'gemini-3.6-flash');
+      expect(AiInvoiceEngine.matcherChain([reader, other, lite], reader).map((e) => e.model),
+          ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']);
+    });
+
+    test('فاتورة كل أسطرها معروفة ⇒ طلب واحد فقط (القراءة)، بلا مطابِق', () async {
+      SharedPreferences.setMockInitialValues({});
+      AiModelsStore.memorySecureForTest = {};
+      AiModelsStore.resetForTest();
+      await AiModelsStore.saveConfig(AiModelsConfig(models: [AiModelEntry(provider: AiProvider.groq, model: 'q')]));
+      await AiModelsStore.addKey(AiProvider.groq, 'gsk_test_0123456789');
+      final bodies = <String>[];
+      AiVisionClient.clientForTest = MockClient((req) async {
+        bodies.add(utf8.decode(req.bodyBytes));
+        return _openAi({
+          'line_items': [
+            {'row_no': 1, 'original_name': 'بلك ابيض', 'qty': 1, 'price': 500, 'amount': 500}
+          ],
+          'rows_count': 1,
+        });
+      });
+      final r = await AiInvoiceEngine.run(
+        bytes: Uint8List.fromList([137, 80, 78, 71]),
+        mimeType: 'image/png',
+        products: [prod(9, 'بلك ابيض')],
+        aliases: const [],
+        supplierId: null,
+      );
+      expect(bodies.length, 1);
+      expect(r.lines.single.productId, 9);
     });
   });
 }
