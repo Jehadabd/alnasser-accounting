@@ -77,6 +77,7 @@ class ShopHotspot {
   static const _kSsid = 'shop_net_ssid';
   static const _kPass = 'shop_net_pass';
   static const _kJoined = 'shop_net_joined_v1';
+  static const _kAuto = 'shop_net_autostart_v1';
 
   static bool get supported => Platform.isWindows || Platform.isAndroid;
 
@@ -100,6 +101,59 @@ class ShopHotspot {
     final p = await SharedPreferences.getInstance();
     await p.setString(_kSsid, ssid.trim());
     await p.setString(_kPass, password);
+  }
+
+  // ─────────────────────────── التشغيل التلقائي (Windows) ───────────────────────────
+  //
+  // 🔁 «شغّل شبكة المتجر عند فتح البرنامج»: حاسبة السيرفر تبث الشبكة وحدها عند كل فتح
+  // (والبرنامج نفسه يفتح وحده مع ويندوز بخيار «تشغيل البرنامج تلقائياً»). تبدأ قبل
+  // تسجيل الدخول في البرنامج: الطرفيات تحتاج الشبكة مهما كان من يفتح الحاسبة.
+  // بلا صلاحيات مسؤول ولا خدمة ويندوز — نفس طريقة زر «شغّل شبكة المتجر».
+  // عند إقلاع الحاسبة قد لا تكون شبكة ويندوز جاهزة بعد ⇒ نعيد المحاولة بضع مرات.
+
+  static Future<bool> autoStartEnabled() async {
+    try {
+      return (await SharedPreferences.getInstance()).getBool(_kAuto) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> setAutoStart(bool on) async {
+    await (await SharedPreferences.getInstance()).setBool(_kAuto, on);
+  }
+
+  /// آخر نتيجة للتشغيل التلقائي (تعرضها بطاقة شبكة المتجر). null = لم يُجرَّب.
+  static String? lastAutoStartError;
+  static bool _autoRunning = false;
+
+  /// يُستدعى مرة عند فتح البرنامج على حاسبة السيرفر. لا يرمي أبداً.
+  static Future<void> autoStartWindows({int tries = 6, Duration gap = const Duration(seconds: 20)}) async {
+    if (_autoRunning || !Platform.isWindows || !await autoStartEnabled()) return;
+    _autoRunning = true;
+    try {
+      for (var i = 0; i < tries; i++) {
+        if (i > 0) await Future<void>.delayed(gap);
+        try {
+          if (await windowsRunning() == true) {
+            lastAutoStartError = null;
+            return;
+          }
+          final (ssid, pass) = await savedCredentials();
+          await startWindows(ssid: ssid, password: pass);
+          lastAutoStartError = null;
+          // ignore: avoid_print
+          print('📶 شبكة المتجر شُغّلت تلقائياً: «$ssid»');
+          return;
+        } catch (e) {
+          lastAutoStartError = '$e';
+          // ignore: avoid_print
+          print('⚠️ شبكة المتجر (تلقائي، محاولة ${i + 1}/$tries): $e');
+        }
+      }
+    } finally {
+      _autoRunning = false;
+    }
   }
 
   // ─────────────────────────── العنوان على شبكة المتجر ───────────────────────────

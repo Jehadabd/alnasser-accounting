@@ -302,6 +302,62 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
     );
   }
 
+  /// عنوان قسم: يفصل البطاقات إلى مجموعات واضحة.
+  Widget _section(String title, String? sub, IconData icon) => Padding(
+        padding: const EdgeInsetsDirectional.fromSTEB(4, 10, 4, 10),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, size: 20, color: kSetNavy),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15.5, color: kSetText)),
+              if (sub != null) ...[
+                const SizedBox(height: 2),
+                Text(sub, style: const TextStyle(color: kSetMuted, fontSize: 12.5, height: 1.4)),
+              ],
+            ]),
+          ),
+        ]),
+      );
+
+  /// ملخص حاسبة السيرفر بنظرة: الخدمة، الطرفيات، الآيفون.
+  Widget _serverSummary(bool running) {
+    final web = LanRuntime.webAccess;
+    final webReady = running && web != null && web.webInstalled;
+    Widget tile(IconData i, String label, String value, bool ok) => Expanded(
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: ok ? kSetGreen.withValues(alpha: 0.35) : kSetOrange.withValues(alpha: 0.35)),
+            ),
+            child: Row(children: [
+              Icon(i, size: 20, color: ok ? kSetGreen : kSetOrange),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(label, style: const TextStyle(color: kSetMuted, fontSize: 11.5)),
+                  Text(value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: ok ? kSetGreen : kSetOrange)),
+                ]),
+              ),
+            ]),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(children: [
+        tile(Icons.dns_rounded, 'خدمة الطرفيات', running ? 'تعمل' : 'متوقفة', running),
+        tile(Icons.devices_other_rounded, 'الطرفيات المتصلة', '${_clients.length}', running),
+        tile(Icons.phone_iphone_rounded, 'الآيفون والمتصفح', webReady ? 'جاهز' : 'يحتاج إعداداً', webReady),
+      ]),
+    );
+  }
+
   Widget _modeTile(LanMode m) {
     final (icon, title, desc, color) = _info(m);
     final sel = _mode == m;
@@ -463,7 +519,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
       );
 
   Widget _serverOptionsCard() => SetCard(
-        title: 'السيرفر',
+        title: 'اسم السيرفر والتشغيل التلقائي',
         icon: Icons.tune_rounded,
         color: kSetGreen,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -737,6 +793,8 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
       subtitle: 'جهاز مستقل، سيرفر، أو طرفية',
       children: [
         _hero(running),
+        if (_s.mode == LanMode.server && _mode == LanMode.server) _serverSummary(running),
+        _section('وضع هذا الجهاز', 'اختر مرة واحدة: كل محل فيه سيرفر واحد، والباقي طرفيات', Icons.account_tree_rounded),
         Padding(
           padding: const EdgeInsets.only(bottom: 14),
           child: IntrinsicHeight(
@@ -770,16 +828,25 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
             child: SetBanner('قاعدة البيانات على هذا الجهاز وحده. لا يتصل به جهاز آخر ولا يتصل هو بسيرفر.'),
           ),
         if (_mode == LanMode.server) ...[
-          _secretCard(),
+          // ① ما تحتاجه الطرفيات للاتصال
+          _section('١. الاتصال', 'عنوان هذه الحاسبة ورمز الربط — تحتاجهما الطرفيات', Icons.link_rounded),
           _addressCard(),
-          // 📶 بلا راوتر: هذا الجهاز يبث شبكة المتجر ويعرض رمز الربط
+          _secretCard(),
+          // ② بلا راوتر: هذا الجهاز يبث شبكة المتجر ويعرض رمز الربط
+          _section('٢. شبكة المتجر (Wi-Fi بلا راوتر)', 'اختياري: إن لم يكن في المحل راوتر، هذه الحاسبة تبث الشبكة',
+              Icons.wifi_tethering_rounded),
           ShopHotspotServerCard(port: int.tryParse(_port.text.trim()) ?? lanDefaultPort, secret: _secret.text.trim()),
-          // 📱 الآيفون والمتصفح: نسخة المتصفح من هذه الحاسبة + ربط الأجهزة
-          WebAccessCard(ips: _ips, port: int.tryParse(_port.text.trim()) ?? lanDefaultPort),
+          // ③ الأجهزة: الطرفيات + الآيفون والمتصفح
+          _section('٣. الأجهزة', 'الطرفيات المتصلة الآن، والآيفون أو أي متصفح', Icons.devices_rounded),
           _clientsCard(running),
+          WebAccessCard(ips: _ips, port: int.tryParse(_port.text.trim()) ?? lanDefaultPort),
+          // ④ الاسم والتشغيل مع ويندوز
+          _section('٤. التشغيل', 'اسم السيرفر، وفتح البرنامج وحده عند تشغيل الحاسبة', Icons.power_settings_new_rounded),
           _serverOptionsCard(),
         ],
         if (_mode == LanMode.client) ...[
+          _section('اربط هذا الجهاز بالسيرفر', 'امسح رمز شبكة المتجر — أو ابحث عن السيرفر واختبر الاتصال',
+              Icons.link_rounded),
           // 📶 بلا راوتر: امسح رمز شبكة المتجر ⇒ انضمام + تعبئة بيانات الاتصال
           ShopHotspotJoinCard(
             onJoined: (n) => setState(() {
@@ -793,6 +860,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
           _connectCard(),
           _testCard(),
         ],
+        _section('مساعدة', null, Icons.help_outline_rounded),
         _guide(),
         SetPrimaryButton(
           label: changed ? 'حفظ والتحويل إلى «${_info(_mode).$2}»' : 'حفظ',

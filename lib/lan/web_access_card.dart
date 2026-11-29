@@ -101,8 +101,7 @@ class _WebAccessCardState extends State<WebAccessCard> {
         if (!running || w == null)
           const SetBanner('يعمل بعد حفظ وضع «سيرفر» وإعادة تشغيل البرنامج.', kind: SetBannerKind.warn)
         else if (!w.webInstalled)
-          const SetBanner('ملفات نسخة المتصفح غير موجودة بجانب البرنامج (مجلد web_terminal) — ثبّت النسخة الكاملة.',
-              kind: SetBannerKind.warn)
+          _NotBuilt(path: w.webRoot, onRecheck: () => setState(() {}))
         else ...[
           if (_ip.isNotEmpty)
             _UrlRow(url: _url())
@@ -311,4 +310,40 @@ class _QrPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_QrPainter old) => old.data != data;
+}
+
+/// نسخة المتصفح لم تُبنَ على هذه الحاسبة: ما السبب وما العمل بالضبط.
+class _NotBuilt extends StatelessWidget {
+  const _NotBuilt({required this.path, required this.onRecheck});
+  final String path;
+  final VoidCallback onRecheck;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SetBanner(
+        'نسخة المتصفح لم تُبنَ بعد على هذه الحاسبة — هي ملفات منفصلة عن برنامج ويندوز، '
+        'و«flutter run» لا يبنيها وحده.',
+        kind: SetBannerKind.warn,
+      ),
+      const SizedBox(height: 10),
+      const SetSteps([
+        'من مجلد المشروع شغّل مرة واحدة: claude_build_web_terminal.bat (دقيقتان تقريباً).',
+        'ارجع إلى هنا واضغط «تحقّق مجدداً» — لا حاجة لإعادة تشغيل البرنامج.',
+        'أعد تشغيل الملف نفسه بعد كل تحديث للبرنامج، حتى تبقى نسخة الآيفون مطابقة له.',
+      ]),
+      const SizedBox(height: 8),
+      Text('المكان المتوقع: $path',
+          textDirection: TextDirection.ltr,
+          style: const TextStyle(color: kSetMuted, fontSize: 11.5, height: 1.4)),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: onRecheck,
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('تحقّق مجدداً'),
+        ),
+      ),
+    ]);
+  }
 }

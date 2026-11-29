@@ -23,6 +23,7 @@ import 'lan_settings.dart';
 import 'lan_server.dart';
 import 'lan_web_access.dart';
 import 'network_settings_screen.dart';
+import 'shop_hotspot.dart';
 import 'windows_autostart.dart';
 import '../services/license_service.dart';
 import '../services/seat_service.dart';
@@ -259,6 +260,8 @@ class LanRuntime {
     final s = AppNetworkMode.current;
     // ▶️ حاسبة السيرفر تفتح البرنامج وحدها عند تشغيل ويندوز (ما لم يُطفأ الخيار)
     WindowsAutostart.sync(s.isServer && s.autoStart);
+    // 📶 شبكة المتجر تُبث وحدها عند الفتح (إن فُعّل الخيار) — في الخلفية، لا تؤخر السيرفر
+    if (s.isServer) unawaited(ShopHotspot.autoStartWindows());
     if (s.isServer) await _startServer(s);
     if (AppNetworkMode.ownsDatabase) {
       _postingTimer?.cancel();

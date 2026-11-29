@@ -133,12 +133,29 @@ class LanWebAccess {
   final _changes = StreamController<void>.broadcast();
   Stream<void> get changes => _changes.stream;
 
-  static String defaultWebRoot() {
+  /// أماكن نسخة المتصفح بالترتيب: بجانب البرنامج (النسخة المثبّتة، أو Debug/Release بعد
+  /// claude_build_web_terminal.bat)، ثم build\web_terminal في مجلد المشروع (تشغيل التطوير).
+  static List<String> webRootCandidates() {
+    final out = <String>[];
     try {
-      return p.join(p.dirname(Platform.resolvedExecutable), 'web_terminal');
-    } catch (_) {
-      return 'web_terminal';
+      out.add(p.join(p.dirname(Platform.resolvedExecutable), 'web_terminal'));
+    } catch (_) {}
+    try {
+      out.add(p.join(Directory.current.path, 'build', 'web_terminal'));
+    } catch (_) {}
+    return out.isEmpty ? const ['web_terminal'] : out;
+  }
+
+  /// أول مكان فيه index.html؛ وإن لم يوجد بعد فالمكان بجانب البرنامج (يُبنى إليه لاحقاً
+  /// فيعمل بلا إعادة تشغيل).
+  static String defaultWebRoot() {
+    final c = webRootCandidates();
+    for (final d in c) {
+      try {
+        if (File(p.join(d, 'index.html')).existsSync()) return d;
+      } catch (_) {}
     }
+    return c.first;
   }
 
   bool get webInstalled => File(p.join(webRoot, 'index.html')).existsSync();

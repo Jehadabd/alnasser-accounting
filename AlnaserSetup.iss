@@ -50,6 +50,8 @@ Source: "installer\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinsta
 Source: "build\windows\x64\runner\Release\debt_book.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; استثناء نماذج الذكاء الاصطناعي ومحرك OCR لتقليل حجم التطبيق (~500MB → ~50MB)
 Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: ".env,*.env,onnxruntime.dll,tesseract\*,data\flutter_assets\assets\models\*,data\flutter_assets\assets\tessdata\*"
+; 📱 نسخة المتصفح (الآيفون) التي تخدمها حاسبة السيرفر — تُبنى بـ claude_build_web_terminal.bat
+Source: "build\web_terminal\*"; DestDir: "{app}\web_terminal"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\debt_book.exe"

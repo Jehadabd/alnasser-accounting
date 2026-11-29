@@ -41,6 +41,7 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
   List<String> _ips = const [];
   String? _ip;
   bool _systemMode = false; // Android: نقطة اتصال النظام (اسم ثابت)
+  bool _auto = false; // Windows: تُبث وحدها عند فتح البرنامج
 
   @override
   void initState() {
@@ -59,6 +60,8 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
     final (s, p) = await ShopHotspot.savedCredentials();
     _ssid.text = s;
     _pass.text = p;
+    final auto = await ShopHotspot.autoStartEnabled();
+    if (mounted) setState(() => _auto = auto);
     ShopNet? cur;
     try {
       if (Platform.isWindows) {
@@ -124,6 +127,66 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
     });
   }
 
+  Future<void> _setAuto(bool on) async {
+    if (on && (_ssid.text.trim().isEmpty || _pass.text.length < 8)) {
+      setState(() => _err = 'اسم الشبكة مطلوب، وكلمة السر 8 أحرف على الأقل.');
+      return;
+    }
+    setState(() => _auto = on);
+    await ShopHotspot.setAutoStart(on);
+    if (!on) return; // الإطفاء لا يوقف الشبكة الحالية — يوقف التشغيل التلقائي فقط
+    // التشغيل التلقائي يستخدم الاسم وكلمة السر المكتوبين الآن
+    await ShopHotspot.saveCredentials(_ssid.text.trim(), _pass.text);
+    if (_net == null && !_busy) await _start();
+  }
+
+  Widget _autoTile() {
+    final failed = _net == null && _auto ? ShopHotspot.lastAutoStartError : null;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      margin: const EdgeInsets.only(top: 14),
+      padding: const EdgeInsetsDirectional.fromSTEB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: _auto ? _teal.withValues(alpha: 0.07) : _bg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _auto ? _teal.withValues(alpha: 0.45) : _line),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Icon(Icons.autorenew_rounded, color: _auto ? _teal : _muted),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('شغّل شبكة المتجر تلقائياً عند فتح البرنامج',
+                  style: TextStyle(fontWeight: FontWeight.w800, color: _ink)),
+              const SizedBox(height: 2),
+              Text(
+                _auto
+                    ? 'مفعّل: كل فتح للبرنامج على هذه الحاسبة يبث الشبكة وحده، قبل تسجيل الدخول. '
+                        'ومع «تشغيل البرنامج تلقائياً عند تشغيل الحاسبة» تعمل الشبكة بعد إقلاع الحاسبة بلا أي ضغطة.'
+                    : 'متوقف: تُشغَّل الشبكة يدوياً من هنا بعد كل تشغيل للحاسبة.',
+                style: const TextStyle(color: _muted, fontSize: 12.5, height: 1.45),
+              ),
+            ]),
+          ),
+          Switch(
+            value: _auto,
+            onChanged: _busy ? null : _setAuto,
+            // thumbColor/trackColor بدل activeColor (مهملة) — كما في settings_kit
+            thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Colors.white : const Color(0xFF94A3B8)),
+            trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? _teal : _line),
+            trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+          ),
+        ]),
+        if (failed != null) ...[
+          const SizedBox(height: 6),
+          Text('آخر محاولة تلقائية لم تنجح: $failed',
+              style: const TextStyle(color: _red, fontSize: 12, fontWeight: FontWeight.w700, height: 1.45)),
+        ],
+      ]),
+    );
+  }
+
   Future<void> _useSystemHotspot() async {
     if (_ssid.text.trim().isEmpty || _pass.text.length < 8) {
       setState(() => _err = 'اكتب اسم نقطة الاتصال وكلمة سرها كما في إعدادات النظام (8 أحرف على الأقل).');
@@ -155,10 +218,14 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
         ),
         Padding(
           padding: const EdgeInsets.all(16),
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 250),
-            child: net == null ? _setup() : _running(net),
-          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 250),
+              child: net == null ? _setup() : _running(net),
+            ),
+            // 🔁 يظهر دائماً (الشبكة تعمل أو متوقفة)
+            if (Platform.isWindows) _autoTile(),
+          ]),
         ),
       ]),
     );

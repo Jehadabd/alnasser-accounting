@@ -18,6 +18,12 @@
 //     غير موجود/أكبر من حده      ⇒ النموذج التالي (لا فائدة من مفتاح آخر).
 //   • رد فارغ أو ليس JSON        ⇒ النموذج التالي.
 // الحد: 8 محاولات أو 3 دقائق، ثم رسالة فيها ما جُرّب وسبب فشل كل محاولة.
+//
+// 🩺 ذاكرة صحة قصيرة (في الذاكرة فقط، 10 دقائق): نموذج انشغل (5xx) أو تجاوز المهلة يُؤخَّر
+//    إلى آخر الترتيب في الطلبات التالية — القراءة والمطابقة معاً — بدل أن يبدأ به كل طلب
+//    ويضيع عليه دقيقة. لا يُستبعد: إن فشل غيره يُجرَّب. أول نجاح له يعيده إلى مكانه.
+//    بديل عن «اختبار كل النماذج برسالة قصيرة قبل كل فاتورة»: ذلك يستهلك من حصة اليوم
+//    (Gemini Flash المجاني ≈ 20 طلباً/يوم) ولا يقيس سرعة قراءة صورة فاتورة.
 
 
 import 'dart:convert';
@@ -100,6 +106,25 @@ class AiRouter {
     } catch (_) {}
   }
 
+  /// 🩺 نماذج تعثّرت مؤخراً (انشغال/مهلة): معرّف النموذج ← حتى متى تُؤخَّر.
+  static final Map<String, DateTime> _sick = {};
+
+  @visibleForTesting
+  static Duration sickFor = const Duration(minutes: 10);
+
+  /// [chain] بترتيب المستخدم، والنماذج المتعثّرة مؤخراً في آخره (بترتيبها أيضاً).
+  static List<AiModelEntry> healthOrdered(List<AiModelEntry> chain) {
+    final t = now();
+    _sick.removeWhere((_, until) => !until.isAfter(t));
+    if (_sick.isEmpty) return chain;
+    return [
+      for (final e in chain)
+        if (!_sick.containsKey(e.id)) e,
+      for (final e in chain)
+        if (_sick.containsKey(e.id)) e,
+    ];
+  }
+
   static String _modelKey(AiModelEntry e) => 'model:${e.id}';
   static bool _modelResting(AiModelEntry e) {
     final until = _rest[_modelKey(e)];
@@ -126,6 +151,7 @@ class AiRouter {
   @visibleForTesting
   static void resetForTest() {
     _rest.clear();
+    _sick.clear();
     _loaded = true;
     _persist = false;
   }
@@ -133,6 +159,7 @@ class AiRouter {
   /// للإعدادات: «أعد تجربة كل المفاتيح والنماذج» (بعد شحن رصيد أو تغيير مفتاح).
   static Future<void> clearRests() async {
     _rest.clear();
+    _sick.clear();
     await _save();
   }
 
@@ -159,7 +186,8 @@ class AiRouter {
     if (chain.isEmpty) {
       throw AiRouterException('لا يوجد نموذج مفعّل له مفتاح — أضف مفتاحاً من الإعدادات ← النظام والأدوات ← نماذج الذكاء الاصطناعي', attempts);
     }
-    for (final entry in chain) {
+    final order = healthOrdered(chain);
+    for (final entry in order) {
       if (outOfBudget()) break;
       if (_modelResting(entry)) {
         attempts.add(AiAttempt(entry.shownName, '—', 'النموذج متوقف مؤقتاً (فشل سابق)'));
@@ -175,7 +203,7 @@ class AiRouter {
       var nextModel = false;
       for (final key in usable) {
         if (nextModel || outOfBudget()) break;
-        final lastOption = identical(entry, chain.last) && identical(key, usable.last);
+        final lastOption = identical(entry, order.last) && identical(key, usable.last);
         var retried = false;
         var waitedQuota = false;
         while (true) {
@@ -185,6 +213,7 @@ class AiRouter {
           try {
             final text = await send(entry, key);
             attempts.add(AiAttempt(entry.shownName, key.masked, 'نجح'));
+            _sick.remove(entry.id);
             if (changed) await _save();
             return AiRunResult(text, entry, attempts);
           } on AiBadOutput catch (e) {
@@ -207,6 +236,7 @@ class AiRouter {
               case AiErrorKind.auth:
                 restKey(key, const Duration(days: 1));
               case AiErrorKind.server:
+                _sick[entry.id] = now().add(sickFor);
                 nextModel = true;
               case AiErrorKind.network:
                 if (!retried) {
@@ -214,6 +244,7 @@ class AiRouter {
                   again = true; // المفتاح نفسه مرة واحدة
                 }
               case AiErrorKind.timeout:
+                _sick[entry.id] = now().add(sickFor);
                 nextModel = true; // لا نعيد طلباً استغرق المهلة كاملة
               case AiErrorKind.notVision:
               case AiErrorKind.notFound:

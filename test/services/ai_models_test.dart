@@ -226,6 +226,42 @@ void main() {
       }
     });
 
+    test('🩺 نموذج انشغل أو تجاوز المهلة يتأخر إلى آخر الترتيب 10 دقائق، ثم يعود مكانه', () async {
+      var t = DateTime(2026, 11, 29, 10);
+      AiRouter.now = () => t;
+      addTearDown(() => AiRouter.now = DateTime.now);
+      final calls = <String>[];
+      Future<String> okExceptA(AiModelEntry e, AiKey k) async {
+        calls.add(e.model);
+        if (e.model == 'a') throw AiCallException(AiErrorKind.timeout, 'مهلة');
+        return 'ok';
+      }
+
+      await AiRouter.run(chain: [a, b], keys: keys, send: okExceptA);
+      expect(calls, ['a', 'b']);
+      // الطلب التالي يبدأ بـ b مباشرة (لا تضيع مهلة أخرى على a)
+      calls.clear();
+      final r = await AiRouter.run(chain: [a, b], keys: keys, send: (e, k) async {
+        calls.add(e.model);
+        return 'ok';
+      });
+      expect(calls, ['b']);
+      expect(r.entry.model, 'b');
+      // المتعثّر لا يُستبعد: إن فشل غيره يُجرَّب، ونجاحه يعيده إلى مكانه
+      calls.clear();
+      await AiRouter.run(chain: [a, b], keys: keys, send: (e, k) async {
+        calls.add(e.model);
+        if (e.model == 'b') throw AiCallException(AiErrorKind.server, 's');
+        return 'ok';
+      });
+      expect(calls, ['b', 'a']);
+      expect(AiRouter.healthOrdered([a, b]).map((e) => e.model), ['a', 'b']);
+      // انشغال (5xx) يؤخّر أيضاً، وبعد 10 دقائق يعود الترتيب كما رتّبه المستخدم
+      expect(AiRouter.healthOrdered([b, a]).map((e) => e.model), ['a', 'b']);
+      t = t.add(const Duration(minutes: 11));
+      expect(AiRouter.healthOrdered([b, a]).map((e) => e.model), ['b', 'a']);
+    });
+
     test('بلا نموذج له مفتاح: رسالة توجّه إلى الإعدادات', () async {
       expect(() => AiRouter.run(chain: const [], keys: keys, send: (e, k) async => ''),
           throwsA(isA<AiRouterException>().having((e) => e.message, 'm', contains('الإعدادات'))));
