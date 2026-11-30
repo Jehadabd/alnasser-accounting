@@ -503,6 +503,67 @@ void main() {
     expect(r.engineNote, contains('429'));
   });
 
+  test('🧠 اسم صحّحتَه سابقاً يُستبدل محلياً بلا مطابِق — حتى لو لم يكن في القائمة المحدودة وكُتب بمسافة مختلفة', () async {
+    SharedPreferences.setMockInitialValues({});
+    AiModelsStore.memorySecureForTest = {};
+    AiModelsStore.resetForTest();
+    AiRouter.resetForTest();
+    await AiModelsStore.saveConfig(AiModelsConfig(models: [AiModelEntry(provider: AiProvider.groq, model: 'q')]));
+    await AiModelsStore.addKey(AiProvider.groq, 'gsk_test_0123456789');
+    var calls = 0;
+    AiVisionClient.clientForTest = MockClient((req) async {
+      calls++;
+      return http.Response(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode({
+                    'line_items': [
+                      // القارئ كتبها هذه المرة «400مل» بلا مسافة
+                      {'original_name': 'شامبو صن سلك 400مل', 'qty': 2, 'price': 3000, 'amount': 6000}
+                    ]
+                  })
+                }
+              }
+            ]
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'});
+    });
+    final asked = <String>[];
+    final r = await AiInvoiceEngine.run(
+      bytes: Uint8List.fromList([1]),
+      mimeType: 'image/png',
+      products: [_p(4, 'شامبو سانسلك 400 مل'), _p(9, 'شامبو صن سلك 200 مل')],
+      aliases: const [], // القائمة المحدودة لا تحوي التصحيح القديم
+      supplierId: 7,
+      exactAliases: (names) async {
+        asked.addAll(names);
+        return [AiAlias(supplierId: 7, alias: 'شامبو صن سلك 400 مل', productId: 4, hits: 1)];
+      },
+    );
+    expect(asked, contains('شامبو صن سلك 400مل'));
+    expect(r.lines.single.productId, 4);
+    expect(r.lines.single.source, AiMatchSource.learned);
+    expect(calls, 1); // قراءة فقط — لم يُسأل المطابِق عن سطر نعرفه
+  });
+
+  test('🧠 المسافة بين رقمين لها معنى: «70 80» ليست «7080»، و«400مل» = «400 مل»', () {
+    expect(AiAliasStore.compact('شامبو  400مل'), AiAliasStore.compact('شامبو 400 مل'));
+    expect(AiAliasStore.compact('ورق 70 80'), isNot(AiAliasStore.compact('ورق 7080')));
+    final al = [AiAlias(supplierId: 0, alias: 'ورق 70 80', productId: 1, hits: 1)];
+    expect(AiAliasStore.lookup(al, 'ورق 7080', 7), isNull);
+    expect(AiAliasStore.lookup(al, 'ورق 70  80', 7), 1);
+    // الدمج بلا تكرار
+    final m = AiAliasStore.merge(al, [
+      AiAlias(supplierId: 0, alias: 'ورق 70 80', productId: 1, hits: 3),
+      AiAlias(supplierId: 7, alias: 'ورق 70 80', productId: 2, hits: 1),
+    ]);
+    expect(m.length, 2);
+    expect(AiAliasStore.lookup(m, 'ورق 70 80', 7), 2); // تصحيح هذا المورد أولاً
+  });
+
   test('حد الدقيقة ولا بديل: ينتظر ما يطلبه المزوّد ويعيد مرة واحدة', () async {
     AiRouter.maxQuotaWait = const Duration(seconds: 45);
     expect(AiVisionClient.retryAfterOf({'retry-after': '7.5'}, '')!.inMilliseconds, 7500);

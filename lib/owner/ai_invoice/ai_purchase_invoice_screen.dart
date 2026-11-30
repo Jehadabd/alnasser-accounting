@@ -388,7 +388,7 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
           final sn = AiAliasStore.normalize(s.name);
           if (sn.isNotEmpty && (n.contains(sn) || sn.contains(n))) {
             _supplier = s;
-            final aliases = await AiAliasStore.forSupplier(s.id);
+            final aliases = await AiAliasStore.forInvoice(s.id, _lineNames(r.lines));
             AiInvoiceService.applyMatching(r.lines, _products, aliases, s.id);
             break;
           }
@@ -491,10 +491,15 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
     return row.unit == base ? 1.0 : (row.line.unitsCount > 0 ? row.line.unitsCount : 1.0);
   }
 
+  /// أسماء أسطر الفاتورة كما قرأها النموذج — لجلب تصحيحاتك السابقة لها بالذات.
+  static List<String> _lineNames(List<AiInvoiceLine> lines) => [
+        for (final l in lines) ...[l.originalName, l.cleanName],
+      ];
+
   Future<void> _changeSupplier(Supplier? s) async {
     setState(() => _supplier = s);
     if (s != null && _result != null) {
-      final aliases = await AiAliasStore.forSupplier(s.id);
+      final aliases = await AiAliasStore.forInvoice(s.id, _lineNames(_result!.lines));
       AiInvoiceService.applyMatching(_result!.lines, _products, aliases, s.id);
       if (!mounted) return;
       setState(() {

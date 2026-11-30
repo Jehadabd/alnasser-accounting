@@ -58,6 +58,9 @@ class AiInvoiceEngine {
     void Function(String status)? onStatus,
     /// 🖼️ صور إضافية (فاتورة من عدة صفحات مصوّرة). تُهمل إن كان الملف الأول PDF.
     List<AiBlob> moreImages = const [],
+    /// 🧠 تصحيحاتك المحفوظة لأسماء هذه الفاتورة بالذات — من القاعدة كلها، لا من
+    /// القائمة المحدودة [aliases] فقط (اسم صحّحتَه قبل سنة يُستبدل مثل اسم الأمس).
+    Future<List<AiAlias>> Function(List<String> names)? exactAliases,
   }) async {
     final cfg = await AiModelsStore.config();
     final keys = await AiModelsStore.keysByProvider();
@@ -103,7 +106,8 @@ class AiInvoiceEngine {
         onStatus: onStatus,
         wait: wait,
       );
-      AiInvoiceService.applyMatching(result.lines, products, aliases, supplierId);
+      final known = await withExact(aliases, exactAliases, result.lines);
+      AiInvoiceService.applyMatching(result.lines, products, known, supplierId);
       return withEngine(result, r.entry.shownName, '', missingRows: missing);
     }
 
@@ -135,8 +139,9 @@ class AiInvoiceEngine {
       l.confidence = 0;
     }
 
-    // ── 2) المرشحون محلياً
-    final cands = [for (final l in result.lines) candidatesFor(l, products, aliases, supplierId)];
+    // ── 2) المرشحون محلياً — ومعهم كل تصحيح سابق لأسماء هذه الفاتورة (يُحسم بلا نموذج)
+    final known = await withExact(aliases, exactAliases, result.lines);
+    final cands = [for (final l in result.lines) candidatesFor(l, products, known, supplierId)];
 
     // ── 3) المطابِق — للأسطر المحتارة فقط. السطر الذي عرفناه يقيناً (تعلّم سابق أو الاسم نفسه)
     //    يُحسم محلياً في الخطوة 4، والسطر بلا مرشح مادة جديدة. كل سطر لا يُرسل = رد أقصر وأسرع.
@@ -149,7 +154,7 @@ class AiInvoiceEngine {
       final prompt = buildMatcherPrompt(
         lines: [for (final i in ask) result.lines[i]],
         candidates: [for (final i in ask) cands[i]],
-        learning: learningMessages(aliases, supplierId, supplierName, products, [for (final i in ask) cands[i]]),
+        learning: learningMessages(known, supplierId, supplierName, products, [for (final i in ask) cands[i]]),
         supplierName: supplierName,
       );
       try {
@@ -185,7 +190,7 @@ class AiInvoiceEngine {
         '(${ask.length} من ${result.lines.length} سطراً احتاجت النموذج)');
 
     // ── 4) ما تعلّمناه والاسم الحرفي أقوى من أي نموذج
-    AiInvoiceService.applyMatching(result.lines, products, aliases, supplierId);
+    AiInvoiceService.applyMatching(result.lines, products, known, supplierId);
     final engine = matcherName.isEmpty || matcherName == read.entry.shownName
         ? read.entry.shownName
         : 'قرأها ${read.entry.shownName} • طابقها $matcherName';
@@ -325,6 +330,21 @@ class AiInvoiceEngine {
     bool lite(AiModelEntry e) => e.model.toLowerCase().contains('lite');
     final others = chain.where((e) => e.id != reader.id);
     return [...others.where(lite), ...others.where((e) => !lite(e)), ...chain.where((e) => e.id == reader.id)];
+  }
+
+  /// [aliases] + ما حُفظ لأسماء أسطر هذه الفاتورة بالذات (بلا تكرار). أي فشل في القراءة
+  /// من القاعدة لا يُفشل الفاتورة: تبقى [aliases] كما هي.
+  @visibleForTesting
+  static Future<List<AiAlias>> withExact(List<AiAlias> aliases, Future<List<AiAlias>> Function(List<String> names)? exact,
+      List<AiInvoiceLine> lines) async {
+    if (exact == null || lines.isEmpty) return aliases;
+    try {
+      final names = {for (final l in lines) ...[l.originalName, l.cleanName]}.where((n) => n.trim().isNotEmpty).toList();
+      return AiAliasStore.merge(aliases, await exact(names));
+    } catch (e) {
+      debugPrint('⚠️ قراءة الأسماء المتعلَّمة: $e');
+      return aliases;
+    }
   }
 
   /// أسطر تحتاج المطابِق: لها مرشحون، وليس أولهم يقيناً (تعلّم سابق 2.0 أو الاسم نفسه 1.9).

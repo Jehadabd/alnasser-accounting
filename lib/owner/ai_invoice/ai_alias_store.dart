@@ -8,6 +8,8 @@
 //   2) وبعد رد النموذج تُفرض المطابقة المحفوظة مباشرة (لا تعتمد على النموذج).
 // المطابقة الخاصة بالمورد أولاً، ثم العامة (supplier_id = 0) لكل الموردين.
 
+import 'dart:math';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../services/database_service.dart';
@@ -82,13 +84,61 @@ class AiAliasStore {
         .toList();
   }
 
+  /// [normalize] بلا مسافات — إلا المسافة بين رقمين («70 80» غير «7080»).
+  /// القارئ قد يكتب «400مل» مرة و«400 مل» مرة: هو الاسم نفسه.
+  static String compact(String s) => normalize(s).replaceAll(_softSpace, '');
+  static final _softSpace = RegExp(r'(?<![0-9]) | (?![0-9])');
+
+  /// كل ما حُفظ لهذه الأسماء بالذات (المورد + العامة) من القاعدة كلها — بلا حدّ عدد.
+  /// [forSupplier] محدود (600) لأنه يُرسل للنموذج ويُقارن تقريبياً؛ هذا للاستبدال اليقيني.
+  static Future<List<AiAlias>> exactFor(int? supplierId, List<String> names) async {
+    final keys = {for (final n in names) compact(n)}.where((k) => k.isNotEmpty).toList();
+    if (keys.isEmpty) return const [];
+    final db = await _db();
+    final out = <AiAlias>[];
+    for (var i = 0; i < keys.length; i += 200) {
+      final part = keys.sublist(i, min(i + 200, keys.length));
+      final rows = await db.query('ai_product_aliases',
+          columns: ['supplier_id', 'alias_text', 'alias_norm', 'product_id', 'hits'],
+          where: "(supplier_id = ? OR supplier_id = 0) AND REPLACE(alias_norm, ' ', '') IN "
+              "(${List.filled(part.length, '?').join(',')})",
+          whereArgs: [supplierId ?? 0, ...part.map((k) => k.replaceAll(' ', ''))]);
+      for (final r in rows) {
+        // REPLACE في SQL يحذف كل المسافات؛ التحقق الدقيق (مسافة بين رقمين) هنا
+        if (!part.contains(compact('${r['alias_norm']}'))) continue;
+        out.add(AiAlias(
+          supplierId: r['supplier_id'] as int,
+          alias: '${r['alias_text']}',
+          productId: r['product_id'] as int,
+          hits: r['hits'] as int,
+        ));
+      }
+    }
+    return out;
+  }
+
+  /// [forSupplier] + ما يُكمّله من [exactFor] لأسطر هذه الفاتورة.
+  static Future<List<AiAlias>> forInvoice(int? supplierId, List<String> names) async =>
+      merge(await forSupplier(supplierId), await exactFor(supplierId, names));
+
+  /// دمج بلا تكرار (المورد + الاسم).
+  static List<AiAlias> merge(List<AiAlias> base, List<AiAlias> extra) {
+    if (extra.isEmpty) return base;
+    final seen = {for (final a in base) '${a.supplierId}|${compact(a.alias)}'};
+    return [
+      ...base,
+      for (final a in extra)
+        if (seen.add('${a.supplierId}|${compact(a.alias)}')) a,
+    ];
+  }
+
   /// مطابقة محفوظة لاسم من الفاتورة (المورد أولاً ثم العامة)
   static int? lookup(List<AiAlias> aliases, String originalName, int? supplierId) {
-    final n = normalize(originalName);
+    final n = compact(originalName);
     if (n.isEmpty) return null;
     AiAlias? general;
     for (final a in aliases) {
-      if (normalize(a.alias) != n) continue;
+      if (compact(a.alias) != n) continue;
       if (supplierId != null && a.supplierId == supplierId) return a.productId;
       general ??= a.supplierId == 0 ? a : null;
     }

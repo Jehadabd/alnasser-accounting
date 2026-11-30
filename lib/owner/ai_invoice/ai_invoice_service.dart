@@ -228,6 +228,7 @@ class AiInvoiceService {
         supplierName: supplierName,
         onStatus: onStatus,
         moreImages: moreImages,
+        exactAliases: (names) => AiAliasStore.exactFor(supplierId, names),
       );
     } on AiInvoiceException {
       rethrow;
