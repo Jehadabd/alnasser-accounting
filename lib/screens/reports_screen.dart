@@ -24,6 +24,7 @@ import '../owner/owner_access.dart';
 import '../owner/founders_screen.dart';
 import '../radar/radar_screen.dart';
 import 'custom_range_report_screen.dart';
+import 'full_report_screen.dart'; // 📑 التقرير الشامل
 import 'day_close_screen.dart';
 import 'day_close_quick_screen.dart';
 import '../erp/control/control_screens.dart' show ControlHubScreen;
@@ -43,6 +44,11 @@ class ReportsScreen extends StatefulWidget {
               () => Navigator.of(context).pushNamed('/dashboard'),
               subtitle: 'مبيعات وأرباح اليوم والشهر، رسم آخر 14 يوماً، الديون، الصناديق، والمواد الناقصة',
               permission: AppPermissions.dashboard),
+          // 📑 فيه الربح والكلفة ⇒ لمن يرى الكلفة والأرباح
+          HubTile('التقرير الشامل المفصّل', Icons.summarize_rounded, const Color(0xFF0F766E), () => go(const FullReportScreen()),
+              subtitle: 'صورة كاملة لأي فترة في تقرير واحد: الخلاصة، شهراً بشهر، ما يبيع وما يربح، الزبائن، '
+                  'الديون والتحصيل، أوقات البيع، أخطاء السجلات، وماذا تفعل الآن — مع مشاركة PDF بالواتساب',
+              permission: AppPermissions.viewCostProfit),
         ]),
         // 📡 يحتاج صلاحية رؤية الكلفة والأرباح
         HubSection('رادار التاجر', subtitle: 'ما يحتاج انتباهك، والسيولة القادمة، ومن تتابع، وماذا تشتري', [
