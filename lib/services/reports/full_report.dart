@@ -394,7 +394,7 @@ class _Composer {
   final SalesTotals t;
   late final FrMoney m = FrMoney(t.netSales.abs());
 
-  double share(double part, double whole) => whole.abs() < 1e-9 ? 0 : part / whole * 100;
+  double share(num part, num whole) => whole.abs() < 1e-9 ? 0 : part / whole * 100;
 
   FullReport build() {
     final period = 'من ${frDate(d.from)} إلى ${frDate(d.to)}';
