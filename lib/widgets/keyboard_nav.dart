@@ -73,7 +73,9 @@ class _SingleLineVerticalAction extends ContextAction<ExtendSelectionVerticallyT
   @override
   bool isEnabled(ExtendSelectionVerticallyToAdjacentLineIntent intent, [BuildContext? context]) {
     if (intent.collapseSelection && _singleLine()) return true;
-    return callingAction?.isEnabled(intent, context) ?? false;
+    final a = callingAction;
+    if (a is ContextAction<ExtendSelectionVerticallyToAdjacentLineIntent>) return a.isEnabled(intent, context);
+    return a?.isEnabled(intent) ?? false;
   }
 
   @override
@@ -89,7 +91,11 @@ class _SingleLineVerticalAction extends ContextAction<ExtendSelectionVerticallyT
       if (!moved) intent.forward ? node.nextFocus() : node.previousFocus();
       return null;
     }
-    return callingAction?.invoke(intent, context);
+    // السلوك الأصلي للخانة (متعددة الأسطر أو مع Shift): callingAction من نوع Action
+    // (معاملها واحد)؛ إن كان ContextAction نمرّر له السياق أيضاً.
+    final a = callingAction;
+    if (a is ContextAction<ExtendSelectionVerticallyToAdjacentLineIntent>) return a.invoke(intent, context);
+    return a?.invoke(intent);
   }
 }
 
