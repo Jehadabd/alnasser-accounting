@@ -39,6 +39,9 @@ class ShopHotspotChannel(private val activity: Activity) {
                     result.success(true)
                 }
                 "localInfo" -> result.success(reservation?.let { info(it) })
+                // هل نقطة اتصال النظام تعمل؟ دالة مخفية في Android: إن منعها النظام ⇒ null
+                // (والجانب الآخر يبحث عن واجهة الشبكة بدلها)
+                "apEnabled" -> result.success(apEnabled())
                 "openSystemSettings" -> {
                     try {
                         activity.startActivity(Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"))
@@ -58,6 +61,17 @@ class ShopHotspotChannel(private val activity: Activity) {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun apEnabled(): Boolean? {
+        return try {
+            val wm = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val m = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
+            m.isAccessible = true
+            m.invoke(wm) as? Boolean
+        } catch (_: Throwable) {
+            null
         }
     }
 

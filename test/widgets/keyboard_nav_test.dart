@@ -1,0 +1,67 @@
+// flutter test test/widgets/keyboard_nav_test.dart
+import 'package:alnaser/widgets/keyboard_nav.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final navKey = GlobalKey<NavigatorState>();
+
+  Widget app(Widget home) => MaterialApp(
+        navigatorKey: navKey,
+        builder: (context, child) => KeyboardNav(navigatorKey: navKey, child: child!),
+        home: home,
+      );
+
+  testWidgets('↓/↑ في خانة سطر واحد تنقل بين الخانات، وفي خانة متعددة الأسطر لا', (t) async {
+    final a = FocusNode(), b = FocusNode(), c = FocusNode();
+    await t.pumpWidget(app(Scaffold(
+      body: Column(children: [
+        TextField(focusNode: a),
+        TextField(focusNode: b),
+        TextField(focusNode: c, maxLines: 4),
+      ]),
+    )));
+    a.requestFocus();
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.pump();
+    expect(b.hasFocus, isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await t.pump();
+    expect(a.hasFocus, isTrue);
+    // متعددة الأسطر: السهم يحرّك المؤشر داخلها ولا يخرج منها
+    c.requestFocus();
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await t.pump();
+    expect(c.hasFocus, isTrue);
+  });
+
+  testWidgets('Esc داخل خانة يخرج منها أولاً، والثانية ترجع للشاشة السابقة', (t) async {
+    final f = FocusNode();
+    await t.pumpWidget(app(Builder(
+      builder: (ctx) => Scaffold(
+        body: Center(
+          child: ElevatedButton(
+            onPressed: () => Navigator.of(ctx).push(MaterialPageRoute(
+              builder: (_) => Scaffold(body: TextField(focusNode: f, autofocus: true)),
+            )),
+            child: const Text('افتح'),
+          ),
+        ),
+      ),
+    )));
+    await t.tap(find.text('افتح'));
+    await t.pumpAndSettle();
+    expect(f.hasFocus, isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(f.hasFocus, isFalse);
+    expect(find.byType(TextField), findsOneWidget); // ما زلنا في الشاشة
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing); // رجعنا
+    expect(find.text('افتح'), findsOneWidget);
+  });
+}

@@ -260,8 +260,8 @@ class LanRuntime {
     final s = AppNetworkMode.current;
     // ▶️ حاسبة السيرفر تفتح البرنامج وحدها عند تشغيل ويندوز (ما لم يُطفأ الخيار)
     WindowsAutostart.sync(s.isServer && s.autoStart);
-    // 📶 شبكة المتجر تُبث وحدها عند الفتح (إن فُعّل الخيار) — في الخلفية، لا تؤخر السيرفر
-    if (s.isServer) unawaited(ShopHotspot.autoStartWindows());
+    // 📶 شبكة المتجر عند الفتح (إن فُعّل الخيار): Windows تُبث وحدها، Android شريط «شغّلها» — في الخلفية
+    if (s.isServer) unawaited(ShopHotspot.autoStart());
     if (s.isServer) await _startServer(s);
     if (AppNetworkMode.ownsDatabase) {
       _postingTimer?.cancel();

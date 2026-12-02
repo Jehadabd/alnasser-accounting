@@ -353,16 +353,19 @@ class _HubTileCard extends StatefulWidget {
 }
 
 class _HubTileCardState extends State<_HubTileCard> {
-  bool _hover = false;
+  bool _mouse = false;
+  bool _focus = false; // ⌨️ وصلنا إليه بلوحة المفاتيح ⇒ نفس شكل مرور الفأرة
+  bool get _hover => _mouse || _focus;
 
   @override
   Widget build(BuildContext context) {
     final t = widget.tile;
     return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
+      onEnter: (_) => setState(() => _mouse = true),
+      onExit: (_) => setState(() => _mouse = false),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
+        transform: Matrix4.translationValues(0, _hover ? -3 : 0, 0),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
           boxShadow: _hover
@@ -377,6 +380,7 @@ class _HubTileCardState extends State<_HubTileCard> {
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            onFocusChange: (f) => setState(() => _focus = f),
             onTap: () {
               if (t.permission != null && !requirePermission(context, t.permission!)) return;
               t.onTap();

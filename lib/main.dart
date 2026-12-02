@@ -64,6 +64,8 @@ import 'inventory/item_card_screen.dart'; // 🗂️ بطاقات المواد
 import 'inventory/product_entry_mode.dart'; // ⚙️ الواجهة المختارة لإدخال البضاعة
 import 'erp/purchases/purchase_return_screen.dart'; // ↩️ مرتجع المشتريات
 import 'widgets/global_shortcuts.dart'; // ⌨️ F1..F8
+import 'widgets/keyboard_nav.dart'; // ⌨️ التحكم الكامل بلوحة المفاتيح
+import 'lan/shop_hotspot_card.dart' show ShopNetAndroidPrompt; // 📶
 
 import 'package:firebase_core/firebase_core.dart'; // 🆕 Firebase
 import 'package:firebase_auth/firebase_auth.dart'; // 🔐 Firebase Authentication
@@ -688,14 +690,21 @@ class MyApp extends StatelessWidget {
           child: WaSendNoticeHost(
           child: GlobalShortcuts(
               navigatorKey: globalNavigatorKey,
+              // ⌨️ التنقل بلوحة المفاتيح: الأسهم/Tab + إطار أزرق حول العنصر الحالي + Esc/Alt+← للرجوع
+              child: KeyboardNav(
+              navigatorKey: globalNavigatorKey,
               // 🧭 اللوحة الجانبية مرة واحدة حول كل الشاشات
               // 🔒 غطاء قفل الحفظ فوق كل شيء (يمنع الضغط المزدوج على أي «حفظ»)
               child: SaveLockBarrier(
+                // 📶 Android: شريط «شبكة المتجر متوقفة — شغّلها» عند الفتح (إن فُعّل التلقائي)
+                child: ShopNetAndroidPrompt(
                 child: GlobalSideNav(
                   navigatorKey: globalNavigatorKey,
                   observer: sideNavObserver,
                   child: child ?? const SizedBox.shrink(),
                 ),
+                ),
+              ),
               ),
             ),
         ),

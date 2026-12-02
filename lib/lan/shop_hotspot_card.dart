@@ -8,6 +8,7 @@
 import 'dart:io';
 
 import 'package:barcode/barcode.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -68,6 +69,11 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
         if (await ShopHotspot.windowsRunning() == true) cur = ShopNet(ssid: s, password: p);
       } else if (Platform.isAndroid) {
         cur = await ShopHotspot.androidLocalInfo();
+        // نقطة اتصال النظام تعمل والتشغيل التلقائي عليها ⇒ نعرض رمز الربط باسمها المحفوظ
+        if (cur == null && auto && await ShopHotspot.androidSystemHotspotOn()) {
+          cur = ShopNet(ssid: s, password: p);
+          if (mounted) setState(() => _systemMode = true);
+        }
       }
     } catch (_) {}
     await _refreshIps();
@@ -132,11 +138,19 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
       setState(() => _err = 'اسم الشبكة مطلوب، وكلمة السر 8 أحرف على الأقل.');
       return;
     }
-    setState(() => _auto = on);
+    setState(() {
+      _auto = on;
+      // Android: التلقائي يعني «نقطة اتصال النظام» (الاسم الثابت)
+      if (on && Platform.isAndroid) _systemMode = true;
+    });
     await ShopHotspot.setAutoStart(on);
-    if (!on) return; // الإطفاء لا يوقف الشبكة الحالية — يوقف التشغيل التلقائي فقط
+    if (!on) {
+      ShopHotspot.androidNeedsStart.value = false;
+      return; // الإطفاء لا يوقف الشبكة الحالية — يوقف التشغيل التلقائي فقط
+    }
     // التشغيل التلقائي يستخدم الاسم وكلمة السر المكتوبين الآن
     await ShopHotspot.saveCredentials(_ssid.text.trim(), _pass.text);
+    if (Platform.isAndroid) return; // Android: تُشغَّل من إعدادات الهاتف (الزر أعلاه)
     if (_net == null && !_busy) await _start();
   }
 
@@ -161,10 +175,15 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
                   style: TextStyle(fontWeight: FontWeight.w800, color: _ink)),
               const SizedBox(height: 2),
               Text(
-                _auto
-                    ? 'مفعّل: كل فتح للبرنامج على هذه الحاسبة يبث الشبكة وحده، قبل تسجيل الدخول. '
-                        'ومع «تشغيل البرنامج تلقائياً عند تشغيل الحاسبة» تعمل الشبكة بعد إقلاع الحاسبة بلا أي ضغطة.'
-                    : 'متوقف: تُشغَّل الشبكة يدوياً من هنا بعد كل تشغيل للحاسبة.',
+                Platform.isAndroid
+                    ? (_auto
+                        ? 'مفعّل: الاسم وكلمة السر ثابتان (نقطة اتصال الهاتف). عند فتح البرنامج، إن كانت متوقفة '
+                            'يظهر شريط «شغّل شبكة المتجر» يفتح مفتاحها بضغطة. Android لا يسمح لأي تطبيق بتشغيلها وحده.'
+                        : 'متوقف: تُشغَّل نقطة الاتصال يدوياً من إعدادات الهاتف.')
+                    : (_auto
+                        ? 'مفعّل: كل فتح للبرنامج على هذه الحاسبة يبث الشبكة وحده، قبل تسجيل الدخول. '
+                            'ومع «تشغيل البرنامج تلقائياً عند تشغيل الحاسبة» تعمل الشبكة بعد إقلاع الحاسبة بلا أي ضغطة.'
+                        : 'متوقف: تُشغَّل الشبكة يدوياً من هنا بعد كل تشغيل للحاسبة.'),
                 style: const TextStyle(color: _muted, fontSize: 12.5, height: 1.45),
               ),
             ]),
@@ -224,7 +243,7 @@ class _ShopHotspotServerCardState extends State<ShopHotspotServerCard> {
               child: net == null ? _setup() : _running(net),
             ),
             // 🔁 يظهر دائماً (الشبكة تعمل أو متوقفة)
-            if (Platform.isWindows) _autoTile(),
+            _autoTile(),
           ]),
         ),
       ]),
@@ -605,4 +624,60 @@ class _QrPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_QrPainter old) => old.data != data;
+}
+
+/// 📶 Android: شريط «شبكة المتجر متوقفة» فوق كل الشاشات عند فتح البرنامج (إن فُعّل التلقائي).
+/// يفتح مفتاح نقطة الاتصال بضغطة، ويختفي وحده عندما تعمل.
+class ShopNetAndroidPrompt extends StatelessWidget {
+  const ShopNetAndroidPrompt({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (kIsWeb || !Platform.isAndroid) return child;
+    return Stack(children: [
+      child,
+      ValueListenableBuilder<bool>(
+        valueListenable: ShopHotspot.androidNeedsStart,
+        builder: (context, need, _) => AnimatedPositioned(
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+          left: 12,
+          right: 12,
+          bottom: need && !ShopHotspot.androidPromptDismissed ? 16 : -160,
+          child: SafeArea(
+            top: false,
+            child: Material(
+              elevation: 10,
+              color: const Color(0xFF0F3460),
+              borderRadius: BorderRadius.circular(18),
+              child: Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(14, 12, 8, 12),
+                child: Row(children: [
+                  const Icon(Icons.wifi_tethering_off_rounded, color: Colors.white),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text('شبكة المتجر متوقفة — الطرفيات لا تتصل حتى تشغّلها',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, height: 1.4)),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      ShopHotspot.androidPromptDismissed = true;
+                      ShopHotspot.androidNeedsStart.value = false;
+                    },
+                    child: const Text('لاحقاً', style: TextStyle(color: Colors.white70)),
+                  ),
+                  FilledButton(
+                    onPressed: ShopHotspot.openSystemHotspotSettings,
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF14B8A6)),
+                    child: const Text('شغّلها'),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ]);
+  }
 }

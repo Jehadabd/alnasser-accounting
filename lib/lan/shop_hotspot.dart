@@ -19,6 +19,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -335,6 +336,53 @@ Write-Output 'OK|stopped'
   }
 
   static Future<void> stopAndroidLocal() => _ch.invokeMethod('stopLocal');
+
+  // ─────────────────────────── التشغيل التلقائي (Android) ───────────────────────────
+  //
+  // الحقيقة: Android لا يسمح لأي تطبيق عادي بتشغيل «نقطة اتصال النظام» ولا بتثبيت اسم
+  // وكلمة سر «شبكة التطبيق» (تتطلب صلاحيات نظام أو Root). المتاح والأثبت:
+  //   • نقطة اتصال النظام باسم وكلمة سر ثابتين تضبطهما مرة في إعدادات الهاتف — لا يتغيران
+  //     أبداً والأجهزة تتصل بها وحدها كل مرة.
+  //   • عند فتح البرنامج: إن كانت متوقفة يظهر شريط «شغّل شبكة المتجر» يفتح مفتاحها بضغطة،
+  //     ويختفي وحده عندما تعمل.
+
+  /// شريط «شبكة المتجر متوقفة» (Android) — يُعرض فوق كل الشاشات.
+  static final ValueNotifier<bool> androidNeedsStart = ValueNotifier(false);
+  static bool androidPromptDismissed = false;
+
+  /// هل نقطة اتصال النظام تعمل الآن؟ (Android يعطيها أحياناً؛ وإلا نبحث عن واجهتها)
+  static Future<bool> androidSystemHotspotOn() async {
+    try {
+      final on = await _ch.invokeMethod<bool>('apEnabled');
+      if (on != null) return on;
+    } catch (_) {}
+    try {
+      for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+        final n = i.name.toLowerCase();
+        if (RegExp(r'^(ap\d|swlan|softap)').hasMatch(n) && i.addresses.isNotEmpty) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// عند الفتح (Android): متوقفة ⇒ يظهر الشريط ويُتابع كل 4 ثوانٍ حتى تعمل (حتى 15 دقيقة).
+  static Future<void> _autoStartAndroid() async {
+    if (await androidSystemHotspotOn()) return;
+    androidNeedsStart.value = true;
+    for (var i = 0; i < 225 && androidNeedsStart.value; i++) {
+      await Future<void>.delayed(const Duration(seconds: 4));
+      if (await androidSystemHotspotOn()) break;
+    }
+    androidNeedsStart.value = false;
+  }
+
+  /// يُستدعى مرة عند فتح البرنامج على جهاز السيرفر (Windows أو Android). لا يرمي أبداً.
+  static Future<void> autoStart() async {
+    try {
+      if (Platform.isWindows) return await autoStartWindows();
+      if (Platform.isAndroid && await autoStartEnabled()) await _autoStartAndroid();
+    } catch (_) {}
+  }
   static Future<void> openSystemHotspotSettings() => _ch.invokeMethod('openSystemSettings');
   static Future<void> openWifiSettings() => _ch.invokeMethod('openWifiSettings');
 
