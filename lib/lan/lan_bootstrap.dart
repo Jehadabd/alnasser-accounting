@@ -312,10 +312,10 @@ class LanRuntime {
         if (!r.success) throw LanWebPairError(r.message ?? 'تعذّر تسجيل الجهاز في الترخيص');
         return (token: r.token!, unitId: r.deviceId!);
       }
-      ..releaseUnit = (id) async => (await lic.removeWebUnit(id)).success
+      ..releaseUnit = ((id) async => (await lic.removeWebUnit(id)).success)
       ..refreshUnit = lic.refreshWebUnit
-      ..checkUnit = (t) => LicenseService.checkPeerToken(t, web: true)
-      ..unitsActive = () => LicenseService().payload?.unitsModel == true;
+      ..checkUnit = ((t) => LicenseService.checkPeerToken(t, web: true))
+      ..unitsActive = (() => LicenseService().payload?.unitsModel == true);
     unawaited(Future<void>.delayed(const Duration(seconds: 30), w.syncUnits));
     _webUnitsTimer ??= Timer.periodic(const Duration(hours: 3), (_) => unawaited(w.syncUnits()));
   }
