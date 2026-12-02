@@ -432,7 +432,7 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
         title: 'رمز الربط — للربط اليدوي فقط',
         // الجهاز المضاف من «الترخيص والأجهزة» يجد السيرفر ويتصل بترخيصه وحده (autoJoin)
         subtitle: 'الطرفية التي أضفتها من «الترخيص والأجهزة» تتصل وحدها بلا رمز. '
-            'هذا الرمز لمن يربط طرفية يدوياً من «طرفية ← اكتب العنوان والرمز»',
+            'ولا يدخل أي جهاز غير مضاف إلى ترخيصك حتى لو عرف هذا الرمز.',
         icon: Icons.key_rounded,
         color: kSetGreen,
         child: Row(children: [

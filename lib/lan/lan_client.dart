@@ -194,13 +194,17 @@ class LanClientConnection {
           return LanConnectionException(lanWebUnpairedMessage);
         }
         return LanConnectionException(secret.isEmpty
-            ? 'هذا الجهاز ليس من ترخيص حاسبة السيرفر نفسه — اكتب رمز الربط الظاهر في شاشة السيرفر'
+            ? 'هذا الجهاز ليس من ترخيص حاسبة السيرفر نفسه — أضفه من الجهاز الرئيسي ← الترخيص والأجهزة'
             : 'رمز الربط غير صحيح');
       case lanCloseBadProto:
         return LanConnectionException('إصدار البرنامج لا يطابق السيرفر — حدّث البرنامج على هذا الجهاز');
       case lanCloseRevoked:
         return LanConnectionException('فُكّ ربط هذا الجهاز من ترخيص البرنامج، فرفضته حاسبة السيرفر.\n'
             'لإعادته: من الجهاز الرئيسي ← الترخيص والأجهزة ← «إضافة جهاز»، ثم اكتب الرمز في هذا الجهاز.');
+      case lanCloseNotLicensed:
+        return LanConnectionException('هذا الجهاز ليس من أجهزة ترخيص هذا المحل، فرفضته حاسبة السيرفر.\n'
+            'كل جهاز يُضاف بموافقة صاحب الترخيص: من الجهاز الرئيسي ← الترخيص والأجهزة ← «إضافة جهاز»، '
+            'ثم اكتب الرمز في هذا الجهاز (رمز الربط وحده لا يكفي).');
       case lanCloseLicenseStale:
         return LanConnectionException('لم يتحقق ترخيص هذا الجهاز من السيرفر منذ مدة طويلة.\n'
             'صِل هذا الجهاز (أو حاسبة السيرفر) بالإنترنت دقيقة، ثم أعد المحاولة.');

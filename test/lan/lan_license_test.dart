@@ -82,9 +82,21 @@ void main() {
     await expectLater(conn('stale', key: secret).connect(), throwsA(isA<LanConnectionException>()));
   });
 
-  test('ترخيص حساب آخر: يلزمه رمز الربط', () async {
+  test('🔐 ترخيص حساب آخر أو بلا ترخيص: يُرفض حتى برمز ربط صحيح (الأجهزة بموافقة صاحب الترخيص فقط)', () async {
     await expectLater(conn('foreign').connect(), throwsA(isA<LanConnectionException>()));
-    final c = conn('foreign', key: secret);
+    for (final t in ['foreign', '']) {
+      await expectLater(
+          conn(t, key: secret).connect(),
+          throwsA(isA<LanConnectionException>()
+              .having((e) => e.message, 'message', contains('ليس من أجهزة ترخيص هذا المحل'))));
+    }
+    expect(server.clients, isEmpty);
+  });
+
+  test('تعطّل فحص الترخيص نفسه ⇒ رمز الربط الصحيح احتياط', () async {
+    verdicts['broken'] = 'error';
+    await expectLater(conn('broken').connect(), throwsA(isA<LanConnectionException>()));
+    final c = conn('broken', key: secret);
     await c.connect();
     expect(c.state, LanLinkState.connected);
     await c.close();

@@ -183,10 +183,18 @@ class LanDatabaseServer {
           await socket.close(verdict == 'revoked' ? lanCloseRevoked : lanCloseLicenseStale, verdict);
           return;
         }
+        // 🔐 كل طرفية يجب أن تكون جهازاً في ترخيص هذا المحل نفسه (أُضيف برمز من «الترخيص
+        // والأجهزة» — بموافقة صاحب الترخيص وضمن عدد أجهزته). رمز الربط وحده لا يُدخل جهازاً
+        // غير مرخّص أو من حساب آخر؛ يبقى احتياطياً فقط إن تعطّل فحص الترخيص نفسه ('error').
+        // بلا فاحص ترخيص (اختبارات النقل) يبقى رمز الربط كافياً كما كان.
         final licOk = lic.isNotEmpty && verdict == null;
-        if (!keyOk && !licOk) {
-          log('⛔ محاولة اتصال برمز ربط خاطئ من $remote');
-          await socket.close(lanCloseBadKey, 'bad key');
+        final keyOnlyOk = keyOk && (checkLicense == null || verdict == 'error');
+        if (!licOk && !keyOnlyOk) {
+          final notLicensed = checkLicense != null && (keyOk || lic.isNotEmpty);
+          log(notLicensed
+              ? '⛔ رُفض جهاز ليس في ترخيص هذا المحل ($verdict): $clientName ($remote)'
+              : '⛔ محاولة اتصال برمز ربط خاطئ من $remote');
+          await socket.close(notLicensed ? lanCloseNotLicensed : lanCloseBadKey, notLicensed ? '$verdict' : 'bad key');
           return;
         }
         if (proto != lanProtocolVersion) {
