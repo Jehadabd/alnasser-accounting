@@ -126,7 +126,7 @@ class SeatLimitApp extends StatelessWidget {
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     const Icon(Icons.desktop_access_disabled_rounded, size: 56, color: Color(0xFFB45309)),
                     const SizedBox(height: 12),
-                    const Text('عدد الشاشات المسموح مكتمل', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    const Text('تعذّر فتح شاشة إضافية', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 10),
                     Text(message, textAlign: TextAlign.center, style: const TextStyle(height: 1.6)),
                     const SizedBox(height: 20),

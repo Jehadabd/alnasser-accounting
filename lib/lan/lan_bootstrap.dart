@@ -278,6 +278,7 @@ class LanRuntime {
       // القاعدة يجب أن تكون مفتوحة قبل أن تتصل أي طرفية
       await DatabaseService().database;
       webAccess ??= LanWebAccess(webRoot: LanWebAccess.defaultWebRoot());
+      _wireWebUnits(webAccess!);
       server = LanDatabaseServer(
         databasePath: path,
         secret: s.secret,
@@ -298,6 +299,25 @@ class LanRuntime {
       print('⚠️ تعذّر تشغيل خادم الشبكة: $e');
       return false;
     }
+  }
+
+  /// 🧮 كل آيفون/متصفح وحدة في الترخيص: الحاسبة تسجّله وتحرّره وتجدّد ترخيصه وتفحصه.
+  static Timer? _webUnitsTimer;
+
+  static void _wireWebUnits(LanWebAccess w) {
+    final lic = LicenseService();
+    w
+      ..registerUnit = (wid, name) async {
+        final r = await lic.addWebUnit(wid, name);
+        if (!r.success) throw LanWebPairError(r.message ?? 'تعذّر تسجيل الجهاز في الترخيص');
+        return (token: r.token!, unitId: r.deviceId!);
+      }
+      ..releaseUnit = (id) async => (await lic.removeWebUnit(id)).success
+      ..refreshUnit = lic.refreshWebUnit
+      ..checkUnit = (t) => LicenseService.checkPeerToken(t, web: true)
+      ..unitsActive = () => LicenseService().payload?.unitsModel == true;
+    unawaited(Future<void>.delayed(const Duration(seconds: 30), w.syncUnits));
+    _webUnitsTimer ??= Timer.periodic(const Duration(hours: 3), (_) => unawaited(w.syncUnits()));
   }
 
   /// 🖧 الجهاز الرئيسي يضيف جهازاً: يصير «حاسبة السيرفر» (إن كان مستقلاً) ويبدأ

@@ -6,6 +6,9 @@
 //
 // • عدد الشاشات يحدده الترخيص (seats، موقَّع من سيرفرنا) — لا يزيد بالحيلة:
 //   كل نسخة مفتوحة تحجز «مقعداً» في جدول app_seats داخل القاعدة، والزائد يُرفض.
+// • 🧮 سيرفر الوحدات: كل شاشة إضافية وحدة من رصيد الترخيص (مثل أي جهاز). أول مرة
+//   تُفتح شاشة جديدة يطلب البرنامج من السيرفر حجز وحدة لها (seat_claim)؛ فإن لم
+//   يبقَ رصيد رفضها السيرفر. تبقى الوحدة لهذه الحاسبة حتى يحرّرها الرئيسي أو الأدمن.
 // • برنامج ويندوز (main.cpp) يعطي كل نسخة رقم شاشتها (--seat=2) من أقفال النظام.
 // • كل شاشة «طرف» مستقل: أقفال الفواتير والعملاء، الدخول، المسودات — منفصلة.
 // • الأعمال الخلفية (المزامنة، الترحيل المحاسبي، النسخ، خدمة الشبكة) في الشاشة
@@ -67,6 +70,16 @@ class SeatService {
   /// مفتاح تخزين خاص بهذه الشاشة (المسودات والدخول): الأولى بلا تغيير (توافق قديم)
   static String key(String base) => seat <= 1 ? base : '${base}__seat$seat';
 
+  /// ما يسمح به برنامج ويندوز من نسخ: المحجوز + الوحدات الحرّة (حتى 8). الحرّة تقدير
+  /// من آخر ترخيص؛ السيرفر يقرر عند الحجز، فتعديل الملف لا يكسب شيئاً.
+  static int runnerLimit(int allowedNow, int free) {
+    final n = allowedNow + (free < 0 ? 0 : free);
+    return n < 1 ? 1 : (n > 8 ? 8 : n);
+  }
+
+  /// مهلة طلب حجز شاشة من السيرفر (النافذة فارغة أثناءه: لا ننتظر 30 ثانية)
+  static const claimTimeout = Duration(seconds: 15);
+
   /// برنامج ويندوز يقرأ العدد المسموح من هذا الملف قبل أن تبدأ Dart
   static Future<void> _writeAllowedForRunner() async {
     try {
@@ -74,7 +87,9 @@ class SeatService {
       if (base == null || base.isEmpty) return;
       final dir = Directory('$base\\alnaser_logs');
       if (!await dir.exists()) await dir.create(recursive: true);
-      await File('${dir.path}\\seats.txt').writeAsString('$allowed', flush: true);
+      final p = LicenseService().payload;
+      final limit = runnerLimit(allowed, p?.unitsFree ?? 0);
+      await File('${dir.path}\\seats.txt').writeAsString('$limit', flush: true);
     } catch (_) {}
   }
 
@@ -108,29 +123,60 @@ class SeatService {
     if (p == null) return null; // غير مفعّل: شاشة التفعيل وحدها
     allowed = p.seats;
     await _writeAllowedForRunner();
+    // ترخيص أحدث (زاد الأدمن الوحدات، أو حُجزت شاشة): برنامج ويندوز يعرف فوراً كم نسخة يفتح
+    LicenseService.onTokenApplied = () {
+      final np = LicenseService().payload;
+      if (np != null && np.seats > allowed) allowed = np.seats;
+      unawaited(_writeAllowedForRunner());
+    };
     _deviceId = p.deviceId.isEmpty ? 'unknown' : p.deviceId;
     try {
       final db = await DatabaseService().database;
       await _ensureTable(db);
       final now = DateTime.now().millisecondsSinceEpoch;
       await db.delete('app_seats', where: 'device_id = ? AND heartbeat_at < ?', whereArgs: [_deviceId, now - _staleMs]);
-      final order = <int>{nativeSlot, for (var k = 1; k <= allowed; k++) k}.where((k) => k <= allowed);
-      for (final k in order) {
-        if (await _tryTake(db, k, now)) {
-          seat = k;
-          _startBeat();
-          _startWatch();
-          debugPrint('🖥️ [Seat] هذه الشاشة رقم $seat من $allowed');
-          return null;
+      if (await _takeAny(db, now)) return null;
+      // 🧮 كل الشاشات المحجوزة لهذه الحاسبة مفتوحة: نطلب وحدة من رصيد الترخيص
+      if (p.unitsModel && allowed < 8) {
+        final want = allowed + 1;
+        final r = await LicenseService()
+            .claimSeat(want)
+            .timeout(claimTimeout, onTimeout: () => LicenseResult(success: false, error: 'NETWORK_ERROR'));
+        final np = LicenseService().payload;
+        if (r.success && np != null && np.seats >= want) {
+          allowed = np.seats;
+          await _writeAllowedForRunner();
+          debugPrint('🧮 [Seat] حُجزت وحدة للشاشة $want');
+          if (await _takeAny(db, DateTime.now().millisecondsSinceEpoch)) return null;
+        } else if (r.error == 'NETWORK_ERROR' || r.noInternet) {
+          return 'هذه شاشة إضافية جديدة (رقم $want) على هذه الحاسبة، وكل شاشة إضافية وحدة في ترخيصك.\n'
+              'حجز الوحدة يحتاج إنترنت مرة واحدة فقط — اتصل بالإنترنت ثم افتح البرنامج على هذه الشاشة من جديد.';
+        } else if ((r.message ?? '').isNotEmpty) {
+          return r.message!;
         }
       }
       return 'كل الشاشات المسموحة على هذه الحاسبة مستعملة الآن ($allowed).\n'
-          'أغلق البرنامج على شاشة أخرى، أو اطلب زيادة عدد الشاشات في ترخيصك.';
+          'أغلق البرنامج على شاشة أخرى، أو اطلب زيادة عدد الوحدات في ترخيصك.';
     } catch (e) {
       // عطل في الجدول نفسه لا يمنع العمل (القفل وسيلة تنسيق لا بوّابة)
       debugPrint('⚠️ [Seat] تخطي حجز الشاشة: $e');
       return null;
     }
+  }
+
+  /// يأخذ أول شاشة متاحة ضمن [allowed] (رقم شاشة ويندوز أولاً). true = أخذ واحدة.
+  static Future<bool> _takeAny(Database db, int now) async {
+    final order = <int>{nativeSlot, for (var k = 1; k <= allowed; k++) k}.where((k) => k <= allowed);
+    for (final k in order) {
+      if (await _tryTake(db, k, now)) {
+        seat = k;
+        _startBeat();
+        _startWatch();
+        debugPrint('🖥️ [Seat] هذه الشاشة رقم $seat من $allowed');
+        return true;
+      }
+    }
+    return false;
   }
 
   static Future<bool> _tryTake(Database db, int k, int now) async {

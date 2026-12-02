@@ -275,6 +275,13 @@ class LanDatabaseServer {
       await socket.close(lanCloseBadKey, 'not paired');
       return;
     }
+    // 🧮 كل آيفون/متصفح وحدة في ترخيص هذا المحل: بلا وحدة صالحة لا يدخل
+    final unit = await w.unitVerdict(device);
+    if (unit != null) {
+      log('⛔ متصفح بلا وحدة صالحة في الترخيص ($unit): ${device.name} ($remote)');
+      await socket.close(lanCloseNotLicensed, unit);
+      return;
+    }
     if (proto != lanProtocolVersion) {
       await socket.close(lanCloseBadProto, 'protocol $proto != $lanProtocolVersion');
       return;
@@ -333,6 +340,21 @@ class LanDatabaseServer {
 
   /// 🖧 تغيّرت قائمة أجهزة الترخيص: أي طرفية متصلة فُكّ ربطها تُقطع فوراً.
   Future<void> recheckLicenses() async {
+    final w = web;
+    if (w != null) {
+      // 🌐 المتصفحات: وحدة كل واحد منها في الترخيص
+      final devs = await w.devices();
+      for (final s in _sessions.values.toList()) {
+        final id = s.webDeviceId;
+        if (id == null) continue;
+        final d = devs.where((x) => x.id == id).firstOrNull;
+        final v = d == null ? 'revoked' : await w.unitVerdict(d);
+        if (v == 'revoked' || v == 'stale' || v == 'expired' || v == 'unlicensed') {
+          log('⛔ قطع متصفح بلا وحدة صالحة ($v): ${s.info.clientName}');
+          unawaited(s.close(reason: v!, code: lanCloseNotLicensed));
+        }
+      }
+    }
     final check = checkLicense;
     if (check == null) return;
     for (final s in _sessions.values.toList()) {

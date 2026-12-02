@@ -33,6 +33,21 @@ class LicensePayload {
   int? get offlineUntilMs => _intOrNull(raw['off']);
   int get maxDevices => _int(raw['max']);
 
+  /// 🧮 سيرفر الوحدات: [maxDevices] = رصيد الوحدات كله (حاسبة، أندرويد، آيفون/متصفح،
+  /// وكل شاشة إضافية = وحدة)، و[unitsUsed] المستعمل لحظة إصدار هذا الترخيص.
+  bool get unitsModel => raw['um'] == 1 || raw['um'] == true;
+  int get unitsUsed => _int(raw['used']);
+
+  /// وحدات حرّة لحظة الإصدار (تقدير للعرض ولبرنامج ويندوز؛ السيرفر هو الحَكَم)
+  int get unitsFree {
+    if (!unitsModel) return 0;
+    final f = maxDevices - unitsUsed;
+    return f < 0 ? 0 : f;
+  }
+
+  /// آيفون/متصفح سجّلته حاسبة السيرفر
+  bool get isWeb => role == 'web';
+
   /// 🖥️ عدد الشاشات المسموح على الحاسبة الواحدة (1 إن غاب — تراخيص قديمة)
   int get seats {
     final n = _int(raw['seats']);

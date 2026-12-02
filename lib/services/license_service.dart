@@ -121,6 +121,9 @@ class LicenseService {
   /// تُستدعى حين تتغير قائمة الأجهزة النشطة (لتقطع حاسبة السيرفر أي طرفية فُكّت)
   static void Function()? onPeersChanged;
 
+  /// 🧮 وصل ترخيص جديد لهذا الجهاز (تجديد، حجز شاشة...) — يحدّث ملف الشاشات لبرنامج ويندوز
+  static void Function()? onTokenApplied;
+
   // مخزن حالة الترخيص داخل مجلد بيانات البرنامج نفسه (لا في «المستندات» المشترك)،
   // فلكل برنامج/مستخدم ويندوز حالته الخاصة.
   static GetStorage? _box;
@@ -347,11 +350,15 @@ class LicenseService {
   /// null = نعم. وإلا السبب: 'revoked' (فُكّ ربطها من الترخيص)، 'stale' (لم
   /// تتحقق من السيرفر منذ مدة طويلة ولا نستطيع التحقق الآن)، 'expired'،
   /// 'foreign' (حساب ترخيص آخر)، 'invalid' (توقيع غير صالح أو هذا الجهاز بلا ترخيص).
-  static Future<String?> checkPeerToken(String token) async {
+  ///
+  /// [web]: ترخيص آيفون/متصفح سجّلته حاسبة السيرفر (role=web). ترخيص المتصفح لا يُقبل
+  /// طرفيةً ويندوز/أندرويد، ولا العكس.
+  static Future<String?> checkPeerToken(String token, {bool web = false}) async {
     final mine = _payload;
     if (mine == null) return 'invalid';
     final p = LicenseToken.verify(token);
     if (p == null) return 'invalid';
+    if (p.isWeb != web) return 'invalid';
     if (p.account != mine.account) return 'foreign';
     final now = DateTime.now().millisecondsSinceEpoch;
     final g = p.graceUntilMs;
@@ -693,6 +700,9 @@ class LicenseService {
         return LicenseResult(success: false, error: 'BAD_TOKEN', message: blockMessage ?? 'استجابة غير موثوقة من السيرفر');
       }
       await _storeToken(token);
+      try {
+        onTokenApplied?.call();
+      } catch (_) {}
       _block = null;
       await _writeJson(_kBlock, null);
       blockMessage = null;
@@ -764,7 +774,7 @@ class LicenseService {
           .whereType<Map>()
           .map((m) => LicenseDeviceInfo.fromJson(Map<String, dynamic>.from(m)))
           .toList();
-      return DevicesResult(devices: list, max: _toInt(r['max']));
+      return DevicesResult(devices: list, max: _toInt(r['max']), used: r['used'] is num ? _toInt(r['used']) : null);
     }
     await _handleIssue(r);
     return DevicesResult(error: '${r['error']}', message: '${r['message'] ?? ''}');
@@ -784,6 +794,106 @@ class LicenseService {
       return LicenseResult(success: true);
     }
     return LicenseResult(success: false, error: '${r['error']}', message: '${r['message'] ?? ''}');
+  }
+
+  // ═══════════════════════════ 🧮 الوحدات ═══════════════════════════
+  // كل حاسبة أو أندرويد أو آيفون/متصفح = وحدة، وكل شاشة إضافية على الحاسبة = وحدة.
+  // الرصيد يحدده الأدمن؛ السيرفر وحده يقرر الحجز (لا يُوثق بعدّ محلي).
+
+  /// 🖥️ يحجز شاشة إضافية لهذه الحاسبة (رقم [want]) من رصيد الوحدات، ويحدّث الترخيص.
+  Future<LicenseResult> claimSeat(int want) async {
+    await init();
+    if (_token == null) return LicenseResult(success: false, error: 'NOT_ACTIVATED', message: 'الترخيص غير مفعّل');
+    final r = await LicenseApi.call({
+      'action': 'seat_claim',
+      'token': _token,
+      'fp': _fp,
+      'want': want,
+      'appVersion': _appVersion,
+    });
+    return _handleIssue(r);
+  }
+
+  /// تحرير شاشات إضافية لجهاز (تعود وحداتها إلى الرصيد). الرئيسي لأي جهاز، والحاسبة لنفسها.
+  Future<UnitsChangeResult> setDeviceScreens(String deviceId, int screens) async {
+    if (_token == null) return UnitsChangeResult(error: 'NOT_ACTIVATED', message: 'الترخيص غير مفعّل');
+    final r = await LicenseApi.call(
+        {'action': 'seat_set', 'token': _token, 'fp': _fp, 'device_id': deviceId, 'screens': screens});
+    if (r['ok'] == true) {
+      // ترخيصي أنا تغيّر: نجلبه الآن كي لا تبقى شاشة محرَّرة محسوبة هنا
+      if (deviceId == _payload?.deviceId) unawaited(refreshNow());
+      return UnitsChangeResult(used: _toInt(r['used']), max: _toInt(r['max']));
+    }
+    return UnitsChangeResult(error: '${r['error']}', message: '${r['message'] ?? ''}');
+  }
+
+  /// 🌐 يسجّل آيفون/متصفحاً (معرّفه [wid]) جهازاً في الترخيص = وحدة. يعيد ترخيصه الموقَّع
+  /// (تحفظه حاسبة السيرفر وتفحصه مع كل اتصال منه) — لا يُطبَّق على هذا الجهاز.
+  Future<WebUnitResult> addWebUnit(String wid, String name) async {
+    await init();
+    if (_token == null || _payload == null) {
+      return WebUnitResult(error: 'NOT_ACTIVATED', message: 'هذه الحاسبة غير مفعّلة — فعّل الترخيص أولاً');
+    }
+    final r = await LicenseApi.call({
+      'action': 'web_add',
+      'token': _token,
+      'fp': _fp,
+      'wid': wid,
+      'web_name': name,
+      'appVersion': _appVersion,
+    });
+    final token = r['token'];
+    if (r['ok'] == true && token is String) {
+      final p = LicenseToken.verify(token);
+      if (p == null || p.account != _payload!.account || !p.isWeb) {
+        return WebUnitResult(error: 'BAD_TOKEN', message: 'استجابة غير موثوقة من سيرفر الترخيص');
+      }
+      _activePeers?.add(p.deviceId);
+      _revokedPeers.remove(p.deviceId);
+      await _savePeers();
+      return WebUnitResult(token: token, deviceId: p.deviceId);
+    }
+    final code = '${r['error'] ?? 'UNKNOWN'}';
+    // أخطاء تخص هذه الحاسبة نفسها (فُكّ ربطها، انتهى الاشتراك...) تُعالج كما في أي طلب
+    if (code != 'DEVICE_LIMIT' && code != 'BAD_REQUEST') await _handleIssue(r);
+    return WebUnitResult(
+      error: code,
+      message: code == 'NETWORK_ERROR'
+          ? 'لا إنترنت على هذه الحاسبة. ربط آيفون/متصفح يحتاج إنترنت لحظة الربط فقط (ليُحسب وحدة في الترخيص).'
+          : '${r['message'] ?? 'تعذّر تسجيل المتصفح في الترخيص'}',
+      used: _toInt(r['used']),
+      max: _toInt(r['max']),
+    );
+  }
+
+  /// يلغي تسجيل آيفون/متصفح من الترخيص (تتحرر وحدته). true = تحرّرت (أو كان محرَّراً).
+  Future<UnitsChangeResult> removeWebUnit(String deviceId) async {
+    _revokedPeers.add(deviceId);
+    _activePeers?.remove(deviceId);
+    await _savePeers();
+    if (_token == null) return UnitsChangeResult(error: 'NOT_ACTIVATED', message: 'الترخيص غير مفعّل');
+    final r = await LicenseApi.call({'action': 'web_remove', 'token': _token, 'fp': _fp, 'device_id': deviceId});
+    if (r['ok'] == true || r['error'] == 'NOT_FOUND') return UnitsChangeResult();
+    return UnitsChangeResult(error: '${r['error']}', message: '${r['message'] ?? ''}');
+  }
+
+  /// يجدّد ترخيص آيفون/متصفح سجّلته هذه الحاسبة. يعيد الترخيص الجديد، أو null مع [error]:
+  /// 'REVOKED' = أُلغي من الترخيص (الرئيسي أو الأدمن) — لا يدخل بعدها.
+  Future<({String? token, String? error})> refreshWebUnit(String token, String wid) async {
+    final r = await LicenseApi.call({'action': 'refresh', 'token': token, 'fp': {'web': wid}});
+    final t = r['token'];
+    if (r['ok'] == true && t is String) {
+      final p = LicenseToken.verify(t);
+      if (p != null && p.account == _payload?.account && p.isWeb) return (token: t, error: null);
+      return (token: null, error: 'BAD_TOKEN');
+    }
+    final code = '${r['error'] ?? 'UNKNOWN'}';
+    if (code == 'REVOKED' || code == 'DEVICE_MISMATCH' || code == 'BAD_TOKEN') {
+      _revokedPeers.add(LicenseToken.verify(token)?.deviceId ?? '');
+      _revokedPeers.remove('');
+      await _savePeers();
+    }
+    return (token: null, error: code);
   }
 
   /// 🔑 التحقق من كلمة سر حساب الترخيص (عبر السيرفر) — لاستعادة كلمة سر المدير
@@ -1093,6 +1203,7 @@ class LicenseDeviceInfo {
     required this.isThis,
     this.firstSeen,
     this.lastSeen,
+    this.screens = 1,
   });
   final String id;
   final String name;
@@ -1101,7 +1212,11 @@ class LicenseDeviceInfo {
   final DateTime? firstSeen;
   final DateTime? lastSeen;
 
+  /// 🖥️ شاشات هذا الجهاز — كل شاشة وحدة (الآيفون/المتصفح = 1)
+  final int screens;
+
   bool get isMain => role == 'main';
+  bool get isWeb => role == 'web';
 
   factory LicenseDeviceInfo.fromJson(Map<String, dynamic> j) {
     DateTime? t(dynamic v) => v is num && v > 0 ? DateTime.fromMillisecondsSinceEpoch(v.toInt()) : null;
@@ -1112,17 +1227,42 @@ class LicenseDeviceInfo {
       isThis: j['is_this'] == true,
       firstSeen: t(j['first_seen']),
       lastSeen: t(j['last_seen']),
+      screens: j['screens'] is num && (j['screens'] as num) >= 1 ? (j['screens'] as num).toInt() : 1,
     );
   }
 }
 
 class DevicesResult {
-  DevicesResult({this.devices = const [], this.max = 0, this.error, this.message});
+  DevicesResult({this.devices = const [], this.max = 0, this.used, this.error, this.message});
   final List<LicenseDeviceInfo> devices;
+  final int max;
+
+  /// الوحدات المستعملة (سيرفر الوحدات)؛ null = سيرفر أقدم (العدد = عدد الأجهزة)
+  final int? used;
+  int get unitsUsed => used ?? devices.length;
+  final String? error;
+  final String? message;
+  bool get success => error == null;
+}
+
+class UnitsChangeResult {
+  UnitsChangeResult({this.used = 0, this.max = 0, this.error, this.message});
+  final int used;
   final int max;
   final String? error;
   final String? message;
   bool get success => error == null;
+}
+
+class WebUnitResult {
+  WebUnitResult({this.token, this.deviceId, this.error, this.message, this.used = 0, this.max = 0});
+  final String? token;
+  final String? deviceId;
+  final String? error;
+  final String? message;
+  final int used;
+  final int max;
+  bool get success => token != null && deviceId != null;
 }
 
 enum StartupBlockReason {

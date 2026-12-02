@@ -1,10 +1,11 @@
 // lib/screens/license_devices_screen.dart
 //
-// 💻 أجهزة الترخيص:
-//   • معلومات الترخيص: الحساب، النمط، النوع/الانتهاء، دور هذا الجهاز.
-//   • الجهاز الرئيسي فقط: قائمة الأجهزة المرتبطة، «إضافة جهاز» (رمز صالح
-//     10 دقائق يُكتب في الجهاز الجديد)، و«فك الربط» لتحرير مكان جهاز.
-//   • عدد الأجهزة يحدده صاحب البرنامج؛ زيادته بالتواصل معه.
+// 💻 الترخيص والأجهزة — شاشة واحدة بأقل خيارات:
+//   • من أنا: الحساب، النمط/النوع، دور هذا الجهاز (البطاقة العليا).
+//   • 🧮 الوحدات: كل حاسبة أو أندرويد أو آيفون/متصفح = وحدة، وكل شاشة إضافية على
+//     الحاسبة نفسها = وحدة. الرصيد يحدده صاحب البرنامج؛ زيادته بالتواصل معه.
+//   • الجهاز الرئيسي فقط: «إضافة جهاز» (رمز 10 دقائق)، «فك الربط»، و«تحرير شاشة».
+//     الشاشة الإضافية تُحجز وحدها حين يُفتح البرنامج عليها — لا إعداد لها.
 
 import '../services/admin_unlocks.dart'; // 🔓
 import 'dart:async';
@@ -118,7 +119,7 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
         icon: Icons.link_off_rounded,
         color: kSetRed,
         content: const SetBanner(
-          'سيتوقف البرنامج على هذا الجهاز ويتحرّر مكانه لجهاز آخر. يمكنك ربطه من جديد لاحقاً برمز إضافة جهاز.',
+          'سيتوقف البرنامج على هذا الجهاز وتتحرّر وحداته لجهاز أو شاشة أخرى. يمكنك ربطه من جديد لاحقاً.',
           kind: SetBannerKind.warn,
         ),
         actions: [
@@ -138,6 +139,36 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
     if (!mounted) return;
     setState(() => _loading = false);
     setToast(context, r.success ? 'فُكّ ربط الجهاز' : (r.message ?? 'تعذّر فك الربط'), error: !r.success);
+    _load();
+  }
+
+  /// تحرير آخر شاشة إضافية لحاسبة: تعود وحدتها إلى الرصيد (لجهاز أو شاشة أخرى).
+  Future<void> _releaseScreen(LicenseDeviceInfo d) async {
+    final name = d.name.isEmpty ? d.id : d.name;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ErpDialog(
+        title: 'تحرير شاشة',
+        subtitle: name,
+        icon: Icons.desktop_access_disabled_rounded,
+        color: _navy,
+        content: SetBanner(
+          'تصير شاشات «$name» ${d.screens - 1} وتعود وحدة إلى الرصيد.\n'
+          'أغلق البرنامج على الشاشة الزائدة أولاً؛ وإن فُتح عليها لاحقاً تُحجز لها وحدة من جديد إن بقي رصيد.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تحرير شاشة')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _loading = true);
+    final r = await _license.setDeviceScreens(d.id, d.screens - 1);
+    if (!mounted) return;
+    setState(() => _loading = false);
+    setToast(context, r.success ? 'تحررت شاشة — ${_unitsText(r.used, r.max)}' : (r.message ?? 'تعذّر التحرير'),
+        error: !r.success);
     _load();
   }
 
@@ -182,62 +213,21 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
                   const SetStatusPill('الترخيص مفعّل', ok: true, icon: Icons.verified_rounded),
                   SetStatusPill(data.isMainDevice ? 'هذا هو الجهاز الرئيسي' : 'هذا جهاز إضافي',
                       ok: true, icon: data.isMainDevice ? Icons.star_rounded : Icons.computer_rounded),
+                  if (_license.payload?.unitsModel == true)
+                    SetStatusPill(_unitsText(_devices?.unitsUsed ?? _license.payload!.unitsUsed, _devices?.max ?? data.maxDevices),
+                        ok: true, icon: Icons.widgets_rounded),
                 ]),
               ),
-              _infoCard(data),
               if (data.isMainDevice) _devicesCard(data) else _secondaryNote(),
               _networkCard(),
             ],
     );
   }
 
-  Widget _infoCard(LicenseData d) {
-    final items = <(IconData, String, String)>[
-      (Icons.badge_outlined, 'حساب الترخيص', d.username),
-      if (d.customer.isNotEmpty) (Icons.storefront_outlined, 'العميل', d.customer),
-      (Icons.apps_rounded, 'النمط', d.modeLabel),
-      (Icons.event_available_outlined, 'النوع', d.typeLabel),
-      (d.isMainDevice ? Icons.star_outline_rounded : Icons.devices_other_outlined, 'هذا الجهاز',
-          d.isMainDevice ? 'الجهاز الرئيسي' : 'جهاز إضافي'),
-      (Icons.devices_rounded, 'الأجهزة المسموحة', '${d.maxDevices}'),
-    ];
-    return SetCard(
-      title: 'معلومات الترخيص',
-      icon: Icons.info_outline_rounded,
-      child: LayoutBuilder(builder: (context, c) {
-        final cols = c.maxWidth >= 560 ? 2 : 1;
-        final w = (c.maxWidth - (cols - 1) * 10) / cols;
-        return Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: Wrap(spacing: 10, runSpacing: 10, children: [
-            for (final it in items)
-              Container(
-                width: w,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: kSetBorder),
-                ),
-                child: Row(children: [
-                  Icon(it.$1, size: 20, color: _navy),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(it.$2, style: const TextStyle(fontSize: 12, color: kSetMuted)),
-                      Text(it.$3,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
-                    ]),
-                  ),
-                ]),
-              ),
-          ]),
-        );
-      }),
-    );
-  }
+  /// «3 من 5 وحدات»
+  static String _unitsText(int used, int max) => '$used من $max ${max == 1 ? 'وحدة' : 'وحدات'}';
+
+  static const _unitsRule = 'كل حاسبة أو أندرويد أو آيفون/متصفح = وحدة، وكل شاشة إضافية على الحاسبة نفسها = وحدة.';
 
   /// 🖧 بعد إضافة الجهاز: الخطوة التالية هي ربطه بالشبكة (المكانان معاً في الإعدادات)
   Widget _networkCard() => SetCard(
@@ -245,8 +235,8 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
         icon: Icons.lan_rounded,
         child: SetActionRow(
           icon: Icons.lan,
-          title: 'الشبكة المحلية وشبكة المتجر',
-          subtitle: 'حاسبة السيرفر والطرفيات، أو شبكة Wi-Fi من حاسبة السيرفر بلا راوتر',
+          title: 'الشبكة المحلية والآيفون/المتصفح',
+          subtitle: 'حاسبة السيرفر والطرفيات، ربط آيفون أو متصفح، وشبكة Wi-Fi من الحاسبة بلا راوتر',
           onTap: () {
             if (requirePermission(context, AppPermissions.networkSettings)) {
               Navigator.pushNamed(context, '/network_settings');
@@ -256,22 +246,23 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
       );
 
   Widget _secondaryNote() => const SetCard(
-        title: 'الأجهزة المرتبطة',
+        title: 'الأجهزة والشاشات',
         icon: Icons.devices_rounded,
         child: Padding(
           padding: EdgeInsets.only(top: 10),
-          child: SetBanner('هذا جهاز إضافي. إضافة الأجهزة وفك ربطها تتم من الجهاز الرئيسي فقط.'),
+          child: SetBanner('هذا جهاز إضافي. إضافة الأجهزة وفك ربطها وتحرير الشاشات من الجهاز الرئيسي فقط.\n$_unitsRule'),
         ),
       );
 
   Widget _devicesCard(LicenseData d) {
     final list = _devices?.devices ?? const <LicenseDeviceInfo>[];
     final max = _devices?.max ?? d.maxDevices;
-    final frac = max <= 0 ? 0.0 : (list.length / max).clamp(0.0, 1.0);
-    final full = max > 0 && list.length >= max;
+    final used = _devices?.unitsUsed ?? list.length;
+    final frac = max <= 0 ? 0.0 : (used / max).clamp(0.0, 1.0);
+    final full = max > 0 && used >= max;
     return SetCard(
-      title: 'الأجهزة المرتبطة',
-      subtitle: '${list.length} من $max أجهزة',
+      title: 'الأجهزة والشاشات',
+      subtitle: _unitsText(used, max),
       icon: Icons.devices_rounded,
       trailing: FilledButton.icon(
         onPressed: _loading ? null : _addDevice,
@@ -282,16 +273,20 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
         const SizedBox(height: 12),
         ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: LinearProgressIndicator(
-            value: _loading ? null : frac,
-            minHeight: 8,
-            color: full ? kSetOrange : _navy,
-            backgroundColor: const Color(0xFFE8EDF5),
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: frac),
+            duration: const Duration(milliseconds: 350),
+            builder: (_, v, __) => LinearProgressIndicator(
+              value: _loading ? null : v,
+              minHeight: 8,
+              color: full ? kSetOrange : _navy,
+              backgroundColor: const Color(0xFFE8EDF5),
+            ),
           ),
         ),
         if (full) ...[
           const SizedBox(height: 10),
-          const SetBanner('وصلت إلى الحد الأقصى للأجهزة — فكّ ربط جهاز أو تواصل مع صاحب البرنامج لزيادة العدد.',
+          const SetBanner('كل الوحدات مستعملة — فكّ ربط جهاز أو حرّر شاشة، أو تواصل مع صاحب البرنامج لزيادة العدد.',
               kind: SetBannerKind.warn),
         ],
         if (_error != null) ...[
@@ -307,8 +302,11 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
         for (final dev in list) _deviceTile(dev),
         const SizedBox(height: 6),
         const SetBanner(
-          'لإضافة جهاز: اضغط «إضافة جهاز»، ثم في الجهاز الجديد افتح البرنامج واختر «جهاز إضافي» واكتب الرمز. '
-          'لزيادة عدد الأجهزة تواصل مع صاحب البرنامج: ${LicenseConfig.supportPhone}',
+          '$_unitsRule\n'
+          '• حاسبة أو أندرويد: «إضافة جهاز» ثم اكتب الرمز في الجهاز الجديد.\n'
+          '• شاشة إضافية: افتح البرنامج عليها — تُحجز وحدها.\n'
+          '• آيفون أو متصفح: من «الشبكة المحلية والآيفون/المتصفح» أدناه.\n'
+          'لزيادة الوحدات تواصل مع صاحب البرنامج: ${LicenseConfig.supportPhone}',
         ),
       ]),
     );
@@ -362,7 +360,8 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
   }
 
   Widget _deviceTile(LicenseDeviceInfo dev) {
-    final c = dev.isMain ? _navy : const Color(0xFF0E7490);
+    final c = dev.isMain ? _navy : (dev.isWeb ? const Color(0xFF6D28D9) : const Color(0xFF0E7490));
+    final units = dev.screens <= 1 ? 'وحدة' : (dev.screens == 2 ? 'شاشتان • وحدتان' : '${dev.screens} شاشات • ${dev.screens} وحدات');
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
@@ -379,13 +378,14 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
             color: dev.isMain ? c : c.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Icon(dev.isMain ? Icons.star_rounded : Icons.computer_rounded,
+          child: Icon(dev.isMain ? Icons.star_rounded : (dev.isWeb ? Icons.phone_iphone_rounded : Icons.computer_rounded),
               color: dev.isMain ? Colors.white : c),
         ),
         title: Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
           Text(dev.name.isEmpty ? dev.id : dev.name,
               style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
-          _chip(dev.isMain ? 'رئيسي' : 'إضافي', c),
+          _chip(dev.isMain ? 'رئيسي' : (dev.isWeb ? 'آيفون/متصفح' : 'إضافي'), c),
+          _chip(units, kSetMuted),
           if (dev.isThis) _chip('هذا الجهاز', kSetGreen),
         ]),
         subtitle: Padding(
@@ -398,14 +398,24 @@ class _LicenseDevicesScreenState extends State<LicenseDevicesScreen> {
             style: const TextStyle(fontSize: 12, color: kSetMuted),
           ),
         ),
-        trailing: dev.isMain
-            ? null
-            : IconButton(
-                tooltip: 'فك الربط',
-                style: IconButton.styleFrom(backgroundColor: const Color(0xFFFEF2F2)),
-                icon: const Icon(Icons.link_off_rounded, color: kSetRed),
-                onPressed: _loading ? null : () => _unbind(dev),
-              ),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (dev.screens > 1)
+            IconButton(
+              tooltip: 'تحرير شاشة (تعود وحدتها إلى الرصيد)',
+              style: IconButton.styleFrom(backgroundColor: const Color(0xFFF1F5F9)),
+              icon: const Icon(Icons.desktop_access_disabled_rounded, color: _navy),
+              onPressed: _loading ? null : () => _releaseScreen(dev),
+            ),
+          if (!dev.isMain) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'فك الربط',
+              style: IconButton.styleFrom(backgroundColor: const Color(0xFFFEF2F2)),
+              icon: const Icon(Icons.link_off_rounded, color: kSetRed),
+              onPressed: _loading ? null : () => _unbind(dev),
+            ),
+          ],
+        ]),
       )),
     );
   }
@@ -458,7 +468,7 @@ class _PairCodeDialogState extends State<_PairCodeDialog> {
 
     return ErpDialog(
       title: 'رمز إضافة جهاز',
-      subtitle: 'يُستعمل مرة واحدة • الأجهزة ${widget.result.used}/${widget.result.max}',
+      subtitle: 'يُستعمل مرة واحدة • الوحدات ${widget.result.used}/${widget.result.max}',
       icon: Icons.add_to_queue_rounded,
       width: 460,
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [

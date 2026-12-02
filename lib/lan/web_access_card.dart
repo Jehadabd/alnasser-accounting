@@ -37,6 +37,8 @@ class _WebAccessCardState extends State<WebAccessCard> {
     super.initState();
     _sub = _w?.changes.listen((_) => _reload());
     _reload();
+    // 🧮 فتح البطاقة: تسجيل المتصفحات القديمة وحدات، وتجديد تراخيصها (في الخلفية)
+    unawaited(_w?.syncUnits().then((_) => _reload()));
   }
 
   @override
@@ -72,7 +74,7 @@ class _WebAccessCardState extends State<WebAccessCard> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('إلغاء ربط «${d.name}»؟'),
-        content: const Text('يُقطع الجهاز فوراً، ولا يتصل مرة أخرى حتى يُربط من جديد برمز جديد.'),
+        content: const Text('يُقطع الجهاز فوراً وتتحرر وحدته في الترخيص، ولا يتصل مرة أخرى حتى يُربط من جديد برمز جديد.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
           FilledButton(
@@ -85,7 +87,7 @@ class _WebAccessCardState extends State<WebAccessCard> {
     );
     if (ok != true) return;
     await _w?.revoke(d.id);
-    if (mounted) setToast(context, 'أُلغي ربط «${d.name}»');
+    if (mounted) setToast(context, 'أُلغي ربط «${d.name}» وتحررت وحدته');
   }
 
   @override
@@ -121,18 +123,19 @@ class _WebAccessCardState extends State<WebAccessCard> {
             ),
           ),
           const SizedBox(height: 14),
-          Text('الأجهزة المربوطة (${_devices.length}/${w.maxDevices})',
+          Text('الأجهزة المربوطة (${_devices.length})',
               style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
           const SizedBox(height: 6),
           if (_devices.isEmpty)
             const Text('لا يوجد جهاز مربوط بعد.', style: TextStyle(color: kSetMuted))
           else
-            for (final d in _devices) _DeviceRow(device: d, onRevoke: () => _revoke(d)),
+            for (final d in _devices)
+              _DeviceRow(device: d, unitError: w.unitErrors[d.id], licensed: w.unitsOn, onRevoke: () => _revoke(d)),
           const SizedBox(height: 10),
           const Text(
-            'كل جهاز يحتاج ترخيصه كأي جهاز في البرنامج، ثم يسجّل الدخول بحساب موظف وصلاحياته. '
-            'يعمل فقط على شبكة المحل وما دامت هذه الحاسبة مفتوحة. الطباعة الحرارية ومسح الباركود بالكاميرا '
-            'غير متاحين في المتصفح — استعمل قارئ باركود بلوتوث.',
+            'كل آيفون/متصفح وحدة في ترخيصك، مثل أي حاسبة أو شاشة. الربط يحتاج إنترنت على هذه الحاسبة لحظتها فقط، '
+            'ثم يسجّل الجهاز الدخول بحساب موظف وصلاحياته. يعمل على شبكة المحل وما دامت هذه الحاسبة مفتوحة. '
+            'الطباعة الحرارية ومسح الباركود بالكاميرا غير متاحين في المتصفح — استعمل قارئ باركود بلوتوث.',
             style: TextStyle(color: kSetMuted, fontSize: 12, height: 1.6),
           ),
         ],
@@ -168,9 +171,15 @@ class _UrlRow extends StatelessWidget {
 }
 
 class _DeviceRow extends StatelessWidget {
-  const _DeviceRow({required this.device, required this.onRevoke});
+  const _DeviceRow({required this.device, required this.onRevoke, this.unitError, this.licensed = true});
   final LanWebDevice device;
   final VoidCallback onRevoke;
+
+  /// متصفح قديم لم يُسجَّل وحدةً: السبب (لا رصيد / لا إنترنت)
+  final String? unitError;
+
+  /// الحاسبة مرخّصة (الوحدات تعمل)
+  final bool licensed;
 
   @override
   Widget build(BuildContext context) {
@@ -196,6 +205,14 @@ class _DeviceRow extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(device.name, style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
             Text('رُبط ${f.format(device.createdAt)} • $seen', style: const TextStyle(fontSize: 11.5, color: kSetMuted)),
+            if (licensed && !device.hasUnit)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  unitError == null ? 'لا يدخل حتى يُسجَّل وحدةً في الترخيص…' : 'لا يدخل: ${unitError!.split('\n').first}',
+                  style: const TextStyle(fontSize: 11.5, color: kSetRed, fontWeight: FontWeight.w700),
+                ),
+              ),
           ]),
         ),
         TextButton.icon(
