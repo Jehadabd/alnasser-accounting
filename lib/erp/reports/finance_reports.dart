@@ -17,6 +17,8 @@ import '../../accounting/screens/acc_ui.dart';
 import '../../accounting/vouchers_service.dart';
 import '../../models/app_user.dart';
 import '../../services/auth_service.dart';
+import '../../services/name_search.dart';
+import '../../widgets/formatters.dart' show latinDigits;
 import '../debts/customer_statement_screen.dart';
 import '../debts/receipt_screen.dart';
 import '../erp_common.dart';
@@ -678,19 +680,26 @@ class _PartyBalancesScreenState extends State<PartyBalancesScreen> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final db = await erpDb();
-    final c = await db.rawQuery('''
-      SELECT id, name, phone, current_total_debt AS bal FROM customers WHERE COALESCE(is_deleted, 0) = 0 ORDER BY name''');
-    final s = await db.rawQuery('SELECT id, name, phone, total_debt_iqd AS bal, total_debt_usd AS usd FROM suppliers ORDER BY name');
-    final rows = <Map<String, Object?>>[
-      for (final r in c) {...r, 'type': 'customer', 'usd': 0.0},
-      for (final r in s) {...r, 'type': 'supplier'},
-    ];
-    if (!mounted) return;
-    setState(() {
-      _rows = rows;
-      _loading = false;
-    });
+    try {
+      final db = await erpDb();
+      final c = await db.rawQuery('''
+        SELECT id, name, phone, current_total_debt AS bal FROM customers WHERE COALESCE(is_deleted, 0) = 0 ORDER BY name''');
+      final s =
+          await db.rawQuery('SELECT id, name, phone, total_debt_iqd AS bal, total_debt_usd AS usd FROM suppliers ORDER BY name');
+      final rows = <Map<String, Object?>>[
+        for (final r in c) {...r, 'type': 'customer', 'usd': 0.0},
+        for (final r in s) {...r, 'type': 'supplier'},
+      ];
+      if (!mounted) return;
+      setState(() {
+        _rows = rows;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذّر تحميل الأرصدة: $e')));
+    }
   }
 
   List<Map<String, Object?>> get _visible {
@@ -702,7 +711,9 @@ class _PartyBalancesScreenState extends State<PartyBalancesScreen> {
       // مدين = نطلبه، دائن = له/يطلبنا (بمنظور المحل للزبون والمورد معاً)
       if (_status == 'debit' && !st.startsWith('نطلبه')) return false;
       if (_status == 'credit' && (st == 'مُصفَّر' || st.startsWith('نطلبه'))) return false;
-      if (t.isNotEmpty && !'${r['name']}'.contains(t) && !'${r['phone'] ?? ''}'.contains(t)) return false;
+      if (t.isNotEmpty && !NameSearch.matches('${r['name']}', t) && !'${r['phone'] ?? ''}'.contains(latinDigits(t))) {
+        return false;
+      }
       return true;
     }).toList();
   }
@@ -716,7 +727,16 @@ class _PartyBalancesScreenState extends State<PartyBalancesScreen> {
     return dominant >= 0 ? 'يطلبنا (دائن)' : 'نطلبه (مدين)';
   }
 
+  /// «تسديد سريع» له معنى فقط حين يكون المال مستحقاً في الاتجاه الصحيح:
+  /// زبون مدين (نقبض منه) أو مورد يطلبنا (ندفع له).
+  bool _canQuickPay(Map<String, Object?> r) {
+    final st = _state(r);
+    return r['type'] == 'customer' ? st.startsWith('نطلبه') : st.startsWith('يطلبنا');
+  }
+
   Future<void> _quickPay(Map<String, Object?> r) async {
+    final isCust = r['type'] == 'customer';
+    if (!requirePermission(context, isCust ? AppPermissions.collection : AppPermissions.suppliers)) return;
     final party = PartyLite(r['id'] as int, '${r['name']}', r['phone'] as String?, d0(r['bal']), balanceUsd: d0(r['usd']));
     if (r['type'] == 'customer') {
       await Navigator.push(context, MaterialPageRoute(builder: (_) => ReceiptScreen(customer: party)));
@@ -730,8 +750,9 @@ class _PartyBalancesScreenState extends State<PartyBalancesScreen> {
   Widget build(BuildContext context) {
     final vis = _visible;
     final ar = _rows.where((r) => r['type'] == 'customer').fold<double>(0, (s, r) => s + math.max(0, d0(r['bal'])));
-    final ap = _rows.where((r) => r['type'] == 'supplier').fold<double>(0, (s, r) => s + d0(r['bal']));
-    final apUsd = _rows.where((r) => r['type'] == 'supplier').fold<double>(0, (s, r) => s + d0(r['usd']));
+    // ما يطلبنا الموردون فقط (الأرصدة الموجبة) — كما تُجمع ديون الزبائن الموجبة فقط
+    final ap = _rows.where((r) => r['type'] == 'supplier').fold<double>(0, (s, r) => s + math.max(0, d0(r['bal'])));
+    final apUsd = _rows.where((r) => r['type'] == 'supplier').fold<double>(0, (s, r) => s + math.max(0, d0(r['usd'])));
     return ErpPage(
       title: 'أرصدة الديون',
       subtitle: 'الزبائن والموردون في كشف واحد',
@@ -808,7 +829,7 @@ class _PartyBalancesScreenState extends State<PartyBalancesScreen> {
                           elevation: 0,
                           margin: const EdgeInsets.only(bottom: 6),
                           shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12), side: const BorderSide(color: ErpColors.border)),
+                              borderRadius: BorderRadius.circular(16), side: const BorderSide(color: ErpColors.border)),
                           child: ListTile(
                             leading: CircleAvatar(
                               backgroundColor: (isCust ? ErpColors.blue : ErpColors.orange).withValues(alpha: .12),
@@ -829,7 +850,7 @@ class _PartyBalancesScreenState extends State<PartyBalancesScreen> {
                                   Text('\$${fmtMoney(d0(r['usd']))}', style: const TextStyle(fontSize: 12)),
                               ]),
                               const SizedBox(width: 8),
-                              if (st != 'مُصفَّر')
+                              if (_canQuickPay(r))
                                 FilledButton.tonalIcon(
                                   onPressed: () => _quickPay(r),
                                   icon: const Icon(Icons.bolt_rounded, size: 18),
@@ -839,13 +860,16 @@ class _PartyBalancesScreenState extends State<PartyBalancesScreen> {
                                 IconButton(
                                   tooltip: 'كشف الحساب',
                                   icon: const Icon(Icons.list_alt_rounded),
-                                  onPressed: () => Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) =>
-                                          CustomerStatementScreen(customerId: r['id'] as int, customerName: '${r['name']}'),
-                                    ),
-                                  ),
+                                  onPressed: () {
+                                    if (!requirePermission(context, AppPermissions.drStatement)) return;
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            CustomerStatementScreen(customerId: r['id'] as int, customerName: '${r['name']}'),
+                                      ),
+                                    );
+                                  },
                                 ),
                             ]),
                           ),

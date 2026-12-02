@@ -40,6 +40,15 @@ const Map<String, String> dueStatusLabels = {
   'cancelled': 'ملغى',
 };
 
+/// تاريخ قسط بعد [months] شهراً من [first] مع تثبيت اليوم على آخر الشهر عند الحاجة:
+/// 31 يناير + شهر = 28/29 فبراير (لا 3 مارس كما يفعل DateTime).
+DateTime installmentDate(DateTime first, int months) {
+  final y = first.year + ((first.month - 1 + months) ~/ 12);
+  final m = (first.month - 1 + months) % 12 + 1;
+  final lastDay = DateTime(y, m + 1, 0).day;
+  return DateTime(y, m, first.day > lastDay ? lastDay : first.day);
+}
+
 bool dueIsReceivable(String kind) => kind == 'cheque_in' || kind == 'receivable_note' || kind == 'installment';
 
 class DueItemsService {
@@ -203,7 +212,7 @@ class DueItemsService {
       for (var i = 0; i < installments; i++) {
         final isLast = i == installments - 1;
         final part = isLast ? roundMoney(amount - each * (installments - 1)) : each;
-        final due = DateTime(dueDate.year, dueDate.month + i * intervalMonths, dueDate.day);
+        final due = installmentDate(dueDate, i * intervalMonths);
         final no = await nextDocNumber(txn, 'due_items', 'due_no');
         ids.add(await txn.insert('due_items', {
           'due_no': no,

@@ -50,8 +50,23 @@ class _CustomerStatementScreenState extends State<CustomerStatementScreen> {
     if (_customerId != null) _load();
   }
 
+  bool _loading = false;
+  int _seq = 0;
+
   Future<void> _load() async {
     if (_customerId == null) return;
+    final seq = ++_seq;
+    setState(() => _loading = true);
+    try {
+      await _loadUnguarded(seq);
+    } catch (e) {
+      if (mounted && seq == _seq) showError(context, 'تعذّر تحميل الكشف: $e');
+    } finally {
+      if (mounted && seq == _seq) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadUnguarded(int seq) async {
     CustomerBalanceGuard.check(_customerId!).then((c) {
       if (mounted) setState(() => _chk = c);
     }).catchError((_) {});
@@ -75,7 +90,7 @@ class _CustomerStatementScreenState extends State<CustomerStatementScreen> {
         }
       }
     }
-    if (mounted) {
+    if (mounted && seq == _seq) {
       setState(() {
         _st = st;
         _filtered = filtered;
@@ -182,8 +197,10 @@ class _CustomerStatementScreenState extends State<CustomerStatementScreen> {
             [
               '',
               '   ↳ ${it['product_name']}',
-              '${fmtQty(d0(it['quantity_large_unit']) > 0 ? d0(it['quantity_large_unit']) : d0(it['quantity_individual']))} ${it['sale_type'] ?? ''} × ${fmtMoney(d0(it['applied_price']))}',
-              fmtMoney(d0(it['item_total'])),
+              // مبلغ المادة في «التفاصيل» لا في عمود «مدين»: الفاتورة نفسها مُدرجة بالسطر أعلاه،
+              // ووضعه في «مدين» يوهم بأنه دين إضافي ولا يطابق المجموع.
+              '${fmtQty(d0(it['quantity_large_unit']) > 0 ? d0(it['quantity_large_unit']) : d0(it['quantity_individual']))} ${it['sale_type'] ?? ''} × ${fmtMoney(d0(it['applied_price']))} = ${fmtMoney(d0(it['item_total']))}',
+              '',
               '',
               '',
             ],
@@ -250,9 +267,10 @@ class _CustomerStatementScreenState extends State<CustomerStatementScreen> {
         IconButton(
           tooltip: 'مشاركة',
           icon: const Icon(Icons.share_rounded),
-          onPressed: _st == null ? null : _share,
+          // أثناء التحميل قد يكون الاسم لعميل جديد والأسطر للسابق — لا مشاركة
+          onPressed: _st == null || _loading ? null : _share,
         ),
-        WaSendDocButton(enabled: _st != null && _customerId != null, source: 'statement', make: _waDoc),
+        WaSendDocButton(enabled: _st != null && !_loading && _customerId != null, source: 'statement', make: _waDoc),
         ...exportActions(context,
             title: 'كشف حساب $_customerName',
             headers: () => _headers,
@@ -269,6 +287,7 @@ class _CustomerStatementScreenState extends State<CustomerStatementScreen> {
               StatCard(label: 'الرصيد الختامي', value: fmtMoney(st.closing), icon: Icons.account_balance_wallet, color: ErpColors.navy),
             ]),
       body: Column(children: [
+        if (_loading && st != null) const LinearProgressIndicator(minHeight: 2),
         BalanceMismatchBanner(_chk),
         Container(
           color: Colors.white,
@@ -285,7 +304,7 @@ class _CustomerStatementScreenState extends State<CustomerStatementScreen> {
               label: Text(_customerName.isEmpty ? 'اختيار العميل' : _customerName),
               onPressed: () async {
                 final c = await Pickers.customer(context);
-                if (c == null) return;
+                if (c == null || !mounted) return;
                 setState(() {
                   _customerId = c.id;
                   _customerName = c.name;
@@ -327,7 +346,9 @@ class _CustomerStatementScreenState extends State<CustomerStatementScreen> {
             ]),
           ),
         Expanded(
-          child: st == null
+          child: _loading && st == null
+              ? const Center(child: CircularProgressIndicator())
+              : st == null
               ? const EmptyState('اختر عميلاً لعرض كشف حسابه', icon: Icons.person_search)
               : _monthly
                   ? Padding(

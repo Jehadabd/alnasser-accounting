@@ -59,6 +59,9 @@ class OpenInvoice {
   int get ageDays => DateTime.now().difference(date).inDays;
 }
 
+/// تصنيف حركة دين عميل لأغراض «نسبة التحصيل».
+enum CollectionMove { charge, collect, bounce, other }
+
 class CollectionRow {
   CollectionRow({
     required this.customerId,
@@ -66,20 +69,31 @@ class CollectionRow {
     required this.opening,
     required this.charged,
     required this.collected,
+    required this.other,
     required this.closing,
   });
   final int customerId;
   final String name;
   final double opening;
+
+  /// ما استُحق خلال الفترة (فواتير آجلة/ديون يدوية).
   final double charged;
+
+  /// المحصّل فعلاً: تسديدات نقد/شيك وتحويل آجل إلى نقد (صافية من الشيكات الراجعة).
   final double collected;
+
+  /// تخفيضات ليست تحصيلاً: خصم، مرتجع، تعديل فاتورة، تسوية.
+  final double other;
   final double closing;
 
-  /// نسبة التحصيل = المحصّل ÷ (الرصيد المدين أول الفترة + ما استُحق خلالها).
-  double get ratio {
-    final base = (opening > 0 ? opening : 0) + charged;
-    return base <= 0 ? 0 : collected / base * 100;
+  /// أساس النسبة = الرصيد المدين أول الفترة + المستحق − التخفيضات غير النقدية.
+  double get base {
+    final b = (opening > 0 ? opening : 0.0) + charged - other;
+    return b > kMoneyEpsilon ? b : 0;
   }
+
+  /// نسبة التحصيل %، أو null حين لا يوجد ما يُحصَّل.
+  double? get ratio => base <= 0 ? null : collected / base * 100;
 }
 
 class _FifoResult {
@@ -183,7 +197,8 @@ class DebtAnalytics {
       for (final d in res.open) {
         final day = DateTime(d.date.year, d.date.month, d.date.day);
         final age = today.difference(day).inDays;
-        var idx = age < 0 ? 0 : age ~/ periodDays;
+        // الأيام 0..30 ← الفترة الأولى، 31..60 ← الثانية…
+        var idx = age <= 0 ? 0 : (age - 1) ~/ periodDays;
         if (idx >= periods) idx = periods - 1;
         buckets[idx] += d.amount;
         openSum += d.amount;
@@ -258,34 +273,115 @@ class DebtAnalytics {
     return out;
   }
 
+  /// أنواع معاملات «تسديد» (الحالية والموروثة من دفتر الديون القديم).
+  static const paymentTypes = {'manual_payment', 'payment', 'تسديد', 'debt_payment', 'Debt_Paid'};
+
+  /// يصنّف حركة واحدة. المحصّل = تسديد نقد/شيك ليس مرتجعاً، أو تحويل فاتورة
+  /// آجلة إلى نقد (سند قبض). الشيك الراجع يُنقص المحصّل. كل تخفيض آخر
+  /// (خصم/مرتجع/تعديل فاتورة/تسوية) ليس تحصيلاً.
+  static CollectionMove classify({
+    required String? type,
+    required String? kind,
+    required double amount,
+    required bool isReturn,
+  }) {
+    if (kind == 'cheque_bounce') return CollectionMove.bounce;
+    if (amount > 0) return CollectionMove.charge;
+    if (isReturn || kind == 'sales_return' || type == 'return_payment') return CollectionMove.other;
+    if (type == 'invoice_payment_type_change') return CollectionMove.collect;
+    if (paymentTypes.contains(type) && (kind == null || kind == 'cash' || kind == 'cheque')) {
+      return CollectionMove.collect;
+    }
+    return CollectionMove.other;
+  }
+
+  Future<List<Map<String, Object?>>> _periodMoves(DateTime from, DateTime to) async {
+    final db = await erpDb();
+    return db.rawQuery('''
+      SELECT t.customer_id AS pid, t.transaction_type AS ty, t.amount_changed AS amt, x.kind AS k,
+        EXISTS (SELECT 1 FROM returns rr WHERE rr.transaction_id = t.id) AS r
+      FROM transactions t JOIN customers c ON c.id = t.customer_id
+      LEFT JOIN customer_tx_ext x ON x.transaction_uuid = t.transaction_uuid
+      WHERE COALESCE(t.is_deleted, 0) = 0 AND COALESCE(c.is_deleted, 0) = 0
+        AND t.transaction_date >= ? AND t.transaction_date < ?
+    ''', [isoDay(from), isoDayAfter(to)]);
+  }
+
+  static CollectionMove _classifyRow(Map<String, Object?> m) => classify(
+        type: m['ty'] as String?,
+        kind: m['k'] as String?,
+        amount: d0(m['amt']),
+        isReturn: d0(m['r']) != 0,
+      );
+
+  /// أثر حركة على «المحصّل»: موجب للتسديد، سالب للشيك الراجع، صفر لغيرهما.
+  static double collectedEffect(CollectionMove move, double amount) {
+    switch (move) {
+      case CollectionMove.collect:
+        return -amount;
+      case CollectionMove.bounce:
+        return -amount.abs();
+      case CollectionMove.charge:
+      case CollectionMove.other:
+        return 0;
+    }
+  }
+
+  /// إجمالي المحصّل فعلاً في فترة (نفس قاعدة [classify]).
+  Future<double> collectedTotal({required DateTime from, required DateTime to}) async {
+    var sum = 0.0;
+    for (final m in await _periodMoves(from, to)) {
+      sum += collectedEffect(_classifyRow(m), d0(m['amt']));
+    }
+    return roundMoney(sum);
+  }
+
   /// نسب التحصيل لفترة.
   Future<List<CollectionRow>> collection({required DateTime from, required DateTime to}) async {
     final db = await erpDb();
-    final rows = await db.rawQuery('''
+    final bal = await db.rawQuery('''
       SELECT c.id, c.name,
         COALESCE(SUM(CASE WHEN t.transaction_date < ? THEN t.amount_changed ELSE 0 END), 0) AS opening,
-        COALESCE(SUM(CASE WHEN t.transaction_date >= ? AND t.transaction_date < ? AND t.amount_changed > 0
-                          THEN t.amount_changed ELSE 0 END), 0) AS charged,
-        COALESCE(SUM(CASE WHEN t.transaction_date >= ? AND t.transaction_date < ? AND t.amount_changed < 0
-                          THEN -t.amount_changed ELSE 0 END), 0) AS collected,
         COALESCE(SUM(CASE WHEN t.transaction_date < ? THEN t.amount_changed ELSE 0 END), 0) AS closing
       FROM customers c JOIN transactions t ON t.customer_id = c.id AND COALESCE(t.is_deleted, 0) = 0
       WHERE COALESCE(c.is_deleted, 0) = 0
       GROUP BY c.id
-    ''', [isoDay(from), isoDay(from), isoDayAfter(to), isoDay(from), isoDayAfter(to), isoDayAfter(to)]);
+    ''', [isoDay(from), isoDayAfter(to)]);
+    final charged = <int, double>{}, collected = <int, double>{}, other = <int, double>{};
+    void add(Map<int, double> m, int k, double v) => m[k] = (m[k] ?? 0) + v;
+    for (final m in await _periodMoves(from, to)) {
+      final pid = m['pid'] as int;
+      final amt = d0(m['amt']);
+      final move = _classifyRow(m);
+      switch (move) {
+        case CollectionMove.charge:
+          add(charged, pid, amt);
+          break;
+        case CollectionMove.collect:
+        case CollectionMove.bounce:
+          add(collected, pid, collectedEffect(move, amt));
+          break;
+        case CollectionMove.other:
+          add(other, pid, -amt);
+          break;
+      }
+    }
     final out = <CollectionRow>[];
-    for (final r in rows) {
+    for (final r in bal) {
+      final id = r['id'] as int;
       final row = CollectionRow(
-        customerId: r['id'] as int,
+        customerId: id,
         name: (r['name'] as String?) ?? '',
-        opening: d0(r['opening']),
-        charged: d0(r['charged']),
-        collected: d0(r['collected']),
-        closing: d0(r['closing']),
+        opening: roundMoney(d0(r['opening'])),
+        charged: roundMoney(charged[id] ?? 0),
+        collected: roundMoney(collected[id] ?? 0),
+        other: roundMoney(other[id] ?? 0),
+        closing: roundMoney(d0(r['closing'])),
       );
       if (row.opening.abs() < kMoneyEpsilon &&
-          row.charged < kMoneyEpsilon &&
-          row.collected < kMoneyEpsilon) {
+          row.charged.abs() < kMoneyEpsilon &&
+          row.collected.abs() < kMoneyEpsilon &&
+          row.other.abs() < kMoneyEpsilon) {
         continue;
       }
       out.add(row);

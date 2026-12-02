@@ -15,6 +15,8 @@ import '../../models/app_user.dart';
 import '../../screens/person_details_screen.dart'; // 📊 تقرير هذا العميل
 import '../../screens/product_reports_screen.dart'; // 📦 بضاعة هذا العميل
 import '../../services/auth_service.dart';
+import '../../services/name_search.dart';
+import '../../widgets/formatters.dart' show latinDigits;
 import '../erp_common.dart';
 import '../erp_ui.dart';
 import '../pickers.dart';
@@ -556,6 +558,8 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
   String? _region;
   String _filter = 'all'; // all | debt | over | blocked | nodata
   String _q = '';
+  bool _loading = true;
+  String? _error;
 
   @override
   void initState() {
@@ -564,6 +568,16 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
   }
 
   Future<void> _load() async {
+    try {
+      await _loadUnguarded();
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadUnguarded() async {
     final db = await erpDb();
     final r = await db.rawQuery('''
       SELECT c.id, c.name, c.phone, c.current_total_debt AS balance,
@@ -579,13 +593,20 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
       setState(() {
         _rows = r;
         _groups = g;
+        _error = null;
       });
     }
   }
 
-  List<Map<String, Object?>> get _visible => _rows.where((r) {
+  static bool _has(Object? v) => v != null && '$v'.trim().isNotEmpty;
+
+  List<Map<String, Object?>> get _visible {
+    final digits = latinDigits(_q);
+    return _rows.where((r) {
         if (_q.isNotEmpty &&
-            !('${r['name']}'.contains(_q) || '${r['phone'] ?? ''}'.contains(_q) || '${r['code'] ?? ''}' == _q)) {
+            !(NameSearch.matches('${r['name']}', _q) ||
+                (digits.isNotEmpty && '${r['phone'] ?? ''}'.contains(digits)) ||
+                '${r['code'] ?? ''}'.toLowerCase() == _q.toLowerCase())) {
           return false;
         }
         if (_group != null && r['group_id'] != _group) return false;
@@ -598,10 +619,11 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
           case 'blocked':
             return (r['is_blocked'] as int? ?? 0) == 1;
           case 'nodata':
-            return r['code'] == null && r['group_id'] == null;
+            return !_has(r['code']) && r['group_id'] == null;
         }
         return true;
       }).toList();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -614,7 +636,7 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
     final total = v.fold(0.0, (s, r) => s + d0(r['balance']));
     return ErpPage(
       title: 'دليل العملاء',
-      subtitle: '${fmtQty(v.length)} عميل — مجموع الأرصدة ${fmtMoney(total)}',
+      subtitle: '${fmtQty(v.length)} عميل — صافي الأرصدة ${fmtMoney(total)}',
       icon: Icons.contacts_outlined,
       actions: [
         IconButton(
@@ -680,7 +702,11 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
           ]),
         ),
         Expanded(
-          child: v.isEmpty
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+                  ? EmptyState('تعذّر تحميل العملاء:\n$_error', icon: Icons.error_outline)
+                  : v.isEmpty
               ? const EmptyState('لا يوجد عملاء بهذه التصفية')
               : ListView.builder(
                   padding: const EdgeInsets.all(8),
@@ -694,17 +720,17 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
                       elevation: 0,
                       margin: const EdgeInsets.symmetric(vertical: 3),
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(16),
                           side: BorderSide(color: over ? ErpColors.red.withValues(alpha: 0.4) : ErpColors.border)),
                       child: ListTile(
                         leading: CircleAvatar(
                           backgroundColor: ErpColors.navy.withValues(alpha: 0.08),
-                          child: Text('${r['name']}'.isEmpty ? '?' : '${r['name']}'.characters.first,
+                          child: Text('${r['name'] ?? ''}'.trim().isEmpty ? '?' : '${r['name']}'.trim().characters.first,
                               style: const TextStyle(color: ErpColors.navy, fontWeight: FontWeight.bold)),
                         ),
                         title: Row(children: [
                           Flexible(child: Text('${r['name']}', overflow: TextOverflow.ellipsis)),
-                          if (r['code'] != null) ...[
+                          if (_has(r['code'])) ...[
                             const SizedBox(width: 6),
                             StatusBadge('${r['code']}', color: ErpColors.cyan),
                           ],
@@ -714,10 +740,10 @@ class _CustomersDirectoryScreenState extends State<CustomersDirectoryScreen> {
                           ],
                         ]),
                         subtitle: Text([
-                          if (r['phone'] != null) '${r['phone']}',
-                          if (r['group_name'] != null) '${r['group_name']}',
-                          if (r['region'] != null) '${r['region']}',
-                          if (r['collection_day'] != null) 'يحصّل ${r['collection_day']}',
+                          if (_has(r['phone'])) '${r['phone']}',
+                          if (_has(r['group_name'])) '${r['group_name']}',
+                          if (_has(r['region'])) '${r['region']}',
+                          if (_has(r['collection_day'])) 'يحصّل ${r['collection_day']}',
                         ].join(' • ')),
                         trailing: Column(
                           mainAxisAlignment: MainAxisAlignment.center,

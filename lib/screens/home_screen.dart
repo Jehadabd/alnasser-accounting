@@ -11,7 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:provider/provider.dart';
 
-import '../accounting/screens/acc_ui.dart' show accAppBar, requireAnyPermission;
+import '../accounting/screens/acc_ui.dart' show accAppBar, requireAnyPermission, requirePermission;
 import '../erp/debts/debts_hub_screen.dart';
 import '../models/app_settings.dart';
 import '../models/app_user.dart' show AppPermissions;
@@ -25,7 +25,6 @@ import '../widgets/app_side_nav.dart';
 import 'add_customer_screen.dart';
 import 'customer_details_screen.dart';
 import 'overdue_debts_screen.dart';
-import 'saved_invoices_screen.dart';
 
 // أسماء أنواع الترتيب بالعربية
 String getSortTypeName(CustomerSortType type) {
@@ -161,6 +160,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openOverdue() async {
+    // 🔐 صلاحية «المتأخرين عن الديون» (شاشة الموظفين) — كانت معرّفة ولا تُفحص
+    if (!requirePermission(context, AppPermissions.lateCustomers)) return;
     final months = await pickOverdueMonths(context);
     if (months != null && mounted) {
       Navigator.push(context, MaterialPageRoute(builder: (_) => OverdueDebtsScreen(initialMonths: months)));
@@ -168,6 +169,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _sharePdf() async {
+    // 🔐 صلاحية «مشاركة الديون PDF»: التقرير فيه أرصدة كل العملاء
+    if (!requirePermission(context, AppPermissions.shareDebtsPdf)) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(const SnackBar(content: Text('جاري إعداد تقرير الديون...')));
     try {
@@ -204,33 +207,11 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: const Icon(Icons.warning_amber_rounded, color: Colors.white),
             onPressed: _openOverdue,
           ),
-          PopupMenuButton<String>(
-            tooltip: 'المزيد',
-            icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
-            onSelected: (v) {
-              switch (v) {
-                case 'pdf':
-                  _sharePdf();
-                  break;
-                case 'saved':
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => const SavedInvoicesScreen()));
-                  break;
-                case 'ai':
-                  Navigator.pushNamed(context, '/ai_chat');
-                  break;
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                  value: 'pdf',
-                  child: ListTile(leading: Icon(Icons.picture_as_pdf_rounded), title: Text('مشاركة الديون PDF'), dense: true)),
-              PopupMenuItem(
-                  value: 'saved',
-                  child: ListTile(leading: Icon(Icons.receipt_long_rounded), title: Text('الفواتير المحفوظة'), dense: true)),
-              PopupMenuItem(
-                  value: 'ai',
-                  child: ListTile(leading: Icon(Icons.chat_bubble_outline_rounded), title: Text('اسأل الذكاء الاصطناعي'), dense: true)),
-            ],
+          // 📄 مشاركة الديون PDF — إجراء مباشر بدل قائمة «المزيد» (بقي فيها خيار واحد)
+          IconButton(
+            tooltip: 'مشاركة الديون PDF',
+            icon: const Icon(Icons.picture_as_pdf_rounded, color: Colors.white),
+            onPressed: _sharePdf,
           ),
           const SizedBox(width: 4),
         ],
@@ -495,7 +476,7 @@ class _CustomerListTileState extends State<CustomerListTile> {
     final hasCredit = debt < -0.5;
     final color = owes ? _K.debt : (hasCredit ? _K.credit : _K.settled);
     final status = owes ? 'عليه' : (hasCredit ? 'له' : 'مسدَّد');
-    final initial = c.name.trim().isEmpty ? '؟' : c.name.trim().substring(0, 1);
+    final initial = c.name.trim().isEmpty ? '؟' : c.name.trim().characters.first;
     final details = [
       if ((c.phone ?? '').trim().isNotEmpty) c.phone!.trim(),
       if ((c.address ?? '').trim().isNotEmpty) c.address!.trim(),

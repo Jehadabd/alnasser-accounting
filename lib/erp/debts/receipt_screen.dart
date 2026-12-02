@@ -14,6 +14,7 @@ import '../currency_service.dart';
 import '../erp_common.dart';
 import '../erp_ui.dart';
 import '../pickers.dart';
+import 'customer_money.dart';
 import '../report_export.dart';
 import '../../widgets/after_save_dialog.dart'; // ✅ نافذة ما بعد الحفظ
 import '../../wa_messages/wa_auto_docs.dart'; // 🤖 الإرسال التلقائي
@@ -27,6 +28,11 @@ class _Line {
   final amount = TextEditingController();
   final discount = TextEditingController();
   final note = TextEditingController();
+  void dispose() {
+    amount.dispose();
+    discount.dispose();
+    note.dispose();
+  }
 }
 
 class ReceiptScreen extends StatefulWidget {
@@ -53,14 +59,41 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.customer != null) _lines.add(_Line(widget.customer!));
+    if (widget.customer != null) {
+      _lines.add(_Line(widget.customer!));
+      _refreshBalance(widget.customer!.id);
+    }
     CurrencyService().all().then((c) {
       if (mounted) setState(() => _currencies = c);
     });
   }
 
+  @override
+  void dispose() {
+    for (final c in [_rate, _docNo, _notes, _commission]) {
+      c.dispose();
+    }
+    for (final l in _lines) {
+      l.dispose();
+    }
+    super.dispose();
+  }
+
   bool get _isBase => _currency == 'IQD';
-  double get _fx => parseMoney(_rate.text) ?? 1;
+
+  /// سعر التعادل المُدخل؛ 0 إن كان فارغاً/غير صالح (لا يُفترض 1 بصمت).
+  double get _fx => _isBase ? 1 : (parseMoney(_rate.text) ?? 0);
+
+  /// الأرصدة الحقيقية من المعاملات (قائمة الاختيار قد تحمل رصيداً قديماً).
+  final _bal = <int, double>{};
+  double _balOf(_Line l) => _bal[l.customer.id] ?? l.customer.balance;
+
+  Future<void> _refreshBalance(int id) async {
+    try {
+      final b = await CustomerMoney.balance(await erpDb(), id);
+      if (mounted) setState(() => _bal[id] = b);
+    } catch (_) {}
+  }
 
   double _lineBase(_Line l) {
     final a = parseMoney(l.amount.text) ?? 0;
@@ -74,6 +107,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
   Future<void> _pickCurrency(String code) async {
     final db = await erpDb();
     final r = await CurrencyService.rateAt(db, code, _date);
+    if (!mounted) return;
     setState(() {
       _currency = code;
       _rate.text = code == 'IQD' ? '1' : fmtMoney(r);
@@ -88,6 +122,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
       return;
     }
     setState(() => _lines.add(_Line(c)));
+    _refreshBalance(c.id);
   }
 
   // 🔒 لا يُنفَّذ مرتين مهما كانت سرعة الضغط
@@ -104,9 +139,18 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
       showError(context, 'أضف عميلاً');
       return;
     }
+    if (!_isBase && _fx <= 0) {
+      showError(context, 'أدخل سعر تعادل صحيحاً للعملة $_currency');
+      return;
+    }
+    // أرصدة لحظة الحفظ (قد يكون جهاز آخر أو شاشة أخرى سجّلت حركة)
+    for (final l in _lines) {
+      await _refreshBalance(l.customer.id);
+    }
+    if (!mounted) return;
     // تنبيه: تسديد يجعل الرصيد دائناً (دفعة مقدمة)
     for (final l in _lines) {
-      final after = l.customer.balance - _lineBase(l) - (parseMoney(l.discount.text) ?? 0);
+      final after = _balOf(l) - _lineBase(l) - (parseMoney(l.discount.text) ?? 0);
       if (after < -0.01) {
         final ok = await confirmDialog(context, 'رصيد دائن',
             'بعد الوصل يصبح رصيد «${l.customer.name}» دائناً (${fmtMoney(after)}) — أي دفعة مقدمة لصالحه. متابعة؟');
@@ -121,7 +165,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
         date: _date,
         cashBoxId: _boxId!,
         currency: _currency,
-        fxRate: _isBase ? 1 : _fx,
+        fxRate: _fx,
         lines: [
           for (final l in _lines)
             ReceiptLineInput(
@@ -172,7 +216,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
           date: _date,
           boxName: _boxName,
           currency: _currency,
-          fxRate: _isBase ? 1 : _fx,
+          fxRate: _fx,
           lines: lines,
           docNo: _docNo.text.trim(),
           notes: _notes.text.trim(),
@@ -220,7 +264,14 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
             title: 'بيانات الوصل',
             icon: Icons.info_outline,
             child: FieldGrid(children: [
-              DateButton(label: 'التاريخ', value: _date, onChanged: (d) => setState(() => _date = d)),
+              DateButton(
+                  label: 'التاريخ',
+                  value: _date,
+                  onChanged: (d) {
+                    setState(() => _date = d);
+                    // سعر التعادل يتبع تاريخ الوصل
+                    if (!_isBase) _pickCurrency(_currency);
+                  }),
               CashBoxDropdown(
                 value: _boxId,
                 onChanged: (b) => setState(() {
@@ -300,7 +351,8 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     final l = _lines[i];
     final base = _lineBase(l);
     final disc = parseMoney(l.discount.text) ?? 0;
-    final after = l.customer.balance - base - disc;
+    final bal = _balOf(l);
+    final after = bal - base - disc;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
@@ -322,12 +374,17 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
           IconButton(
             tooltip: 'حذف السطر',
             icon: const Icon(Icons.delete_outline, color: ErpColors.red),
-            onPressed: () => setState(() => _lines.removeAt(i)),
+            onPressed: () {
+              final gone = _lines[i];
+              setState(() => _lines.removeAt(i));
+              // بعد إعادة البناء حتى لا تُستعمل متحكّمات مُتلفة في الإطار نفسه
+              WidgetsBinding.instance.addPostFrameCallback((_) => gone.dispose());
+            },
           ),
         ]),
         const SizedBox(height: 8),
         FieldGrid(children: [
-          InfoTile('الرصيد الحالي', fmtMoney(l.customer.balance), width: 140),
+          InfoTile('الرصيد الحالي', fmtMoney(bal), width: 140),
           MoneyField(
               controller: l.amount,
               label: _isBase ? 'المبلغ المقبوض' : 'المبلغ ($_currency)',
@@ -359,6 +416,9 @@ class _ReceiptsListScreenState extends State<ReceiptsListScreen> {
   DateTime? _from = DateTime(DateTime.now().year, DateTime.now().month, 1);
   DateTime _to = DateTime.now();
   List<Map<String, Object?>> _rows = const [];
+  bool _loading = true;
+  String? _error;
+  int _seq = 0;
 
   @override
   void initState() {
@@ -368,9 +428,27 @@ class _ReceiptsListScreenState extends State<ReceiptsListScreen> {
   }
 
   Future<void> _load() async {
-    final r = await ReceiptsService().receipts(from: _from, to: _to, customerId: widget.customerId);
-    if (mounted) setState(() => _rows = r);
+    final seq = ++_seq;
+    setState(() => _loading = true);
+    try {
+      final r = await ReceiptsService().receipts(from: _from, to: _to, customerId: widget.customerId);
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _rows = r;
+        _error = null;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _error = '$e';
+        _loading = false;
+      });
+    }
   }
+
+  /// وصل انقطع تسجيله: مجموعه «مخطط» لا مُسجَّل — لا يدخل في المجموع.
+  static bool _interrupted(Map<String, Object?> r) => r['status'] == 'in_progress';
 
   List<String> get _headers => ['الرقم', 'التاريخ', 'العملاء', 'الصندوق', 'المبلغ', 'الخصم', 'العملة', 'المستند'];
   List<List<String>> get _data => [
@@ -437,7 +515,7 @@ class _ReceiptsListScreenState extends State<ReceiptsListScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final total = _rows.fold<double>(0, (s, r) => s + d0(r['total_amount']));
+    final total = _rows.where((r) => !_interrupted(r)).fold<double>(0, (s, r) => s + d0(r['total_amount']));
     return ErpPage(
       title: widget.customerName == null ? 'سجل وصولات القبض' : 'وصولات ${widget.customerName}',
       subtitle: '${fmtQty(_rows.length)} وصل — المجموع ${fmtMoney(total)}',
@@ -463,7 +541,11 @@ class _ReceiptsListScreenState extends State<ReceiptsListScreen> {
           },
         ),
         Expanded(
-          child: _rows.isEmpty
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+                  ? EmptyState('تعذّر تحميل الوصولات:\n$_error', icon: Icons.error_outline)
+                  : _rows.isEmpty
               ? const EmptyState('لا توجد وصولات في الفترة')
               : ListView.builder(
                   padding: const EdgeInsets.all(8),
@@ -473,7 +555,7 @@ class _ReceiptsListScreenState extends State<ReceiptsListScreen> {
                     return Card(
                       elevation: 0,
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14), side: const BorderSide(color: ErpColors.border)),
+                          borderRadius: BorderRadius.circular(16), side: const BorderSide(color: ErpColors.border)),
                       child: ListTile(
                         leading: CircleAvatar(
                           backgroundColor: ErpColors.green.withValues(alpha: 0.12),
@@ -481,8 +563,12 @@ class _ReceiptsListScreenState extends State<ReceiptsListScreen> {
                               style: const TextStyle(color: ErpColors.green, fontWeight: FontWeight.bold, fontSize: 12)),
                         ),
                         title: Text('${r['customers'] ?? '—'}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(
-                            '${fmtDate(parseDate(r['receipt_date']))} • ${r['box_name'] ?? ''}${(r['doc_no'] as String?)?.isNotEmpty == true ? ' • مستند ${r['doc_no']}' : ''}'),
+                        subtitle: Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                          Text(
+                              '${fmtDate(parseDate(r['receipt_date']))} • ${r['box_name'] ?? ''}${(r['doc_no'] as String?)?.isNotEmpty == true ? ' • مستند ${r['doc_no']}' : ''}'),
+                          if (_interrupted(r)) const StatusBadge('منقطع — لم يكتمل', color: ErpColors.red),
+                          if (r['status'] == 'partial') const StatusBadge('ناقص', color: ErpColors.orange),
+                        ]),
                         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                           Column(
                             mainAxisAlignment: MainAxisAlignment.center,

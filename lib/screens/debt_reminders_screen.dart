@@ -63,6 +63,17 @@ class _DebtRemindersScreenState extends State<DebtRemindersScreen> {
   }
 
   Future<void> _load() async {
+    try {
+      await _loadUnguarded();
+    } catch (e) {
+      // لا تبقى الشاشة تدور للأبد إن فشلت قراءة القاعدة
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذّر تحميل المواعيد: $e')));
+    }
+  }
+
+  Future<void> _loadUnguarded() async {
     final items = await DebtReminders.list(customerId: widget.customerId);
     final bal = await DebtReminders.balances([for (final r in items) ...r.members.map((m) => m.customerId)]);
     final en = await DebtReminders.enabled();

@@ -6,6 +6,8 @@
 import 'package:flutter/material.dart';
 
 import '../../accounting/screens/acc_ui.dart';
+import '../../services/name_search.dart';
+import '../../widgets/formatters.dart' show latinDigits;
 import '../erp_common.dart';
 import '../erp_ui.dart';
 import '../report_export.dart';
@@ -37,13 +39,22 @@ class _AgingScreenState extends State<AgingScreen> {
     _load();
   }
 
+  int _seq = 0;
+
   Future<void> _load() async {
+    final seq = ++_seq;
     setState(() => _loading = true);
     final a = DebtAnalytics();
-    final r = _suppliers
-        ? await a.supplierAging(asOf: _asOf, periodDays: _periodDays, periods: _periods, currency: _currency)
-        : await a.customerAging(asOf: _asOf, periodDays: _periodDays, periods: _periods);
-    if (mounted) {
+    var r = const <AgingRow>[];
+    try {
+      r = _suppliers
+          ? await a.supplierAging(asOf: _asOf, periodDays: _periodDays, periods: _periods, currency: _currency)
+          : await a.customerAging(asOf: _asOf, periodDays: _periodDays, periods: _periods);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذّر حساب الأعمار: $e')));
+    }
+    // تجاهل نتيجة طلب أقدم إن غيّر المستخدم الإعدادات أثناء الحساب
+    if (mounted && seq == _seq) {
       setState(() {
         _rows = r;
         _loading = false;
@@ -238,6 +249,9 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
   DateTime _to = DateTime.now();
   List<CollectionRow> _rows = const [];
   String _sort = 'closing';
+  bool _loading = true;
+  String? _error;
+  int _seq = 0;
 
   @override
   void initState() {
@@ -246,18 +260,44 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
   }
 
   Future<void> _load() async {
-    final r = await DebtAnalytics().collection(from: _from ?? DateTime(2000), to: _to);
-    if (mounted) setState(() => _rows = r);
+    final seq = ++_seq;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final r = await DebtAnalytics().collection(from: _from ?? DateTime(2000), to: _to);
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _rows = r;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || seq != _seq) return;
+      setState(() {
+        _error = '$e';
+        _loading = false;
+      });
+    }
+  }
+
+  /// الصفوف بلا أساس (لا شيء مستحق) تُرتَّب في آخر القائمة عند الفرز بالنسبة.
+  static int _byRatio(CollectionRow a, CollectionRow b, {required bool asc}) {
+    final x = a.ratio, y = b.ratio;
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return asc ? x.compareTo(y) : y.compareTo(x);
   }
 
   List<CollectionRow> get _sorted {
     final l = [..._rows];
     switch (_sort) {
       case 'ratio_low':
-        l.sort((a, b) => a.ratio.compareTo(b.ratio));
+        l.sort((a, b) => _byRatio(a, b, asc: true));
         break;
       case 'ratio_high':
-        l.sort((a, b) => b.ratio.compareTo(a.ratio));
+        l.sort((a, b) => _byRatio(a, b, asc: false));
         break;
       case 'collected':
         l.sort((a, b) => b.collected.compareTo(a.collected));
@@ -268,28 +308,53 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
     return l;
   }
 
-  List<String> get _headers => ['العميل', 'أول المدة', 'المستحق', 'المحصّل', 'آخر المدة', 'نسبة التحصيل'];
+  static String _pct(double? r) => r == null ? '—' : '${r.toStringAsFixed(1)}%';
+
+  List<String> get _headers =>
+      ['العميل', 'أول المدة', 'المستحق', 'تخفيضات غير نقدية', 'المحصّل', 'آخر المدة', 'نسبة التحصيل'];
   List<List<String>> get _data => [
         for (final r in _sorted)
-          [r.name, fmtMoney(r.opening), fmtMoney(r.charged), fmtMoney(r.collected), fmtMoney(r.closing),
-            '${r.ratio.toStringAsFixed(1)}%'],
+          [
+            r.name,
+            fmtMoney(r.opening),
+            fmtMoney(r.charged),
+            fmtMoney(r.other),
+            fmtMoney(r.collected),
+            fmtMoney(r.closing),
+            _pct(r.ratio),
+          ],
       ];
+
+  static Color _ratioColor(double? r) {
+    if (r == null) return ErpColors.muted;
+    if (r >= 70) return ErpColors.green;
+    if (r >= 40) return ErpColors.orange;
+    return ErpColors.red;
+  }
 
   @override
   Widget build(BuildContext context) {
     final charged = _rows.fold(0.0, (s, r) => s + r.charged);
     final collected = _rows.fold(0.0, (s, r) => s + r.collected);
-    final openingPos = _rows.fold(0.0, (s, r) => s + (r.opening > 0 ? r.opening : 0));
-    final ratio = (openingPos + charged) <= 0 ? 0 : collected / (openingPos + charged) * 100;
+    final other = _rows.fold(0.0, (s, r) => s + r.other);
+    final base = _rows.fold(0.0, (s, r) => s + r.base);
+    final double? ratio = base <= 0 ? null : collected / base * 100;
+    final rows = _sorted;
     return ErpPage(
       title: 'نسب التحصيل',
-      subtitle: 'ما حُصّل من المستحق على كل عميل خلال الفترة',
+      subtitle: 'المحصّل نقداً/شيكاً ÷ (رصيد أول المدة + المستحق − التخفيضات غير النقدية)',
       icon: Icons.percent,
       actions: exportActions(context, title: 'نسب التحصيل', headers: () => _headers, rows: () => _data),
       headerExtra: Wrap(spacing: 10, runSpacing: 10, children: [
         StatCard(label: 'المستحق خلال الفترة', value: fmtMoney(charged), icon: Icons.trending_up, color: ErpColors.orange),
-        StatCard(label: 'المحصّل', value: fmtMoney(collected), icon: Icons.savings, color: ErpColors.green),
-        StatCard(label: 'نسبة التحصيل العامة', value: '${ratio.toStringAsFixed(1)}%', icon: Icons.speed, color: ErpColors.blue),
+        StatCard(label: 'المحصّل فعلاً', value: fmtMoney(collected), icon: Icons.savings, color: ErpColors.green),
+        StatCard(
+            label: 'خصومات ومرتجعات وتعديلات',
+            value: fmtMoney(other),
+            icon: Icons.content_cut,
+            color: ErpColors.muted,
+            hint: 'ليست تحصيلاً'),
+        StatCard(label: 'نسبة التحصيل العامة', value: _pct(ratio), icon: Icons.speed, color: ErpColors.blue),
       ]),
       body: Column(children: [
         PeriodBar(from: _from, to: _to, onChanged: (f, t) {
@@ -310,39 +375,70 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
           ]),
         ),
         Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.all(8),
-            itemCount: _sorted.length,
-            itemBuilder: (_, i) {
-              final r = _sorted[i];
-              final c = r.ratio >= 70 ? ErpColors.green : (r.ratio >= 40 ? ErpColors.orange : ErpColors.red);
-              return Card(
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12), side: const BorderSide(color: ErpColors.border)),
-                child: ListTile(
-                  onTap: () => Navigator.push(
-                      context, MaterialPageRoute(builder: (_) => CustomerCardScreen(customerId: r.customerId))),
-                  title: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('مستحق ${fmtMoney(r.charged)} • محصّل ${fmtMoney(r.collected)} • الرصيد ${fmtMoney(r.closing)}'),
-                    const SizedBox(height: 4),
-                    LinearProgressIndicator(
-                      value: (r.ratio / 100).clamp(0.0, 1.0).toDouble(),
-                      color: c,
-                      backgroundColor: c.withValues(alpha: 0.12),
-                      minHeight: 6,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ]),
-                  trailing: Text('${r.ratio.toStringAsFixed(0)}%',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: c)),
-                ),
-              );
-            },
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            child: _loading
+                ? const Center(key: ValueKey('l'), child: CircularProgressIndicator())
+                : _error != null
+                    ? EmptyState('تعذّر تحميل التقرير:\n$_error', key: const ValueKey('e'), icon: Icons.error_outline)
+                    : rows.isEmpty
+                        ? const EmptyState('لا توجد حركات ديون في هذه الفترة', key: ValueKey('0'))
+                        : ListView.builder(
+                            key: const ValueKey('list'),
+                            padding: const EdgeInsets.all(8),
+                            itemCount: rows.length,
+                            itemBuilder: (_, i) => _CollectionTile(row: rows[i], color: _ratioColor(rows[i].ratio)),
+                          ),
           ),
         ),
       ]),
+    );
+  }
+}
+
+class _CollectionTile extends StatelessWidget {
+  const _CollectionTile({required this.row, required this.color});
+  final CollectionRow row;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = row;
+    final ratio = r.ratio;
+    return Semantics(
+      button: true,
+      label: '${r.name}، نسبة التحصيل ${ratio == null ? 'لا يوجد مستحق' : '${ratio.toStringAsFixed(0)}%'}',
+      child: Card(
+        elevation: 0,
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16), side: const BorderSide(color: ErpColors.border)),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          onTap: () =>
+              Navigator.push(context, MaterialPageRoute(builder: (_) => CustomerCardScreen(customerId: r.customerId))),
+          title: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('مستحق ${fmtMoney(r.charged)} • محصّل ${fmtMoney(r.collected)} • الرصيد ${fmtMoney(r.closing)}'
+                '${r.other.abs() > 0.009 ? ' • تخفيضات ${fmtMoney(r.other)}' : ''}'),
+            const SizedBox(height: 6),
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: ((ratio ?? 0) / 100).clamp(0.0, 1.0).toDouble()),
+              duration: const Duration(milliseconds: 500),
+              curve: Curves.easeOutCubic,
+              builder: (_, v, __) => LinearProgressIndicator(
+                value: v,
+                color: color,
+                backgroundColor: color.withValues(alpha: 0.12),
+                minHeight: 6,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ]),
+          trailing: Text(ratio == null ? '—' : '${ratio.toStringAsFixed(0)}%',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: color)),
+        ),
+      ),
     );
   }
 }
@@ -359,16 +455,29 @@ class OpenInvoicesScreen extends StatefulWidget {
 class _OpenInvoicesScreenState extends State<OpenInvoicesScreen> {
   List<OpenInvoice> _rows = const [];
   String _q = '';
+  bool _loading = true;
   @override
   void initState() {
     super.initState();
     DebtAnalytics().openInvoices(customerId: widget.customerId).then((r) {
-      if (mounted) setState(() => _rows = r);
+      if (mounted) {
+        setState(() {
+          _rows = r;
+          _loading = false;
+        });
+      }
+    }, onError: (Object e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذّر التحميل: $e')));
     });
   }
 
-  List<OpenInvoice> get _visible =>
-      _q.isEmpty ? _rows : _rows.where((r) => r.customerName.contains(_q) || '${r.invoiceId}' == _q).toList();
+  List<OpenInvoice> get _visible {
+    if (_q.isEmpty) return _rows;
+    final digits = latinDigits(_q).replaceAll('#', '');
+    return _rows.where((r) => NameSearch.matches(r.customerName, _q) || '${r.invoiceId}' == digits).toList();
+  }
 
   List<String> get _headers => ['الفاتورة', 'العميل', 'التاريخ', 'العمر (يوم)', 'المبلغ الآجل', 'المسدد', 'المتبقي'];
   List<List<String>> get _data => [
@@ -400,7 +509,11 @@ class _OpenInvoicesScreenState extends State<OpenInvoicesScreen> {
         Expanded(
           child: Padding(
             padding: const EdgeInsets.all(8),
-            child: SimpleTable(headers: _headers, rows: _data, numericColumns: const {3, 4, 5, 6}),
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _visible.isEmpty
+                    ? const EmptyState('لا توجد فواتير آجلة غير مسددة', icon: Icons.task_alt)
+                    : SimpleTable(headers: _headers, rows: _data, numericColumns: const {3, 4, 5, 6}),
           ),
         ),
       ]),
@@ -418,19 +531,39 @@ class OverLimitScreen extends StatefulWidget {
 
 class _OverLimitScreenState extends State<OverLimitScreen> {
   List<Map<String, Object?>> _rows = const [];
+  bool _loading = true;
+  String? _error;
+
   @override
   void initState() {
     super.initState();
-    DebtAnalytics().overCreditLimit().then((r) {
-      if (mounted) setState(() => _rows = r);
-    });
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await DebtAnalytics().overCreditLimit();
+      if (!mounted) return;
+      setState(() {
+        _rows = r;
+        _error = null;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '$e';
+        _loading = false;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final totalOver = _rows.fold(0.0, (s, r) => s + d0(r['balance']) - d0(r['credit_limit']));
     return ErpPage(
       title: 'المتجاوزون لسقف الدين',
-      subtitle: '${fmtQty(_rows.length)} عميل',
+      subtitle: _loading ? '…' : '${fmtQty(_rows.length)} عميل — مجموع التجاوز ${fmtMoney(totalOver)}',
       icon: Icons.block,
       actions: exportActions(context,
           title: 'المتجاوزون لسقف الدين',
@@ -445,31 +578,54 @@ class _OverLimitScreenState extends State<OverLimitScreen> {
                     fmtMoney(d0(r['balance']) - d0(r['credit_limit'])),
                   ],
               ]),
-      body: _rows.isEmpty
-          ? const EmptyState('لا يوجد عميل تجاوز سقفه', icon: Icons.verified_user_outlined)
-          : ListView.builder(
-              padding: const EdgeInsets.all(8),
-              itemCount: _rows.length,
-              itemBuilder: (_, i) {
-                final r = _rows[i];
-                final over = d0(r['balance']) - d0(r['credit_limit']);
-                return Card(
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12), side: const BorderSide(color: ErpColors.border)),
-                  child: ListTile(
-                    leading: const CircleAvatar(
-                        backgroundColor: Color(0x1FB91C1C), child: Icon(Icons.warning_amber, color: ErpColors.red)),
-                    title: Text('${r['name']}'),
-                    subtitle: Text('الرصيد ${fmtMoney(d0(r['balance']))} • السقف ${fmtMoney(d0(r['credit_limit']))}'),
-                    trailing: Text('+${fmtMoney(over)}',
-                        style: const TextStyle(color: ErpColors.red, fontWeight: FontWeight.bold)),
-                    onTap: () => Navigator.push(
-                        context, MaterialPageRoute(builder: (_) => CustomerCardScreen(customerId: r['id'] as int))),
-                  ),
-                );
-              },
-            ),
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        child: _loading
+            ? const Center(key: ValueKey('l'), child: CircularProgressIndicator())
+            : _error != null
+                ? EmptyState('تعذّر التحميل:\n$_error', key: const ValueKey('e'), icon: Icons.error_outline)
+                : _rows.isEmpty
+                    ? const EmptyState('لا يوجد عميل تجاوز سقفه',
+                        key: ValueKey('0'), icon: Icons.verified_user_outlined)
+                    : RefreshIndicator(
+                        key: const ValueKey('list'),
+                        onRefresh: _load,
+                        child: ListView.builder(
+                          padding: const EdgeInsets.all(8),
+                          itemCount: _rows.length,
+                          itemBuilder: (_, i) {
+                            final r = _rows[i];
+                            final over = d0(r['balance']) - d0(r['credit_limit']);
+                            return Semantics(
+                              button: true,
+                              label: '${r['name']}، تجاوز السقف بمبلغ ${fmtMoney(over)}',
+                              child: Card(
+                                elevation: 0,
+                                margin: const EdgeInsets.symmetric(vertical: 4),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                    side: const BorderSide(color: ErpColors.border)),
+                                clipBehavior: Clip.antiAlias,
+                                child: ListTile(
+                                  leading: const CircleAvatar(
+                                      backgroundColor: Color(0x1FB91C1C),
+                                      child: Icon(Icons.warning_amber, color: ErpColors.red)),
+                                  title: Text('${r['name']}'),
+                                  subtitle: Text(
+                                      'الرصيد ${fmtMoney(d0(r['balance']))} • السقف ${fmtMoney(d0(r['credit_limit']))}'),
+                                  trailing: Text('+${fmtMoney(over)}',
+                                      style: const TextStyle(color: ErpColors.red, fontWeight: FontWeight.bold)),
+                                  // بعد الرجوع من بطاقة العميل قد يكون سدّد أو تغيّر سقفه
+                                  onTap: () => Navigator.push(context,
+                                          MaterialPageRoute(builder: (_) => CustomerCardScreen(customerId: r['id'] as int)))
+                                      .then((_) => _load()),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+      ),
     );
   }
 }
