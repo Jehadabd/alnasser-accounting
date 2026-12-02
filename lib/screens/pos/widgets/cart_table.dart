@@ -471,6 +471,9 @@ class _CartRowState extends State<_CartRow> {
     }
   }
 
+  /// الكمية المكتوبة (تقبل ٥ و ۵ كما تقبل 5)، أو null إن لم تكن رقماً صحيحاً
+  static int? _qtyOf(String v) => int.tryParse(latinDigits(v.trim()).replaceAll(',', ''));
+
   Future<void> _editQty() async {
     final it = widget.item;
     final c = TextEditingController(text: '${it.quantity}');
@@ -485,11 +488,11 @@ class _CartRowState extends State<_CartRow> {
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
           decoration: InputDecoration(labelText: 'الكمية (${it.selectedUnit})', border: const OutlineInputBorder()),
-          onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v.trim())),
+          onSubmitted: (v) => Navigator.pop(ctx, _qtyOf(v)),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, int.tryParse(c.text.trim())), child: const Text('تم')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, _qtyOf(c.text)), child: const Text('تم')),
         ],
       ),
     );

@@ -106,7 +106,7 @@ class _POSScreenState extends State<POSScreen> {
     if (mounted) setState(() => _liveCartW = null);
   }
 
-  Widget _cart() => CartPanel(key: _cartKey, onLayoutChanged: () => setState(() {}));
+  Widget _cart() => CartPanel(key: _cartKey, onLayoutChanged: () => setState(() {}), onFinished: _refocusSearch);
 
   Future<void> _loadSettings() async {
     final settings = await SettingsManager.getAppSettings();
@@ -145,8 +145,11 @@ class _POSScreenState extends State<POSScreen> {
       return;
     }
 
+    // 🔫 الماسح العام (ScannerWedge) يلتقط القارئ من أي مكان في الشاشة. تجميع الحروف هنا
+    //    أيضاً كان يضيف المادة مرتين حين يكون التركيز على بطاقة أو زر (الحدث يصل للاثنين).
+    //    فلا نجمع هنا إلا إن أطفأ المستخدم الماسح العام من الإعدادات.
     // داخل حقل كتابة: لا نجمع الحروف (كانت تختلط بكتابة اسم العميل أو الخصم)
-    if (_typingInField) {
+    if (ScanSettings.current.keyboardScanner || _typingInField) {
       _barcodeBuffer = '';
       return;
     }
@@ -198,7 +201,7 @@ class _POSScreenState extends State<POSScreen> {
     final code = barcode.trim();
     if (code.isEmpty) return;
     final pos = context.read<POSProvider>();
-    final product = await pos.addProductByBarcode(code);
+    final product = await pos.addProductByBarcode(code, choose: _pickScanned);
     if (!mounted) return;
     if (product != null) {
       ScanFeedback.ok();
@@ -209,10 +212,27 @@ class _POSScreenState extends State<POSScreen> {
     }
   }
 
+  /// 🔀 الرمز مسجّل لأكثر من مادة: يختار الكاشير (لا تُضاف مادة غير مقصودة)
+  Future<Product?> _pickScanned(String code, List<Product> options) async {
+    if (!mounted) return null;
+    final pos = context.read<POSProvider>();
+    final picked = await showDialog<Product>(
+      context: context,
+      builder: (ctx) => _ScanChoiceDialog(code: code, options: options, priceOf: pos.basePriceOf),
+    );
+    if (mounted) _searchFocus.requestFocus();
+    return picked;
+  }
+
+  /// بعد الدفع (أو فشله): المؤشر يعود لحقل البحث — F2/F9 والكتابة والقارئ تعمل فوراً
+  void _refocusSearch() {
+    if (mounted) _searchFocus.requestFocus();
+  }
+
   /// للمسح المستمر بالكاميرا: يضيف للسلة ويعيد الاسم أو سبب الفشل (بلا رسائل منبثقة)
   Future<({String? name, String? error})> _scanToCart(String code) async {
     final pos = context.read<POSProvider>();
-    final product = await pos.addProductByBarcode(code);
+    final product = await pos.addProductByBarcode(code, choose: _pickScanned);
     if (product != null) return (name: product.name, error: null);
     return (name: null, error: pos.lastErrorMessage ?? 'لا توجد مادة بهذا الباركود');
   }
@@ -222,7 +242,7 @@ class _POSScreenState extends State<POSScreen> {
     final q = text.trim();
     if (q.isEmpty) return;
     final pos = context.read<POSProvider>();
-    final byCode = await pos.addProductByBarcode(q);
+    final byCode = await pos.addProductByBarcode(q, choose: _pickScanned);
     if (!mounted) return;
     if (byCode != null) {
       _clearSearch();
@@ -728,6 +748,108 @@ class _MiniCartBar extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+
+/// 🔀 اختيار المادة حين يكون الرمز مسجّلاً لأكثر من مادة — بطاقات واضحة بالسعر والرصيد
+class _ScanChoiceDialog extends StatelessWidget {
+  const _ScanChoiceDialog({required this.code, required this.options, required this.priceOf});
+
+  final String code;
+  final List<Product> options;
+  final double Function(Product) priceOf;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      insetPadding: const EdgeInsets.all(20),
+      backgroundColor: PosColors.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 520),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: PosColors.accentSoft, borderRadius: BorderRadius.circular(11)),
+                child: const Icon(Icons.qr_code_2_rounded, color: PosColors.accent, size: 21),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('الرمز لأكثر من مادة',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: PosColors.text)),
+                  Text('«$code» — اختر المادة المقصودة',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: PosColors.muted)),
+                ]),
+              ),
+            ]),
+            const SizedBox(height: 12),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: options.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                itemBuilder: (ctx, i) {
+                  final p = options[i];
+                  final price = priceOf(p);
+                  return Semantics(
+                    button: true,
+                    label: p.name,
+                    child: Material(
+                      color: PosColors.surfaceAlt,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: PosColors.border),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        autofocus: i == 0,
+                        onTap: () => Navigator.pop(ctx, p),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          child: Row(children: [
+                            Expanded(
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text(p.name,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w700, color: PosColors.text)),
+                                Text('الرصيد ${posQty(p.stockQuantity)} ${p.translatedUnit}',
+                                    style: const TextStyle(fontSize: 11.5, color: PosColors.muted)),
+                              ]),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(price > 0 ? posMoney(price) : 'بلا سعر',
+                                textDirection: TextDirection.ltr,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  color: price > 0 ? PosColors.primary : PosColors.danger,
+                                )),
+                          ]),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 }

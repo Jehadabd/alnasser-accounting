@@ -15,6 +15,9 @@ import '../erp/stock_reservations.dart'; // 📦 السلة تحجز كميات�
 import '../services/settings_manager.dart';
 import '../services/thermal_receipt_service.dart';
 import '../services/firebase_sync/invoice_sync_service.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import '../services/barcode/scan_lookup.dart'; // 🔎 نفس بحث الباركود في الفاتورة (المحذوفة والمخفية مستبعدة)
+import 'pos_invoice_lines.dart'; // 🧾 سطور الفاتورة كما ستُحفظ (لموافقة المدير)
 
 class CartItem {
   final String id;
@@ -161,7 +164,20 @@ class POSProvider extends ChangeNotifier {
       final catsData = await db.query('categories');
       _categories = catsData.map((e) => Category.fromMap(e)).toList();
       
-      final prodsData = await db.query('products');
+      // 🚫 لا تُعرض ولا تُباع: المادة المحذوفة، ومادة «مخفية عن الموظفين» لغير المدير
+      //    (نفس شروط بحث الفاتورة ScanLookup/ProductLookup)
+      final List<Map<String, Object?>> prodsData;
+      if (_isAdminSafe()) {
+        prodsData = await db.rawQuery('SELECT * FROM products WHERE COALESCE(is_deleted, 0) = 0');
+      } else {
+        prodsData = await _queryOr(
+          db,
+          'SELECT * FROM products p WHERE COALESCE(p.is_deleted, 0) = 0 AND NOT EXISTS '
+              "(SELECT 1 FROM product_details d WHERE d.product_id = p.id AND COALESCE(d.min_role, '') = 'admin')",
+          // قاعدة قديمة بلا جدول product_details: لا مواد مخفية فيها أصلاً
+          'SELECT * FROM products WHERE COALESCE(is_deleted, 0) = 0',
+        );
+      }
       _allProducts = prodsData.map((e) => Product.fromMap(e)).toList();
       
       final customersData = await db.query('customers', where: 'is_deleted = 0 OR is_deleted IS NULL');
@@ -281,9 +297,10 @@ class POSProvider extends ChangeNotifier {
   void _applyFilter() {
     _displayedProducts = _allProducts.where((p) {
       bool matchesCategory = _selectedCategoryId == null || p.categoryId == _selectedCategoryId;
-      bool matchesSearch = _searchQuery.isEmpty || 
-          p.name.toLowerCase().contains(_searchQuery.toLowerCase()) || 
-          (p.barcode != null && p.barcode!.contains(_searchQuery));
+      // 🔤 نفس بحث الأسماء في كل البرنامج: الهمزات والتاء والياء والمسافات لا تفرّق
+      bool matchesSearch = _searchQuery.trim().isEmpty ||
+          NameSearch.matches(p.name, _searchQuery) ||
+          (p.barcode != null && p.barcode!.contains(_searchQuery.trim()));
           
       return matchesCategory && matchesSearch;
     }).toList();
@@ -347,28 +364,38 @@ class POSProvider extends ChangeNotifier {
     if (_paidAmount > total) _paidAmount = total;
   }
 
-  /// يضيف للسلة. false = لم يُضف (السبب في lastErrorMessage).
-  bool addToCart(Product product, {String? unitName, double? price, int? unitsInLargeUnit}) {
+  /// معرّف فريد لكل سطر: سطران للمادة نفسها بسعرين (باركود بسعر خاص، أو سعر معدَّل)
+  /// لا يتشاركان معرّفاً، فلا يحذف «حذف» أحدهما الآخر.
+  int _lineSeq = 0;
+  String _newLineId(Product p, String unit) => '${p.id}_${unit}_${++_lineSeq}';
+
+  static bool _samePrice(double a, double b) => (a - b).abs() < 1e-9;
+
+  /// يضيف للسلة [quantity] من المادة. false = لم يُضف (السبب في lastErrorMessage).
+  /// المادة نفسها بالوحدة نفسها وبالسعر نفسه ⇒ تزيد الكمية؛ بسعر آخر ⇒ سطر جديد
+  /// (كان باركود بسعر خاص يُدمج في سطر بسعر القائمة فيضيع فرق السعر).
+  bool addToCart(Product product, {String? unitName, double? price, int? unitsInLargeUnit, int quantity = 1}) {
     final units = getProductUnits(product);
     final selectedUnitName = unitName ?? units.first['name'] as String;
-    final selectedPrice = price ?? units.first['price'] as double;
+    final selectedPrice = price ?? (units.first['price'] as num).toDouble();
     final selectedUnitsQty = unitsInLargeUnit ?? units.first['quantity'] as int;
+    final q = quantity < 1 ? 1 : quantity;
     _lastErrorMessage = null;
-    if (!_fits(product, _cartBaseQty(product.id) + selectedUnitsQty)) return false;
-    
-    // Check if same product with same unit exists
-    final existingIndex = _cartItems.indexWhere(
-      (item) => item.product.id == product.id && item.selectedUnit == selectedUnitName
-    );
-    
+    if (!_fits(product, _cartBaseQty(product.id) + selectedUnitsQty * q)) return false;
+
+    final existingIndex = _cartItems.indexWhere((item) =>
+        item.product.id == product.id &&
+        item.selectedUnit == selectedUnitName &&
+        _samePrice(item.price, selectedPrice));
+
     if (existingIndex >= 0) {
-      _cartItems[existingIndex].quantity++;
+      _cartItems[existingIndex].quantity += q;
     } else {
       _cartItems.add(CartItem(
-        id: '${product.id}_$selectedUnitName',
+        id: _newLineId(product, selectedUnitName),
         product: product,
         price: selectedPrice,
-        quantity: 1,
+        quantity: q,
         selectedUnit: selectedUnitName,
         unitsInLargeUnit: selectedUnitsQty,
       ));
@@ -377,54 +404,112 @@ class POSProvider extends ChangeNotifier {
     return true;
   }
 
-  /// إضافة منتج بالباركود مباشرة
-  /// يبحث عن المنتج بالباركود في الذاكرة وقاعدة البيانات ويضيفه للسلة
-  /// يعيد المنتج إذا وُجد وأُضيف، null إذا لم يُعثر عليه
-  Future<Product?> addProductByBarcode(String barcode) async {
+  static bool _isAdminSafe() {
+    try {
+      return AuthService().isAdmin;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<List<Map<String, Object?>>> _queryOr(DatabaseExecutor db, String sql, String fallback) async {
+    try {
+      return await db.rawQuery(sql);
+    } catch (_) {
+      return db.rawQuery(fallback);
+    }
+  }
+
+  /// المادة الموجودة (أو الجديدة) في قائمة الكاشير بنسختها الأحدث من القاعدة
+  void _remember(Product p) {
+    final i = _allProducts.indexWhere((x) => x.id == p.id);
+    if (i >= 0) {
+      _allProducts[i] = p;
+    } else {
+      _allProducts.add(p);
+    }
+    _applyFilter();
+  }
+
+  /// سعر الباركود الخاص (جدول product_barcodes) لهذه المادة، أو null
+  static Future<double?> _barcodePrice(DatabaseExecutor db, int? productId, String code) async {
+    if (productId == null) return null;
+    final codes = [code, ...ScanLookup.variants(code)];
+    try {
+      final r = await db.rawQuery(
+        'SELECT sell_price FROM product_barcodes WHERE product_id = ? '
+        'AND TRIM(barcode) COLLATE NOCASE IN (${List.filled(codes.length, '?').join(',')}) '
+        'AND sell_price > 0 LIMIT 1',
+        [productId, ...codes],
+      );
+      return r.isEmpty ? null : (r.first['sell_price'] as num?)?.toDouble();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// مادة الميزان: محذوفة أو «مخفية عن الموظفين» (لغير المدير)؟
+  static Future<bool> _notSellable(DatabaseExecutor db, Product p) async {
+    if (p.isDeleted) return true;
+    if (_isAdminSafe() || p.id == null) return false;
+    try {
+      final r = await db.rawQuery(
+          "SELECT 1 FROM product_details WHERE product_id = ? AND COALESCE(min_role, '') = 'admin' LIMIT 1", [p.id]);
+      return r.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// إضافة مادة بالباركود مباشرة — نفس بحث الفاتورة (ScanLookup): الباركود الأساسي أو
+  /// الإضافي، ثم رمز المادة، ثم صيغتا EAN-13/UPC-A؛ المحذوفة و«المخفية عن الموظفين»
+  /// لا تُعاد. الرمز لأكثر من مادة ⇒ [choose] يختار (null ⇒ لا شيء يُضاف).
+  /// يعيد المادة إن أُضيفت، أو null (السبب في lastErrorMessage إن وُجد).
+  Future<Product?> addProductByBarcode(
+    String barcode, {
+    Future<Product?> Function(String code, List<Product> options)? choose,
+  }) async {
     final cleanBarcode = barcode.trim();
     if (cleanBarcode.isEmpty) return null;
     _lastErrorMessage = null;
-    
-    // 1. البحث أولاً في قائمة المنتجات المحملة بالذاكرة
-    Product? product = _allProducts.cast<Product?>().firstWhere(
-      (p) => p?.barcode != null && p!.barcode!.trim() == cleanBarcode,
-      orElse: () => null,
-    );
-    
-    // 2. إذا لم يتم العثور عليه في الذاكرة، نبحث في قاعدة البيانات (يشمل جدول product_barcodes والباركود الأساسي)
-    if (product == null) {
-      try {
-        product = await DatabaseService().findProductByBarcode(cleanBarcode);
-        if (product != null) {
-          final exists = _allProducts.any((p) => p.id == product!.id);
-          if (!exists) {
-            _allProducts.add(product);
-            _applyFilter();
-          }
-        }
-      } catch (e) {
-        debugPrint('Error searching product by barcode: $e');
-      }
-    }
-    
-    if (product != null) {
-      // فحص إذا كان هناك سعر بيع مخصص لهذا الباركود
-      double? customPrice;
-      try {
-        final barcodePriceInfo = await DatabaseService().getBarcodePrice(cleanBarcode);
-        final num? sp = barcodePriceInfo['sell_price'];
-        if (sp != null && sp > 0) customPrice = sp.toDouble();
-      } catch (_) {}
 
+    final db = await DatabaseService().database;
+    ScanMatch match = const ScanNotFound();
+    try {
+      match = await ScanLookup.find(db, cleanBarcode);
+    } catch (e) {
+      debugPrint('Error searching product by barcode: $e');
+    }
+
+    Product? product;
+    switch (match) {
+      case ScanFound(product: final p):
+        product = p;
+      case ScanAmbiguous(products: final list):
+        product = choose == null ? null : await choose(cleanBarcode, list);
+        if (product == null) {
+          _lastErrorMessage = 'الرمز «$cleanBarcode» مسجّل لأكثر من مادة — لم تُختر مادة';
+          notifyListeners();
+          return null;
+        }
+      case ScanNotFound():
+        product = null;
+    }
+
+    if (product != null) {
+      _remember(product);
+      // سعر بيع خاص بهذا الباركود (إن وُجد) — سطره منفصل عن سطر سعر القائمة
+      final customPrice = await _barcodePrice(db, product.id, cleanBarcode);
       return addToCart(product, price: customPrice) ? product : null;
     }
 
-    // 3. ⚖️ باركود ميزان (بادئة + رمز المادة + الوزن/العدد)
+    // ⚖️ باركود ميزان (بادئة + رمز المادة + الوزن/العدد)
     try {
       final hit = await ScaleBarcode.parse(cleanBarcode);
       if (hit != null) {
         final scaled = await DatabaseService().getProductById(hit.productId);
         if (scaled != null) {
+          if (await _notSellable(db, scaled)) return null;
           final qty = ScaleBarcode.integralBaseQty(hit);
           if (qty == null) {
             _lastErrorMessage =
@@ -432,19 +517,8 @@ class POSProvider extends ChangeNotifier {
             notifyListeners();
             return null;
           }
-          if (!_allProducts.any((p) => p.id == scaled.id)) {
-            _allProducts.add(scaled);
-            _applyFilter();
-          }
-          if (!_fits(scaled, _cartBaseQty(scaled.id) + qty)) return null;
-          if (!addToCart(scaled)) return null;
-          final idx = _cartItems.indexWhere((i) => i.product.id == scaled.id && i.unitsInLargeUnit == 1);
-          if (idx >= 0) {
-            // addToCart أضاف 1 (أو زاد 1) ⇒ نضيف الباقي
-            _cartItems[idx].quantity += qty - 1;
-            notifyListeners();
-          }
-          return scaled;
+          _remember(scaled);
+          return addToCart(scaled, quantity: qty) ? scaled : null;
         }
       }
     } catch (e) {
@@ -460,8 +534,12 @@ class POSProvider extends ChangeNotifier {
       final item = _cartItems[index];
       _lastErrorMessage = null;
       if (!_fits(item.product, _cartBaseQty(item.product.id, exceptId: item.id) + item.quantity * unitsQty)) return false;
-      // سطر آخر للمادة نفسها بالوحدة الجديدة ⇒ دمج (كان يتكرر المعرّف فيحذف «حذف» السطرين معاً)
-      final twin = _cartItems.indexWhere((x) => x.id != item.id && x.product.id == item.product.id && x.selectedUnit == newUnit);
+      // سطر آخر للمادة نفسها بالوحدة والسعر الجديدين ⇒ دمج (بسعر آخر يبقى سطراً منفصلاً)
+      final twin = _cartItems.indexWhere((x) =>
+          x.id != item.id &&
+          x.product.id == item.product.id &&
+          x.selectedUnit == newUnit &&
+          _samePrice(x.price, newPrice));
       if (twin >= 0) {
         _cartItems[twin].quantity += item.quantity;
         _cartItems.removeAt(index);
@@ -469,9 +547,9 @@ class POSProvider extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-      // Create new item with updated unit
+      // السطر نفسه بوحدته أو سعره الجديد (المعرّف يبقى: لا تفقد خانات السطر حالتها)
       _cartItems[index] = CartItem(
-        id: '${item.product.id}_$newUnit',
+        id: item.id,
         product: item.product,
         quantity: item.quantity,
         price: newPrice,
@@ -522,11 +600,47 @@ class POSProvider extends ChangeNotifier {
   String? _lastErrorMessage;
   String? get lastErrorMessage => _lastErrorMessage;
 
+  /// 🖨️ آخر بيع حُفظ لكن إيصاله لم يُطبع على الطابعة المحددة (يُعاد طبعه من «الإيصالات»)
+  bool _lastPrintFailed = false;
+  bool get lastPrintFailed => _lastPrintFailed;
+
+  /// سطور السلة بصيغة الحفظ (الكمية بالوحدة الأساسية)
+  List<Map<String, dynamic>> _checkoutRows() => _cartItems
+      .map((item) => <String, dynamic>{
+            'product_id': item.product.id,
+            'product_name': item.product.name,
+            'quantity': item.quantity * item.unitsInLargeUnit, // Convert to base units
+            'price': item.price,
+            'unit': item.selectedUnit,
+            'cost_price': item.product.costPrice,
+            'sale_type': item.selectedUnit,
+            'units_in_large_unit': item.unitsInLargeUnit,
+          })
+      .toList();
+
+  /// ✅ سطور الفاتورة كما ستُحفظ تماماً (الكلفة من القاعدة الآن) — لفحص موافقة المدير قبل الحفظ
+  Future<List<InvoiceItem>> previewInvoiceLines() async {
+    final rows = _checkoutRows();
+    final fresh = <int, double>{};
+    try {
+      final db = await DatabaseService().database;
+      for (final r in rows) {
+        final pid = r['product_id'] as int?;
+        if (pid == null || fresh.containsKey(pid)) continue;
+        final c = await db.query('products', columns: ['cost_price'], where: 'id = ?', whereArgs: [pid], limit: 1);
+        final v = c.isEmpty ? null : (c.first['cost_price'] as num?)?.toDouble();
+        if (v != null) fresh[pid] = v;
+      }
+    } catch (_) {}
+    return posInvoiceLines(rows, fresh);
+  }
+
   // 🔒 لا يُنفَّذ مرتين مهما كانت سرعة الضغط (القفل قبل أي انتظار)
   Future<bool> processCheckout() async =>
       (await SaveLock.run(() => _processCheckoutUnlocked(), message: 'جارٍ حفظ البيع…')) ?? false;
   Future<bool> _processCheckoutUnlocked() async {
     _lastErrorMessage = null;
+    _lastPrintFailed = false;
     if (_cartItems.isEmpty) return false;
     _reclamp();
 
@@ -563,16 +677,7 @@ class POSProvider extends ChangeNotifier {
           }
         }
 
-        final items = _cartItems.map((item) => {
-            'product_id': item.product.id,
-            'product_name': item.product.name,
-            'quantity': item.quantity * item.unitsInLargeUnit, // Convert to base units
-            'price': item.price,
-            'unit': item.selectedUnit,
-            'cost_price': item.product.costPrice,
-            'sale_type': item.selectedUnit,
-            'units_in_large_unit': item.unitsInLargeUnit,
-        }).toList();
+        final items = _checkoutRows();
 
         final invoiceId = await DatabaseService().createPosInvoice(
             items: items,
@@ -641,8 +746,15 @@ class POSProvider extends ChangeNotifier {
             paymentType: _paymentType == PaymentType.cash ? 'نقد' : 'دين',
           );
           
-          await ThermalReceiptService().printReceipt(receipt);
+          // طابعة محددة ولم تطبع (أو علقت 20 ثانية) ⇒ تنبيه بعد الحفظ. بلا طابعة: لا طباعة ولا تنبيه
+          if (await SettingsManager.getPosThermalPrinter() != null) {
+            final printed = await ThermalReceiptService()
+                .printReceipt(receipt)
+                .timeout(const Duration(seconds: 20), onTimeout: () => false);
+            _lastPrintFailed = !printed;
+          }
         } catch (e) {
+          _lastPrintFailed = true;
           debugPrint('⚠️ فشل طباعة الإيصال: $e');
         }
         

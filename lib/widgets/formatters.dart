@@ -37,6 +37,19 @@ class ThousandSeparatorInputFormatter extends TextInputFormatter {
   }
 }
 
+/// 🔢 الأرقام العربية والفارسية (٠١٢ / ۰۱۲) والفاصلة العشرية العربية إلى أرقام لاتينية
+String latinDigits(String s) {
+  const ar = '٠١٢٣٤٥٦٧٨٩';
+  const fa = '۰۱۲۳۴۵۶۷۸۹';
+  final b = StringBuffer();
+  for (final ch in s.split('')) {
+    var i = ar.indexOf(ch);
+    if (i < 0) i = fa.indexOf(ch);
+    b.write(i >= 0 ? '$i' : (ch == '٫' ? '.' : ch));
+  }
+  return b.toString();
+}
+
 class ThousandSeparatorDecimalInputFormatter extends TextInputFormatter {
   ThousandSeparatorDecimalInputFormatter({this.allowNegative = false});
 

@@ -137,9 +137,10 @@ class _PosReceiptsScreenState extends State<PosReceiptsScreen> {
     }
     final q = _search.text.trim();
     if (q.isNotEmpty) {
-      final isNum = RegExp(r'^\d+$').hasMatch(q);
-      where.add('(i.invoice_number LIKE ? OR i.customer_name LIKE ?${isNum ? ' OR i.id = ?' : ''})');
-      args.addAll(['%$q%', '%$q%', if (isNum) int.parse(q)]);
+      // رقم طويل جداً (أكبر من حدود العدد) يُبحث نصاً فقط — كان int.parse يكسر التحميل
+      final asId = RegExp(r'^\d{1,18}$').hasMatch(q) ? int.tryParse(q) : null;
+      where.add('(i.invoice_number LIKE ? OR i.customer_name LIKE ?${asId != null ? ' OR i.id = ?' : ''})');
+      args.addAll(['%$q%', '%$q%', if (asId != null) asId]);
     }
     return (where, args);
   }
@@ -790,7 +791,7 @@ class _ReceiptDetailState extends State<_ReceiptDetail> {
           OutlinedButton.icon(
             onPressed: _openFull,
             icon: const Icon(Icons.open_in_new),
-            label: Text(held ? 'فتح الفاتورة المعلقة' : 'عرض كامل'),
+            label: Text(held ? 'عرض الفاتورة المعلقة' : 'عرض كامل'),
           ),
         ]),
       ),

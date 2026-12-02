@@ -9,6 +9,8 @@
 import '../../../services/save_lock.dart'; // 🔒 قفل الحفظ
 import '../../../services/credit_limit_guard.dart'; // 🚫 سقف الدين
 import '../../../services/database_service.dart';
+import '../../../services/disk_space/disk_space_guard.dart'; // 💽 حماية امتلاء القرص
+import '../../../erp/control/approval_gate.dart'; // ✅ موافقة المدير (تحت الكلفة، الخصم، السعر)
 import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
@@ -21,10 +23,13 @@ import 'cart_table.dart'; // ▦ أسطر السلة جدولاً
 import 'pos_style.dart';
 
 class CartPanel extends StatefulWidget {
-  const CartPanel({super.key, this.onCheckedOut, this.onLayoutChanged});
+  const CartPanel({super.key, this.onCheckedOut, this.onLayoutChanged, this.onFinished});
 
   /// يُستدعى بعد حفظ الفاتورة بنجاح (مثلاً لإغلاق السلة المنبثقة على الشاشات الصغيرة)
   final VoidCallback? onCheckedOut;
+
+  /// يُستدعى بعد كل محاولة دفع (نجحت أو لا) — لإعادة المؤشر إلى حقل البحث
+  final VoidCallback? onFinished;
 
   /// تغيّر تخطيط السلة من قائمة أعمدتها (مثل إعادة عرض السلة للافتراضي)
   final VoidCallback? onLayoutChanged;
@@ -40,6 +45,8 @@ class CartPanelState extends State<CartPanel> {
 
   /// 💵 المستلم من الزبون (نقداً) لحساب «الباقي للزبون» — عرض فقط، لا يُحفظ
   final _tenderedController = TextEditingController();
+  final _discountFocus = FocusNode(debugLabel: 'pos-discount');
+  final _paidFocus = FocusNode(debugLabel: 'pos-paid');
   double _tendered = 0;
   bool _showSuggestions = false;
   bool _busy = false;
@@ -54,6 +61,11 @@ class CartPanelState extends State<CartPanel> {
     if (pos.paidAmount > 0) _paidController.text = posMoney(pos.paidAmount);
     _pos = pos;
     pos.customerBlocked.addListener(_onCustomerBlocked);
+    // 🔢 الخصم والمسدد يُحدّان بالإجمالي: الخانة تعرض المحفوظ فعلاً بعد الكتابة وبعد أي
+    //    تغيير في السلة (كانت تبقى على رقم أكبر من المحفوظ)
+    pos.addListener(_syncMoneyFields);
+    _discountFocus.addListener(_syncMoneyFields);
+    _paidFocus.addListener(_syncMoneyFields);
     // منع وصل والسلة مغلقة (الورقة المنبثقة على الشاشات الضيقة): يُعرض عند فتحها
     if (pos.customerBlocked.value != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _onCustomerBlocked());
@@ -87,8 +99,25 @@ class CartPanelState extends State<CartPanel> {
     _blockDialogOpen = false;
   }
 
+  static double _parse(String t) => double.tryParse(t.replaceAll(',', '')) ?? 0;
+
+  void _syncField(TextEditingController c, FocusNode f, double value) {
+    if (f.hasFocus || (_parse(c.text) - value).abs() < 0.005) return;
+    c.text = value > 0 ? posMoney(value) : '';
+  }
+
+  void _syncMoneyFields() {
+    final pos = _pos;
+    if (pos == null || !mounted) return;
+    _syncField(_discountController, _discountFocus, pos.discount);
+    if (pos.paymentType == PaymentType.credit) _syncField(_paidController, _paidFocus, pos.paidAmount);
+  }
+
   @override
   void dispose() {
+    _pos?.removeListener(_syncMoneyFields);
+    _discountFocus.dispose();
+    _paidFocus.dispose();
     _pos?.customerBlocked.removeListener(_onCustomerBlocked);
     _customerController.dispose();
     _discountController.dispose();
@@ -110,6 +139,21 @@ class CartPanelState extends State<CartPanel> {
   // 🔒 لا يُنفَّذ مرتين مهما كانت سرعة الضغط (القفل قبل أي انتظار)
   Future<void> checkout() async {
     await SaveLock.run(() => _checkoutUnlocked(), message: 'جارٍ حفظ البيع…');
+    if (mounted) widget.onFinished?.call();
+  }
+
+  void _snack(String text, Color color, {SnackBarAction? action, int seconds = 4}) {
+    if (!mounted) return;
+    final m = ScaffoldMessenger.of(context);
+    m.hideCurrentSnackBar();
+    m.showSnackBar(SnackBar(
+      content: Text(text),
+      backgroundColor: color,
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      duration: Duration(seconds: seconds),
+      action: action,
+    ));
   }
   Future<void> _checkoutUnlocked() async {
     final pos = context.read<POSProvider>();
@@ -130,27 +174,54 @@ class CartPanelState extends State<CartPanel> {
       );
       if (!go || !mounted) return;
     }
+    // ✅ موافقة المدير قبل الحفظ — نفس قواعد الفاتورة العادية (بيع تحت الكلفة، خصم أعلى من
+    //    النسبة، تغيير السعر لمن لا يملك صلاحيته). المدير لا يُسأل؛ غيره يحتاج كلمة سر المدير.
+    final lines = await pos.previewInvoiceLines();
+    if (!mounted) return;
+    final approved = await ApprovalGate.checkInvoice(
+      context,
+      items: lines,
+      discount: pos.discount,
+      selectedDate: DateTime.now(),
+      customerName: pos.customerName.trim().isEmpty ? 'كاشير' : 'كاشير — ${pos.customerName.trim()}',
+    );
+    if (!approved || !mounted) return;
+    // 💽 القرص شبه ممتلئ ⇒ لا حفظ (لم يتغير شيء)
+    final full = await DiskSpaceGuard.blockSaveReason('البيع');
+    if (!mounted) return;
+    if (full != null) {
+      _snack(full, PosColors.danger, seconds: 8);
+      return;
+    }
     setState(() => _busy = true);
     final ok = await pos.processCheckout();
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
     setState(() {
       _busy = false;
       if (ok) _resetFields();
     });
     if (ok) {
-      messenger.showSnackBar(SnackBar(
-        content: Text('تم حفظ الفاتورة #${pos.lastInvoiceDisplayNumber ?? pos.lastInvoiceId}'),
-        backgroundColor: PosColors.cash,
-        behavior: SnackBarBehavior.floating,
-      ));
+      final no = pos.lastInvoiceDisplayNumber ?? pos.lastInvoiceId;
+      final nav = Navigator.of(context); // السلة المنبثقة تُغلق بعد الحفظ: الملاح يُؤخذ الآن
+      if (pos.lastPrintFailed) {
+        // 🖨️ البيع محفوظ، والإيصال لم يُطبع: لا يمر بصمت
+        _snack(
+          'حُفظت الفاتورة #$no — لكن الإيصال لم يُطبع (تحقق من الطابعة)',
+          PosColors.warn,
+          seconds: 7,
+          action: SnackBarAction(
+            label: 'الإيصالات',
+            textColor: Colors.white,
+            onPressed: () => nav.push(MaterialPageRoute(builder: (_) => const PosReceiptsScreen())),
+          ),
+        );
+      } else {
+        _snack('تم حفظ الفاتورة #$no', PosColors.cash);
+      }
       widget.onCheckedOut?.call();
     } else {
-      messenger.showSnackBar(SnackBar(
-        content: Text(pos.lastErrorMessage ?? 'حدث خطأ أثناء حفظ الفاتورة'),
-        backgroundColor: PosColors.danger,
-        behavior: SnackBarBehavior.floating,
-      ));
+      final err = pos.lastErrorMessage ?? 'حدث خطأ أثناء حفظ الفاتورة';
+      _snack(DiskSpaceGuard.isDiskFullError(err) ? DiskSpaceGuard.friendlyMessage('البيع') : err, PosColors.danger);
     }
   }
 
@@ -245,7 +316,9 @@ class CartPanelState extends State<CartPanel> {
           IconButton(
             tooltip: 'إيصالات الكاشير',
             icon: const Icon(Icons.history_rounded, color: PosColors.muted, size: 21),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PosReceiptsScreen())),
+            onPressed: () => Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => const PosReceiptsScreen()))
+                .then((_) => widget.onFinished?.call()),
           ),
           if (n > 0)
             TextButton.icon(
@@ -364,6 +437,7 @@ class CartPanelState extends State<CartPanel> {
                   label: 'الخصم',
                   icon: Icons.local_offer_outlined,
                   controller: _discountController,
+                  focusNode: _discountFocus,
                   onChanged: (v) => pos.setDiscount(v),
                 ),
               ),
@@ -380,6 +454,7 @@ class CartPanelState extends State<CartPanel> {
                         label: 'المبلغ المسدد',
                         icon: Icons.price_check_rounded,
                         controller: _paidController,
+                        focusNode: _paidFocus,
                         onChanged: (v) => pos.setPaidAmount(v),
                       ),
               ),
@@ -470,10 +545,12 @@ class CartPanelState extends State<CartPanel> {
     required String label,
     required TextEditingController controller,
     required ValueChanged<double> onChanged,
+    FocusNode? focusNode,
     IconData? icon,
   }) {
     return TextField(
       controller: controller,
+      focusNode: focusNode,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [ThousandSeparatorDecimalInputFormatter()],
       textAlign: TextAlign.center,
