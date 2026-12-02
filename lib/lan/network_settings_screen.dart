@@ -429,8 +429,10 @@ class _NetworkSettingsScreenState extends State<NetworkSettingsScreen> {
   // ─── السيرفر ───
 
   Widget _secretCard() => SetCard(
-        title: 'رمز الربط',
-        subtitle: 'يُكتب في كل طرفية مرة واحدة (أجهزة الترخيص نفسه لا تحتاجه)',
+        title: 'رمز الربط — للربط اليدوي فقط',
+        // الجهاز المضاف من «الترخيص والأجهزة» يجد السيرفر ويتصل بترخيصه وحده (autoJoin)
+        subtitle: 'الطرفية التي أضفتها من «الترخيص والأجهزة» تتصل وحدها بلا رمز. '
+            'هذا الرمز لمن يربط طرفية يدوياً من «طرفية ← اكتب العنوان والرمز»',
         icon: Icons.key_rounded,
         color: kSetGreen,
         child: Row(children: [

@@ -9,6 +9,8 @@
 //   • في الخانة ذات السطر الواحد (البحث مثلاً): ↑/↓ تنقل إلى ما فوقها/تحتها — فتخرج من
 //     خانة البحث إلى القائمة بالسهم. هذا يمنع أيضاً خطأ Flutter
 //     «VerticalCaretMovementRun … isValid» (سهم داخل خانة تغيّر نصها).
+//     وفي الخانة متعددة الأسطر (الملاحظات): ↓ والمؤشر في آخر النص تخرج إلى ما تحتها
+//     (زر الحفظ)، و↑ والمؤشر في أوله تخرج إلى ما فوقها — وإلا يتحرك المؤشر بين الأسطر.
 //   • العنصر الحالي يبدو كأن الفأرة فوقه: البطاقات التي لها شكل «مرور فأرة» تأخذه هو
 //     نفسه، والبقية إطار رفيع بلون الزر (أحمر لزر الدين، أخضر للتسديد…).
 //   • تحريك الفأرة يخفي علامة لوحة المفاتيح، وأي سهم أو Tab يعيدها.
@@ -134,18 +136,23 @@ class _FieldVerticalIntent extends Intent {
   final bool forward;
 }
 
-/// ↑/↓ في خانة ذات سطر واحد ⇒ ما فوقها/تحتها. خارج هذه الخانات غير مفعّل، فيكمل المفتاح
-/// طريقه إلى سلوك Flutter العادي (تحريك المؤشر في الخانة متعددة الأسطر، والتنقل بين الأزرار).
+/// ↑/↓ داخل خانة كتابة ⇒ الخروج إلى ما فوقها/تحتها حين لا مكان للمؤشر ليذهب إليه:
+/// خانة سطر واحد دائماً، ومتعددة الأسطر عند آخر النص (↓) أو أوله (↑). غير ذلك غير مفعّل،
+/// فيكمل المفتاح طريقه إلى سلوك Flutter العادي (المؤشر بين الأسطر، والتنقل بين الأزرار).
 class _FieldVerticalAction extends Action<_FieldVerticalIntent> {
-  static bool _singleLine() {
+  static bool _canLeave(bool forward) {
     final ctx = primaryFocus?.context;
     if (ctx == null || !ctx.mounted) return false;
     final e = ctx.findAncestorWidgetOfExactType<EditableText>();
-    return e != null && e.maxLines == 1;
+    if (e == null) return false;
+    if (e.maxLines == 1) return true;
+    final sel = e.controller.selection;
+    if (!sel.isValid || !sel.isCollapsed) return false;
+    return forward ? sel.baseOffset >= e.controller.text.length : sel.baseOffset <= 0;
   }
 
   @override
-  bool isEnabled(_FieldVerticalIntent intent) => _singleLine();
+  bool isEnabled(_FieldVerticalIntent intent) => _canLeave(intent.forward);
 
   @override
   Object? invoke(_FieldVerticalIntent intent) {

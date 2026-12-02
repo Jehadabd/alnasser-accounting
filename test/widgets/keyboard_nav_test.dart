@@ -14,12 +14,14 @@ void main() {
       );
 
   testWidgets('↓/↑ في خانة سطر واحد تنقل بين الخانات، وفي خانة متعددة الأسطر لا', (t) async {
-    final a = FocusNode(), b = FocusNode(), c = FocusNode();
+    final a = FocusNode(), b = FocusNode(), c = FocusNode(), save = FocusNode();
+    final notes = TextEditingController(text: 'سطر أول\nسطر ثانٍ');
     await t.pumpWidget(app(Scaffold(
       body: Column(children: [
         TextField(focusNode: a),
         TextField(focusNode: b),
-        TextField(focusNode: c, maxLines: 4),
+        TextField(focusNode: c, controller: notes, maxLines: 4),
+        ElevatedButton(focusNode: save, onPressed: () {}, child: const Text('حفظ')),
       ]),
     )));
     a.requestFocus();
@@ -30,12 +32,20 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await t.pump();
     expect(a.hasFocus, isTrue);
-    // متعددة الأسطر: السهم يحرّك المؤشر داخلها ولا يخرج منها
+    // متعددة الأسطر (الملاحظات): المؤشر في آخر النص ⇒ ↑ يصعد سطراً داخلها ولا يخرج…
     c.requestFocus();
+    await t.pump();
+    notes.selection = TextSelection.collapsed(offset: notes.text.length);
     await t.pump();
     await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await t.pump();
     expect(c.hasFocus, isTrue);
+    // …و↓ والمؤشر في آخر النص ⇒ زر الحفظ
+    notes.selection = TextSelection.collapsed(offset: notes.text.length);
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.pump();
+    expect(save.hasFocus, isTrue);
   });
 
   testWidgets('Esc داخل خانة يخرج منها أولاً، والثانية ترجع للشاشة السابقة', (t) async {

@@ -64,6 +64,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
   final _noteController = TextEditingController();
+  /// ⌨️ Enter في «الملاحظات» ينقل إلى زر الحفظ (ثم Enter يحفظ)
+  final _saveFocus = FocusNode(debugLabel: 'save');
   bool _isDebt = true; // true for adding debt, false for paying debt
   bool _isSaving = false; // 🔒 منع الضغط المزدوج على زر الحفظ
 
@@ -130,6 +132,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     }
     _amountController.dispose();
     _noteController.dispose();
+    _saveFocus.dispose();
     _invSearch.dispose();
     super.dispose();
   }
@@ -1013,6 +1016,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
         TextFormField(
           controller: _noteController,
           maxLines: 2,
+          // ⌨️ Enter (أو ↓ في آخر النص) ⇒ زر الحفظ، لا سطر جديد
+          textInputAction: TextInputAction.next,
+          onFieldSubmitted: (_) => _saveFocus.requestFocus(),
           style: const TextStyle(fontSize: 15, color: _ink),
           decoration: InputDecoration(
             hintText: 'مثلاً: بضاعة يوم الخميس، أو دفعة عن طريق المندوب',
@@ -1038,6 +1044,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
             // 🔒 تعطيل الزر أثناء عملية الحفظ (كما كان)
+            focusNode: _saveFocus,
             onPressed: _isSaving ? null : _saveTransaction,
             icon: _isSaving
                 ? const SizedBox(
