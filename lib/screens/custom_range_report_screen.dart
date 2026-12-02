@@ -6,6 +6,8 @@
 //   • المبيعات حسب نوع البيع، ومرتجعات المبيعات منفصلة.
 //   • تحليل التوجهات بمنحنى التقرير السنوي (ساعة/يوم/شهر) أو أعمدة — يختارها المستخدم.
 //   • التوزيع، خارج الفواتير، أثر سعر الدولار، المقارنة، المواد والعملاء، الفواتير.
+//   • 📑 التقرير الشامل للفترة نفسها (الخلاصة بالكلام، ما يبيع وما يربح، الزبائن، الديون
+//     والتحصيل، الأخطاء، ماذا تفعل الآن + PDF) و📡 رادار التاجر — لمن يرى الكلفة والأرباح.
 // المقارنة حسب نوع الفترة: يوم ← أمس ونفس اليوم من الأسبوع الماضي، شهر لم ينتهِ ←
 // نفس الأيام من الشهر الماضي، سنة لم تنتهِ ← نفس الأيام من السنة الماضية، غيرها ←
 // الفترة السابقة بنفس الطول.
@@ -19,6 +21,8 @@ import '../services/reports_service.dart';
 import '../widgets/currency_impact_card.dart';
 import '../widgets/report_kit.dart';
 import '../widgets/range_picker_dialog.dart';
+import '../radar/radar_screen.dart'; // 📡 رادار التاجر داخل التقارير
+import 'full_report_screen.dart' show FullReportPeriodCard; // 📑 التقرير الشامل للفترة
 import 'period_extras.dart';
 import 'period_vouchers_card.dart'; // 🧾 السندات المسحوبة في الفترة
 import 'period_returns_card.dart'; // ↩️ مرتجعات الفواتير في الفترة
@@ -279,7 +283,7 @@ class _CustomRangeReportScreenState extends State<CustomRangeReportScreen> {
     final canProfit = repCanSeeProfit();
     return ReportScaffold(
       title: 'التقارير',
-      subtitle: 'يوم، أسبوع، شهر، سنة، أو من تاريخ إلى تاريخ',
+      subtitle: 'يوم، أسبوع، شهر، سنة، أو من تاريخ إلى تاريخ — مع التقرير الشامل ورادار التاجر',
       icon: Icons.insights_rounded,
       actions: [
         SourceMenu(
@@ -406,6 +410,16 @@ class _CustomRangeReportScreenState extends State<CustomRangeReportScreen> {
           prev2Label: p.p2Label,
           canProfit: canProfit,
           subtitle: _inProgress ? 'الفترة لم تنتهِ — المقارنة بنفس عدد الأيام' : null),
+      // 📑 التقرير الشامل لهذه الفترة (فيه الربح ⇒ لمن يرى الكلفة والأرباح)
+      if (canProfit)
+        'full': FullReportPeriodCard(
+          key: const ValueKey('full-report'),
+          from: _from,
+          to: _naturalEnd.isAfter(_today) ? _today : _naturalEnd,
+          source: _source,
+        ),
+      // 📡 رادار التاجر: الحالة الآن (لا تتبع الفترة)
+      if (canProfit) 'radar': const RadarScreen(key: ValueKey('radar'), embedded: true),
       'top': twoCols(
         TopProductsCard(facts: d.facts, canProfit: canProfit),
         TopCustomersCard(facts: d.facts, canProfit: canProfit, monthOf: _from),
@@ -414,6 +428,8 @@ class _CustomRangeReportScreenState extends State<CustomRangeReportScreen> {
     final list = <Widget>[
       periodKpis(d, prevLabel: p.pLabel, canProfit: canProfit, onReturns: openReturns),
       cards['extras']!,
+      if (cards['full'] != null) cards['full']!,
+      if (cards['radar'] != null) cards['radar']!,
       cards['vouchers']!,
       cards['returns']!,
       cards['channels']!,

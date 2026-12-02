@@ -64,4 +64,21 @@ void main() {
     expect(find.byType(TextField), findsNothing); // رجعنا
     expect(find.text('افتح'), findsOneWidget);
   });
+
+  testWidgets('Esc في نافذة لها ملاحها الخاص يرجع خطوة داخلها، لا يغلقها كلها', (t) async {
+    final inner = GlobalKey<NavigatorState>();
+    await t.pumpWidget(app(Scaffold(
+      body: Navigator(
+        key: inner,
+        onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => const Scaffold(body: Text('سجل الديون'))),
+      ),
+    )));
+    inner.currentState!.push(MaterialPageRoute(builder: (_) => Scaffold(body: ElevatedButton(onPressed: () {}, child: const Text('تسديد')))));
+    await t.pumpAndSettle();
+    expect(find.text('تسديد'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.text('تسديد'), findsNothing);
+    expect(find.text('سجل الديون'), findsOneWidget); // ما زلنا في النافذة
+  });
 }

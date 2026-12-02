@@ -3,6 +3,8 @@
 // أدوات مشتركة لكل ميزات النسخة المحاسبية الموسّعة.
 
 import 'package:flutter/material.dart';
+
+import '../widgets/keyboard_nav.dart' show KeyboardFocusLook, KeyboardFocusState; // ⌨️
 import 'package:intl/intl.dart' show NumberFormat;
 
 import 'activity/activity_log.dart';
@@ -352,17 +354,17 @@ class _HubTileCard extends StatefulWidget {
   State<_HubTileCard> createState() => _HubTileCardState();
 }
 
-class _HubTileCardState extends State<_HubTileCard> {
-  bool _mouse = false;
-  bool _focus = false; // ⌨️ وصلنا إليه بلوحة المفاتيح ⇒ نفس شكل مرور الفأرة
-  bool get _hover => _mouse || _focus;
+class _HubTileCardState extends State<_HubTileCard> with KeyboardFocusState {
+  /// ⌨️ مرور الفأرة أو الوصول بلوحة المفاتيح ⇒ نفس الشكل
+  bool get _hover => lifted;
 
   @override
   Widget build(BuildContext context) {
     final t = widget.tile;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _mouse = true),
-      onExit: (_) => setState(() => _mouse = false),
+    return KeyboardFocusLook(
+      child: MouseRegion(
+      onEnter: (_) => setMouseOver(true),
+      onExit: (_) => setMouseOver(false),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         transform: Matrix4.translationValues(0, _hover ? -3 : 0, 0),
@@ -380,7 +382,8 @@ class _HubTileCardState extends State<_HubTileCard> {
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onFocusChange: (f) => setState(() => _focus = f),
+            focusColor: Colors.transparent, // الشكل نفسه شكل المرور، بلا تعبئة زرقاء
+            onFocusChange: setKeyboardFocus,
             onTap: () {
               if (t.permission != null && !requirePermission(context, t.permission!)) return;
               t.onTap();
@@ -424,6 +427,7 @@ class _HubTileCardState extends State<_HubTileCard> {
           ),
         ),
       ),
+    ),
     );
   }
 }

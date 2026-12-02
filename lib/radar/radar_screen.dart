@@ -46,7 +46,10 @@ extension on _KpiPeriod {
 }
 
 class RadarScreen extends StatefulWidget {
-  const RadarScreen({super.key});
+  const RadarScreen({super.key, this.embedded = false});
+
+  /// داخل «التقارير»: بطاقة بتبويباتها الأربعة (بلا شريط عنوان) — نفس المحتوى والحساب.
+  final bool embedded;
   @override
   State<RadarScreen> createState() => _RadarScreenState();
 }
@@ -84,7 +87,7 @@ class _RadarScreenState extends State<RadarScreen> with SingleTickerProviderStat
 
   void _reload() {
     setState(() {
-      _kpis = _loadKpis();
+      _kpis = widget.embedded ? null : _loadKpis(); // داخل «التقارير» للفترة مؤشراتها الخاصة
       _alerts = _engine.alerts();
       _flows = _engine.cashFlows();
       _collect = _engine.collectionTargets();
@@ -105,8 +108,83 @@ class _RadarScreenState extends State<RadarScreen> with SingleTickerProviderStat
     });
   }
 
+  /// 📡 داخل «التقارير»: التبويبات الأربعة بارتفاع ثابت (كل تبويب يتمرر داخله).
+  Widget _embeddedCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: _bg,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: _line),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 8, 0),
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [AccColors.navyDark, AccColors.navy, Color(0xFF0E7490)],
+              begin: Alignment.topRight,
+              end: Alignment.bottomLeft,
+            ),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              const Icon(Icons.radar_rounded, color: Colors.white),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('رادار التاجر — الآن',
+                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900)),
+                  SizedBox(height: 2),
+                  Text('ما يحتاج انتباهك، السيولة المتوقعة، من تتابع بالتحصيل، وماذا تشتري',
+                      style: TextStyle(color: Colors.white70, fontSize: 12.3)),
+                ]),
+              ),
+              IconButton(
+                tooltip: 'تحديث',
+                onPressed: _reload,
+                icon: const Icon(Icons.refresh_rounded, color: Colors.white),
+              ),
+              IconButton(
+                tooltip: 'فتح الرادار بملء الشاشة',
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RadarScreen())),
+                icon: const Icon(Icons.open_in_full_rounded, color: Colors.white),
+              ),
+            ]),
+            TabBar(
+              controller: _tabs,
+              isScrollable: true,
+              indicatorColor: AccColors.cyan,
+              indicatorWeight: 3,
+              labelColor: Colors.white,
+              unselectedLabelColor: Colors.white70,
+              labelStyle: const TextStyle(fontWeight: FontWeight.w700),
+              tabs: const [
+                Tab(icon: Icon(Icons.policy_rounded, size: 20), text: 'المحقق المالي'),
+                Tab(icon: Icon(Icons.water_drop_rounded, size: 20), text: 'السيولة المتوقعة'),
+                Tab(icon: Icon(Icons.phone_in_talk_rounded, size: 20), text: 'التحصيل'),
+                Tab(icon: Icon(Icons.shopping_cart_checkout_rounded, size: 20), text: 'الشراء الذكي'),
+              ],
+            ),
+          ]),
+        ),
+        SizedBox(
+          height: 560,
+          child: TabBarView(controller: _tabs, children: [
+            _alertsTab(),
+            _cashTab(),
+            _collectTab(),
+            _buyTab(),
+          ]),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.embedded) return _embeddedCard();
     return Scaffold(
       backgroundColor: _bg,
       body: NestedScrollView(

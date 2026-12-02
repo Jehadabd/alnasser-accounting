@@ -327,12 +327,14 @@ class _SectionCard extends StatelessWidget {
           Text(s.lead!, style: const TextStyle(fontSize: 14.5, height: 1.6, fontWeight: FontWeight.w800, color: kSetText)),
         ],
         const SizedBox(height: 8),
-        for (final b in s.blocks) _block(b),
+        for (final b in s.blocks) frBlockView(b),
       ]),
     );
   }
+}
 
-  Widget _block(FrBlock b) => switch (b) {
+/// كتلة واحدة من التقرير (فقرة، نقاط، جدول، قائمة مهام) — للشاشة وللبطاقة داخل «التقارير».
+Widget frBlockView(FrBlock b) => switch (b) {
         FrText(:final text, :final muted) => Padding(
             padding: const EdgeInsets.symmetric(vertical: 5),
             child: SelectableText(text,
@@ -360,7 +362,6 @@ class _SectionCard extends StatelessWidget {
         FrTable t => _TableView(table: t),
         FrChecklist(:final items) => _Checklist(items: items),
       };
-}
 
 class _TableView extends StatelessWidget {
   const _TableView({required this.table});
@@ -500,4 +501,208 @@ class _Message extends StatelessWidget {
           Text(text, textAlign: TextAlign.center, style: const TextStyle(fontSize: 14.5, color: kSetText, height: 1.6)),
         ]),
       );
+}
+
+// ═══════════════════════════ داخل «التقارير» لأي فترة ═══════════════════════════
+
+/// 📑 التقرير الشامل للفترة نفسها المختارة في «التقارير» — أقسام تُفتح بضغطة، ومشاركة PDF.
+class FullReportPeriodCard extends StatefulWidget {
+  const FullReportPeriodCard({super.key, required this.from, required this.to, this.source});
+  final DateTime from;
+  final DateTime to;
+  final String? source;
+
+  @override
+  State<FullReportPeriodCard> createState() => _FullReportPeriodCardState();
+}
+
+class _FullReportPeriodCardState extends State<FullReportPeriodCard> {
+  FullReport? _r;
+  Object? _error;
+  bool _loading = true;
+  bool _pdfBusy = false;
+  int _gen = 0;
+  final Set<int> _open = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant FullReportPeriodCard old) {
+    super.didUpdateWidget(old);
+    if (old.from != widget.from || old.to != widget.to || old.source != widget.source) _load();
+  }
+
+  Future<void> _load() async {
+    final gen = ++_gen;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data = widget.source == null
+          ? await FullReportData.load(from: widget.from, to: widget.to)
+          : await FullReportData.load(from: widget.from, to: widget.to, source: widget.source!);
+      final r = FullReport.compose(data);
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _r = r;
+        _loading = false;
+        // الخلاصة و«ماذا أفعل الآن» مفتوحتان، والبقية بضغطة
+        _open
+          ..clear()
+          ..addAll([0, r.sections.length - 1]);
+      });
+    } catch (e) {
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _error = e;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _share() async {
+    final r = _r;
+    if (r == null || r.empty || _pdfBusy) return;
+    setState(() => _pdfBusy = true);
+    try {
+      final bytes = await FullReportPdf.build(r);
+      if (!mounted) return;
+      await ReportExport.sharePdf(context, bytes, 'تقرير المتجر ${frDate(widget.from)} إلى ${frDate(widget.to)}',
+          text: '${r.title}\n${r.period}', date: widget.to);
+    } catch (e) {
+      if (mounted) setToast(context, 'تعذّر إنشاء ملف PDF: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _pdfBusy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _r;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: kSetBorder),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 14, offset: const Offset(0, 4))],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [Color(0xFF0F3460), Color(0xFF0F766E)],
+              begin: AlignmentDirectional.centerStart,
+              end: AlignmentDirectional.centerEnd,
+            ),
+          ),
+          child: Row(children: [
+            const Icon(Icons.summarize_rounded, color: Colors.white),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('التقرير الشامل لهذه الفترة',
+                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900)),
+                SizedBox(height: 2),
+                Text('الخلاصة بالكلام، ما يبيع وما يربح، الزبائن، الديون والتحصيل، الأخطاء، وماذا تفعل الآن',
+                    style: TextStyle(color: Colors.white70, fontSize: 12.3)),
+              ]),
+            ),
+            IconButton(
+              tooltip: 'مشاركة PDF (واتساب…)',
+              onPressed: r != null && !r.empty && !_pdfBusy ? _share : null,
+              icon: _pdfBusy
+                  ? const SizedBox(
+                      width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.share_rounded, color: Colors.white),
+            ),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            alignment: Alignment.topCenter,
+            child: _loading
+                ? const Padding(padding: EdgeInsets.symmetric(vertical: 18), child: LinearProgressIndicator(minHeight: 3))
+                : _error != null
+                    ? Text('تعذّر حساب التقرير الشامل: $_error', style: const TextStyle(color: kSetRed))
+                    : r == null || r.empty
+                        ? const Text('لا فواتير محفوظة في هذه الفترة.', style: TextStyle(color: kSetMuted))
+                        : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                            SelectableText(r.headline,
+                                style: const TextStyle(
+                                    fontSize: 14.5, height: 1.6, fontWeight: FontWeight.w800, color: kSetText)),
+                            const SizedBox(height: 10),
+                            for (var i = 0; i < r.sections.length; i++) _fold(i, r.sections[i]),
+                          ]),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  Widget _fold(int i, FrSection s) {
+    final open = _open.contains(i);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: open ? const Color(0xFFF8FAFC) : Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: kSetBorder),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => setState(() => open ? _open.remove(i) : _open.add(i)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(children: [
+              Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: kSetNavy.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(8)),
+                child: Text('${i + 1}', style: const TextStyle(color: kSetNavy, fontWeight: FontWeight.w900, fontSize: 12.5)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(s.title, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5, color: kSetText)),
+              ),
+              AnimatedRotation(
+                turns: open ? 0.5 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: const Icon(Icons.expand_more_rounded, color: kSetMuted),
+              ),
+            ]),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          alignment: Alignment.topCenter,
+          child: open
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    if (s.lead != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(s.lead!,
+                            style: const TextStyle(fontSize: 14, height: 1.6, fontWeight: FontWeight.w800, color: kSetText)),
+                      ),
+                    for (final b in s.blocks) frBlockView(b),
+                  ]),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ]),
+    );
+  }
 }

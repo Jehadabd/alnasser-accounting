@@ -3,6 +3,7 @@ import '../widgets/new_invoice_menu.dart'; // 🪟 فاتورة في نافذة 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../widgets/keyboard_nav.dart' show KeyboardFocusLook, KeyboardFocusState; // ⌨️
 import 'package:flutter/services.dart'; // SystemNavigator (إغلاق آمن متعدد المنصات)
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:provider/provider.dart';
@@ -1123,7 +1124,7 @@ class _HomeSearchBar extends StatefulWidget {
   State<_HomeSearchBar> createState() => _HomeSearchBarState();
 }
 
-class _HomeSearchBarState extends State<_HomeSearchBar> {
+class _HomeSearchBarState extends State<_HomeSearchBar> with KeyboardFocusState {
   static const _navy = Color(0xFF0F3460);
   static const _accent = Color(0xFF2F80ED);
   static const _muted = Color(0xFF64748B);
@@ -1132,7 +1133,8 @@ class _HomeSearchBarState extends State<_HomeSearchBar> {
     'ابحث عن عميل، أو مادة بالاسم أو الرمز أو الباركود، أو رقم فاتورة…',
   ];
 
-  bool _hover = false;
+  /// ⌨️ مرور الفأرة أو الوصول بلوحة المفاتيح (Tab/الأسهم) ⇒ نفس الشكل، وEnter يفتح البحث
+  bool get _hover => lifted;
   bool _pressed = false;
   int _hint = 0;
   Timer? _timer;
@@ -1159,11 +1161,19 @@ class _HomeSearchBarState extends State<_HomeSearchBar> {
       Semantics(
         button: true,
         label: 'البحث الشامل: عميل، مادة، رقم فاتورة',
-        child: MouseRegion(
+        child: KeyboardFocusLook(
+          child: MouseRegion(
           cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: GestureDetector(
+          onEnter: (_) => setMouseOver(true),
+          onExit: (_) => setMouseOver(false),
+          // InkWell بدل GestureDetector: يصل إليه Tab ويفتحه Enter (بلا ألوان InkWell — الشكل كما هو)
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            focusColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            onFocusChange: setKeyboardFocus,
             onTap: widget.onTap,
             onTapDown: (_) => setState(() => _pressed = true),
             onTapUp: (_) => setState(() => _pressed = false),
@@ -1248,6 +1258,7 @@ class _HomeSearchBarState extends State<_HomeSearchBar> {
             ),
           ),
         ),
+        ),
       ),
       const SizedBox(height: 8),
       Row(children: [
@@ -1325,8 +1336,9 @@ class _HomeCard extends StatefulWidget {
   State<_HomeCard> createState() => _HomeCardState();
 }
 
-class _HomeCardState extends State<_HomeCard> {
-  bool _hover = false;
+class _HomeCardState extends State<_HomeCard> with KeyboardFocusState {
+  /// ⌨️ مرور الفأرة أو الوصول بلوحة المفاتيح ⇒ نفس الشكل تماماً
+  bool get _hover => lifted;
 
   @override
   Widget build(BuildContext context) {
@@ -1336,10 +1348,11 @@ class _HomeCardState extends State<_HomeCard> {
     return Semantics(
       button: true,
       label: d.title,
+      child: KeyboardFocusLook(
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
+        onEnter: (_) => setMouseOver(true),
+        onExit: (_) => setMouseOver(false),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
@@ -1362,6 +1375,8 @@ class _HomeCardState extends State<_HomeCard> {
             ),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
+              focusColor: Colors.transparent, // الشكل نفسه شكل المرور، بلا تعبئة زرقاء
+              onFocusChange: setKeyboardFocus,
               onTap: widget.onTap,
               onSecondaryTapDown: widget.onMenuAt == null ? null : (d) => widget.onMenuAt!(d.globalPosition),
               onLongPress: widget.onMenuAt == null
@@ -1476,6 +1491,7 @@ class _HomeCardState extends State<_HomeCard> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
