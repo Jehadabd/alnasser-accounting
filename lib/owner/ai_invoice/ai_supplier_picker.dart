@@ -19,6 +19,7 @@ const _debt = Color(0xFFDC2626);
 const _ok = Color(0xFF16A34A);
 
 final _money = intl.NumberFormat('#,##0', 'en_US');
+final _usd = intl.NumberFormat('#,##0.##', 'en_US');
 
 Future<Supplier?> showSupplierPicker(BuildContext context, {required List<Supplier> suppliers, Supplier? selected}) =>
     showDialog<Supplier>(
@@ -176,8 +177,12 @@ class _SupplierPickerState extends State<_SupplierPicker> {
 
   Widget _tile(Supplier s) {
     final sel = s.id == widget.selected?.id;
-    final bal = s.currentBalance;
-    final cur = s.currency == 'USD' ? r'$' : 'د.ع';
+    // 💱 رصيد كل عملة برمزها: current_balance رصيد الدينار وحده، وكان يُعرض بالدولار لمورد
+    //    عملته المفضلة دولار (ورصيده الدولاري لا يظهر)
+    final balances = [
+      if (s.totalDebtIqd.abs() >= 1) (s.totalDebtIqd, 'د.ع'),
+      if (s.totalDebtUsd.abs() >= 0.01) (s.totalDebtUsd, r'$'),
+    ];
     return Material(
       color: sel ? _a.withValues(alpha: 0.07) : _bg,
       borderRadius: BorderRadius.circular(16),
@@ -206,16 +211,20 @@ class _SupplierPickerState extends State<_SupplierPicker> {
                 ),
               ]),
             ),
-            if (bal.abs() >= 1)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: (bal > 0 ? _debt : _ok).withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text('${bal > 0 ? 'له' : 'عليه'} ${_money.format(bal.abs())} $cur',
-                    style: TextStyle(color: bal > 0 ? _debt : _ok, fontWeight: FontWeight.w800, fontSize: 12)),
-              ),
+            if (balances.isNotEmpty)
+              Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                for (final (bal, cur) in balances)
+                  Container(
+                    margin: const EdgeInsets.symmetric(vertical: 1),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: (bal > 0 ? _debt : _ok).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text('${bal > 0 ? 'له' : 'عليه'} ${cur == r'$' ? _usd.format(bal.abs()) : _money.format(bal.abs())} $cur',
+                        style: TextStyle(color: bal > 0 ? _debt : _ok, fontWeight: FontWeight.w800, fontSize: 12)),
+                  ),
+              ]),
             if (sel) ...[
               const SizedBox(width: 8),
               const Icon(Icons.check_circle_rounded, color: _a),

@@ -290,8 +290,16 @@ class AiInvoiceEngine {
       }
       final items = p['line_items'] ?? p['items'];
       if (items is List) (out['line_items'] as List).addAll(items);
+      // المجاميع: لكل حقل آخر قيمة غير صفرية — الخصم أو النقل قد يُكتب في صفحة غير صفحة
+      // الإجمالي (كان يُستبدل الكل بصفحة فيها إجمالي فيضيع الخصم المكتوب في غيرها)
       final t = p['totals'];
-      if (t is Map && n(t['grand_total']) > 0) out['totals'] = t;
+      if (t is Map) {
+        final cur = out['totals'] is Map ? Map<String, dynamic>.from(out['totals'] as Map) : <String, dynamic>{};
+        for (final k in const ['subtotal', 'discount', 'shipping', 'grand_total']) {
+          if (n(t[k]) > 0) cur[k] = t[k];
+        }
+        if (cur.isNotEmpty) out['totals'] = cur;
+      }
       if (n(p['amount_paid']) > 0) out['amount_paid'] = p['amount_paid'];
       if ('${p['status'] ?? ''}'.trim().isNotEmpty) out['status'] = p['status'];
       if (n(p['rows_count']) > n(out['rows_count'])) out['rows_count'] = p['rows_count'];

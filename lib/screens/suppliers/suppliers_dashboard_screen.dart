@@ -100,13 +100,24 @@ class _SuppliersDashboardScreenState extends State<SuppliersDashboardScreen> {
         _ => true,
       };
 
+  /// 🔤 بحث يتجاوز الهمزات والتاء المربوطة والألف المقصورة والمسافات: «احمد» يجد «أحمد»،
+  /// و«عبدالله» يجد «عبد الله» (كان البحث حرفياً).
+  static String _norm(String s) => s
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp('[أإآٱ]'), 'ا')
+      .replaceAll('ة', 'ه')
+      .replaceAll('ى', 'ي')
+      .replaceAll(RegExp(r'[\u064B-\u0652\u0640]'), '')
+      .replaceAll(RegExp(r'\s+'), '');
+
   List<Supplier> get _shown {
-    final query = _searchController.text.trim().toLowerCase();
+    final query = _norm(_searchController.text);
     final list = _suppliers.where((s) {
       final matchesSearch = query.isEmpty ||
-          s.name.toLowerCase().contains(query) ||
-          (s.phone ?? '').contains(query) ||
-          (s.address ?? '').toLowerCase().contains(query);
+          _norm(s.name).contains(query) ||
+          (s.phone ?? '').replaceAll(RegExp(r'\s+'), '').contains(query) ||
+          _norm(s.address ?? '').contains(query);
       return matchesSearch && _matchesFilter(s, _filterType);
     }).toList();
     switch (_sort) {

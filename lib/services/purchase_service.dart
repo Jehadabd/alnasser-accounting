@@ -1,5 +1,6 @@
 import 'cost_method_policy.dart'; // 💰 طريقة الكلفة لكل مادة
 import 'fifo_cost.dart'; // 📦 طبقات FIFO
+import 'avco_cost_adjust.dart'; // 💰 إخراج كمية من المتوسط بقيمتها
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart'; // For Transaction
 import 'package:flutter/foundation.dart';
@@ -689,13 +690,6 @@ class PurchaseService with ChangeNotifier {
   Future<void> _unwindAvcoCost(Transaction txn, PurchaseInvoiceItem item) async {
     final invoiceId = item.invoiceId;
     if (invoiceId == null) return;
-    String global = 'last_purchase';
-    try {
-      global = (await SettingsManager.getAppSettings()).costingMethod;
-    } catch (_) {}
-    final method = await CostMethodPolicy.effective(txn, item.productId, global);
-    if (method != CostMethodPolicy.avco && method != CostMethodPolicy.fifo) return;
-    if ((await UsdCostService.read(txn, item.productId)).currency == 'USD') return;
     await FifoCost.ensure(txn);
     final layers = await txn.query('cost_layers',
         columns: ['qty', 'unit_cost'],
@@ -708,35 +702,9 @@ class PurchaseService with ChangeNotifier {
       value += q * ((l['unit_cost'] as num?)?.toDouble() ?? 0);
     }
     if (qty <= 0) return;
-    final rows = await txn.query('products',
-        columns: ['stock_quantity', 'cost_price', 'unit_costs', 'unit'], where: 'id = ?', whereArgs: [item.productId], limit: 1);
-    if (rows.isEmpty) return;
-    final p = rows.first;
-    final stock = (p['stock_quantity'] as num?)?.toDouble() ?? 0;
-    final cost = (p['cost_price'] as num?)?.toDouble() ?? 0;
-    final next = CostMethodPolicy.averageWithout(stock: stock, cost: cost, qty: qty, unitCost: value / qty);
-    if (next == null || (next - cost).abs() < 0.005) return;
-
-    // أرباح ما بيع سابقاً لا تتغير بتغيّر الكلفة
-    await UsdCostService.freezePastCosts(txn, {item.productId});
-    Map<String, dynamic> unitCosts = {};
-    final raw = p['unit_costs'] as String?;
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        unitCosts = Map<String, dynamic>.from(json.decode(raw));
-      } catch (_) {}
-    }
-    if (cost > 0 && unitCosts.isNotEmpty) {
-      final ratio = next / cost;
-      unitCosts = {
-        for (final e in unitCosts.entries) e.key: e.value is num ? roundMoney((e.value as num).toDouble() * ratio) : e.value,
-      };
-    }
-    final baseUnit = (p['unit'] as String?) ?? 'piece';
-    unitCosts[baseUnit == 'piece' ? 'قطعة' : (baseUnit == 'meter' ? 'متر' : baseUnit)] = next;
-    await txn.update('products', {'cost_price': next, 'unit_costs': json.encode(unitCosts)},
-        where: 'id = ?', whereArgs: [item.productId]);
+    await AvcoCostAdjust.removeAt(txn, item.productId, qty: qty, unitCost: value / qty);
   }
+
 
   // ⚠️ حُذفت هنا أربع دوال تراكمية:
   //   _updateSupplierDebtOnInvoice / _reverseSupplierDebtOnInvoice

@@ -208,6 +208,15 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
 
   final _numberCtl = TextEditingController();
   final _paidCtl = TextEditingController(text: '0');
+
+  /// 🧾 خصم على كامل الفاتورة وأجور النقل كما في فاتورة المورد (تُعدَّل هنا).
+  /// تدخل كلفة المواد عند المتابعة (IAS 2: الخصم التجاري يُنقص الكلفة، والنقل يُضاف إليها)،
+  /// فيصير إجمالي فاتورة الشراء = صافي فاتورة المورد. كانت تُقرأ ثم تُهمل: الدين يُسجَّل
+  /// بمجموع الأسطر قبل الخصم.
+  final _discCtl = TextEditingController(text: '0');
+  final _shipCtl = TextEditingController(text: '0');
+  double get _disc => _Row._parse(_discCtl.text).clamp(0, double.infinity).toDouble();
+  double get _ship => _Row._parse(_shipCtl.text).clamp(0, double.infinity).toDouble();
   DateTime _date = DateTime.now();
   String _currency = 'IQD';
   bool _cash = false;
@@ -228,6 +237,8 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
     }
     _numberCtl.dispose();
     _paidCtl.dispose();
+    _discCtl.dispose();
+    _shipCtl.dispose();
     _pdfScroll.dispose();
     _ticker?.cancel();
     super.dispose();
@@ -442,6 +453,8 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
       _currency = r.currency;
       _cash = r.isCash;
       _paidCtl.text = _plain(r.isCash ? 0.0 : r.amountPaid);
+      _discCtl.text = _plain(r.discount > 0 ? r.discount : 0.0);
+      _shipCtl.text = _plain(r.shipping > 0 ? r.shipping : 0.0);
       _phase = _Phase.review;
     });
   }
@@ -545,10 +558,22 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
       _snack('يوجد سطر بكمية صفر أو سعر سالب', _cLow);
       return;
     }
+    // 🧾 الخصم والنقل يوزَّعان على أسطر المواد المدفوعة بنسبة مبالغها (البونص يبقى بلا كلفة)
+    final paidSum = rows.fold<double>(0, (s, r) => s + (r.total > 0 ? r.total : 0));
+    final adjust = _ship - _disc;
+    if (adjust.abs() > 0.004 && paidSum <= 0) {
+      _snack('لا توجد مواد بسعر يُوزَّع عليها الخصم أو النقل', _cLow);
+      return;
+    }
+    final share = paidSum > 0 ? (paidSum + adjust) / paidSum : 1.0;
+    if (share <= 0) {
+      _snack('الخصم أكبر من مجموع المواد — صحّحه', _cLow);
+      return;
+    }
     final items = <PurchaseInvoiceItem>[];
     final originals = <String, String>{};
     final plans = <String, AiUnitPlan>{};
-    var learned = 0;
+    final teach = <({String alias, int productId, String productName})>[];
     for (final r in rows) {
       final l = r.line;
       final prod = l.productId == null ? null : _byId[l.productId];
@@ -558,9 +583,9 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
         productName: name,
         unitName: r.unit,
         quantity: r.q,
-        unitPrice: r.pr,
+        unitPrice: r.pr * share,
         conversionFactor: r.f,
-        totalPrice: r.total,
+        totalPrice: r.total * share,
         expiryDate: r.expiry, // 📅 تنتقل إلى دفعة المخزون عند «تأكيد واستلام»
       ));
       if (prod == null) {
@@ -570,14 +595,8 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
         continue;
       }
       // 🧠 نتعلّم ما صحّحتَه، وما أكّدتَه بمطابقة قوية (لا نتعلّم التقريبي غير المؤكد)
-      final teach = l.userChanged ||
-          l.source == AiMatchSource.learned ||
-          (l.source == AiMatchSource.ai && l.confidence >= 0.85);
-      if (teach) {
-        try {
-          await AiAliasStore.learn(supplierId: _supplier!.id, alias: l.originalName, productId: prod.id!, productName: prod.name);
-          if (AiAliasStore.normalize(l.originalName) != AiAliasStore.normalize(prod.name)) learned++;
-        } catch (_) {}
+      if (l.userChanged || l.source == AiMatchSource.learned || (l.source == AiMatchSource.ai && l.confidence >= 0.85)) {
+        teach.add((alias: l.originalName, productId: prod.id!, productName: prod.name));
       }
     }
     if (!mounted) return;
@@ -587,18 +606,35 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
       date: _date,
       currency: _currency,
       isCash: _cash,
-      paidAmount: _cash ? 0 : _Row._parse(_paidCtl.text),
+      paidAmount: _cash ? 0 : _Row._parse(_paidCtl.text).clamp(0, paidSum + adjust).toDouble(),
       attachmentPath: _savedPath,
       supplierId: _supplier!.id,
       originalNames: originals,
       unitPlans: plans,
     );
-    if (learned > 0) _snack('🧠 حُفظت $learned تسمية لهذا المورد — ستُطابَق تلقائياً في الفاتورة القادمة', _cLearned);
+    if (adjust.abs() > 0.004) {
+      _snack(
+          'وُزّع ${_disc > 0 ? 'خصم ${_fmt.format(_disc)}' : ''}${_disc > 0 && _ship > 0 ? ' و' : ''}'
+          '${_ship > 0 ? 'نقل ${_fmt.format(_ship)}' : ''} على كلفة المواد بنسبة مبالغها',
+          _cLearned);
+    }
+    final supplier = _supplier!;
     final saved = await Navigator.push<bool>(
-        context, accRoute<bool>(CreatePurchaseInvoiceScreen(preselectedSupplier: _supplier, aiPrefill: prefill)));
+        context, accRoute<bool>(CreatePurchaseInvoiceScreen(preselectedSupplier: supplier, aiPrefill: prefill)));
     // 🛡️ تُغلق المراجعة بعد حفظ الفاتورة فقط؛ الرجوع بلا حفظ يعيدك إليها كما هي (كانت تُغلق
     //    فيضيع ما راجعته وتُعاد القراءة من جديد)
-    if (saved == true && mounted) Navigator.pop(context);
+    if (saved != true) return;
+    // 🧠 التسميات تُحفظ بعد حفظ الفاتورة فقط (كانت تُحفظ قبلها ولو تُركت الفاتورة)
+    var learned = 0;
+    for (final t in teach) {
+      try {
+        await AiAliasStore.learn(supplierId: supplier.id, alias: t.alias, productId: t.productId, productName: t.productName);
+        if (AiAliasStore.normalize(t.alias) != AiAliasStore.normalize(t.productName)) learned++;
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (learned > 0) _snack('🧠 حُفظت $learned تسمية لهذا المورد — ستُطابَق تلقائياً في الفاتورة القادمة', _cLearned);
+    Navigator.pop(context);
   }
 
   Future<void> _openModelsSettings() async {
@@ -1228,6 +1264,24 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
+              SizedBox(
+                width: 150,
+                child: TextField(
+                  controller: _discCtl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: _dec('خصم على الفاتورة', Icons.local_offer_rounded, dense: true),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+              SizedBox(
+                width: 150,
+                child: TextField(
+                  controller: _shipCtl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: _dec('أجور النقل', Icons.local_shipping_rounded, dense: true),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
             ]),
           ]),
         ),
@@ -1260,7 +1314,8 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
 
   /// 💰 مبلغ الفاتورة كبيراً، مع مجموع الأسطر والمدفوع والباقي.
   Widget _totalsCard(AiInvoiceResult r, double sum, double expected) {
-    final total = expected > 0 ? expected : sum;
+    // صافي ما يُسجَّل: مجموع الأسطر − الخصم + النقل (هو إجمالي فاتورة الشراء بعد المتابعة)
+    final total = (sum - _disc + _ship).clamp(0, double.infinity).toDouble();
     final paid = _cash ? total : _Row._parse(_paidCtl.text).clamp(0, total).toDouble();
     final rest = (total - paid).clamp(0, double.infinity).toDouble();
     final match = expected <= 0 || (sum - expected).abs() <= (expected * 0.005 > 1 ? expected * 0.005 : 1);
@@ -1303,7 +1358,10 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(expected > 0 ? 'مبلغ الفاتورة (كما في فاتورة المورد)' : 'مبلغ الفاتورة (مجموع الأسطر)',
+              Text(
+                  _disc > 0 || _ship > 0
+                      ? 'صافي الفاتورة (الأسطر − الخصم + النقل)${r.grandTotal > 0 ? ' — في فاتورة المورد ${_fmt.format(r.grandTotal)}' : ''}'
+                      : (r.grandTotal > 0 ? 'مبلغ الفاتورة — في فاتورة المورد ${_fmt.format(r.grandTotal)}' : 'مبلغ الفاتورة (مجموع الأسطر)'),
                   style: const TextStyle(fontSize: 12.5, color: _muted)),
               FittedBox(
                 fit: BoxFit.scaleDown,
@@ -1555,7 +1613,7 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
 
   Widget _bottomBar() {
     final included = _rows.where((x) => x.line.include).toList();
-    final sum = included.fold<double>(0, (s, x) => s + x.total);
+    final sum = (included.fold<double>(0, (s, x) => s + x.total) - _disc + _ship).clamp(0, double.infinity).toDouble();
     return SafeArea(
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),

@@ -5,6 +5,7 @@
 //     والإلغاء يُسقط الدين، والتكرار لا يضاعفه.
 //   • CostMethodPolicy.averageWithout: إخراج شراء من المتوسط المرجّح (تعديل/إلغاء فاتورة).
 
+import 'package:alnaser/owner/ai_invoice/ai_invoice_engine.dart';
 import 'package:alnaser/services/cost_method_policy.dart';
 import 'package:alnaser/services/database/business/supplier_debt_reconciler.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -91,6 +92,40 @@ void main() {
 
     test('نتيجة صفرية أو سالبة ⇒ تبقى الكلفة الحالية', () {
       expect(CostMethodPolicy.averageWithout(stock: 12, cost: 50, qty: 10, unitCost: 100), isNull);
+    });
+  });
+
+  group('مرتجع مشتريات بالمتوسط', () {
+    test('إرجاع بسعر الشراء نفسه ثم إلغاء المرتجع يعيد الكلفة', () {
+      // 20 قطعة بمتوسط 90؛ إرجاع 10 بسعر 100 ⇒ 10 بكلفة 80
+      final out = CostMethodPolicy.averageWithout(stock: 20, cost: 90, qty: 10, unitCost: 100)!;
+      expect(out, closeTo(80, 1e-9));
+      // قيمة الباقي = القيمة الكلية − قيمة المُرجع (ما يُنقَص من حساب المخزون)
+      expect(10 * out, closeTo(20 * 90 - 10 * 100, 1e-6));
+      // إلغاء المرتجع: تعود 10 بكلفة 100
+      expect(CostMethodPolicy.average(stock: 10, cost: out, qty: 10, newCost: 100), closeTo(90, 1e-9));
+    });
+  });
+
+  group('قراءة فاتورة المورد على دفعات', () {
+    test('الخصم في صفحة والإجمالي في أخرى: لا يضيع أيّهما', () {
+      final m = AiInvoiceEngine.mergeChunks([
+        {
+          'line_items': [
+            {'name': 'a'}
+          ],
+          'totals': {'discount': 5000},
+        },
+        {
+          'line_items': [
+            {'name': 'b'}
+          ],
+          'totals': {'grand_total': 95000, 'shipping': 0},
+        },
+      ]);
+      final t = m['totals'] as Map;
+      expect(t['discount'], 5000);
+      expect(t['grand_total'], 95000);
     });
   });
 }

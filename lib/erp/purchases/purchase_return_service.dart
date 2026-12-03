@@ -16,6 +16,7 @@
 
 import '../../accounting/ledger.dart';
 import '../../accounting/screens/acc_ui.dart' show fmtMoney;
+import '../../services/avco_cost_adjust.dart'; // 💰 المتوسط بسعر الإرجاع
 import '../../services/database/business/supplier_debt_reconciler.dart';
 import '../../services/firebase_sync/uuid_helper.dart';
 import '../activity/activity_log.dart';
@@ -195,7 +196,14 @@ class PurchaseReturnService {
       final names = <String>[];
       for (final l in valid) {
         final p = await ErpStock.byId(txn, l.product.id);
-        final unitCost = p?.cost ?? l.product.cost;
+        var unitCost = p?.cost ?? l.product.cost;
+        // 💰 البضاعة تخرج بسعر إرجاعها (بالدينار)، وهو ما يُنقَص من حساب المخزون في القيد؛
+        //    فالمتوسط يُعاد حسابه بالقيمة نفسها كي تبقى قيمة المخزون = حساب المخزون.
+        //    (كانت تخرج بالمتوسط والقيد بسعر الإرجاع ⇒ فرق يتراكم بين الاثنين)
+        final returnCostIqd = l.baseQty > 0 ? lineTotal(l) / l.baseQty * (iqd ? 1 : fxRate) : 0.0;
+        if (await AvcoCostAdjust.removeAt(txn, l.product.id, qty: l.baseQty, unitCost: returnCostIqd) != null) {
+          unitCost = returnCostIqd;
+        }
         cost += roundMoney(unitCost * l.baseQty);
         final mv = await ErpStock.move(txn,
             productId: l.product.id,
@@ -255,6 +263,8 @@ class PurchaseReturnService {
       final items = await txn.query('purchase_return_items', where: 'return_id = ?', whereArgs: [id]);
       for (final it in items) {
         if (it['movement_uuid'] == null) continue;
+        // 💰 الكمية تعود بالكلفة التي خرجت بها (unit_cost المسجّلة في المرتجع)
+        await AvcoCostAdjust.addAt(txn, it['product_id'] as int, qty: d0(it['base_qty']), unitCost: d0(it['unit_cost']));
         await ErpStock.move(txn,
             productId: it['product_id'] as int,
             baseDelta: d0(it['base_qty']),
