@@ -212,7 +212,11 @@ class _InvoiceDetailsSplitScreenState extends State<InvoiceDetailsSplitScreen> {
             const SizedBox(width: 12),
             Expanded(child: _buildValueCard('الواصل', _invoice!.paidAmount, Colors.green)),
             const SizedBox(width: 12),
-            Expanded(child: _buildValueCard('المتبقي', _invoice!.remainingAmount, Colors.red, isBold: true)),
+            // المسودة والملغاة لا دين عليها: المتبقي صفر (كان يُعرض الإجمالي كأنه دين)
+            Expanded(
+                child: _buildValueCard(
+                    'المتبقي', _invoice!.status == 'confirmed' ? _invoice!.remainingAmount : 0, Colors.red,
+                    isBold: true)),
           ],
         ),
         const SizedBox(height: 12),

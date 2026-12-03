@@ -865,7 +865,7 @@ class _CreatePurchaseInvoiceScreenState extends State<CreatePurchaseInvoiceScree
                     final picked = await showDatePicker(
                       context: context,
                       initialDate: _invoiceDate,
-                      firstDate: DateTime(2020),
+                      firstDate: DateTime(2000),
                       lastDate: DateTime(2030),
                     );
                     if (picked != null) setState(() => _invoiceDate = picked);

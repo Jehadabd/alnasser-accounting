@@ -88,4 +88,15 @@ class CostMethodPolicy {
     final total = basis + qty;
     return total > 0 ? (basis * cost + qty * newCost) / total : newCost;
   }
+
+  /// عكس المتوسط: الكلفة بعد إخراج [qty] دخلت بكلفة [unitCost] من رصيد [stock] بكلفة [cost]
+  /// (قيمة الباقي = قيمة الكل − قيمة الخارج). null = لا يُعكس: لا يبقى رصيد بعده، أو تخرج
+  /// النتيجة صفراً أو سالبة (بيع كثير بعد الشراء) ⇒ تبقى الكلفة الحالية.
+  static double? averageWithout({required double stock, required double cost, required double qty, required double unitCost}) {
+    final rest = stock - qty;
+    if (qty <= 0 || rest <= 1e-9) return null;
+    final v = (stock * cost - qty * unitCost) / rest;
+    if (!v.isFinite || v <= 0) return null;
+    return v;
+  }
 }

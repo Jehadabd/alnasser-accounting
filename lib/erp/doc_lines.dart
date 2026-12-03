@@ -53,6 +53,7 @@ class DocLinesEditor extends StatefulWidget {
     this.priceLabel = 'السعر',
     this.allowNegativeQty = false,
     this.allowAdd = true,
+    this.costDivisor = 1,
   });
   final List<DocLine> lines;
   final VoidCallback onChanged;
@@ -66,6 +67,10 @@ class DocLinesEditor extends StatefulWidget {
 
   /// false = لا بحث ولا إضافة مواد (مرتجع من فاتورة: موادها فقط). الحذف والكميات مسموحة.
   final bool allowAdd;
+
+  /// 💱 سعر الكلفة (بالدينار) يُقسم على هذا عند إضافة مادة: مستند بالدولار ⇒ سعر الصرف.
+  /// 0 أو أقل = لا سعر صرف ⇒ السعر فارغ (صفر) يُكتب يدوياً بدل كلفة دينارية كأنها دولار.
+  final double costDivisor;
 
   @override
   State<DocLinesEditor> createState() => _DocLinesEditorState();
@@ -102,7 +107,8 @@ class _DocLinesEditorState extends State<DocLinesEditor> {
   double _defaultPrice(ProductLite p, UnitOption u) {
     switch (widget.priceSource) {
       case PriceSource.cost:
-        return roundMoney(p.costFor(u));
+        final d = widget.costDivisor;
+        return d > 0 ? roundMoney(p.costFor(u) / d) : 0;
       case PriceSource.none:
         return 0;
       case PriceSource.sale:

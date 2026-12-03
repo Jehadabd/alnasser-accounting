@@ -342,6 +342,7 @@ class PurchaseService with ChangeNotifier {
           columns: ['status'], where: 'id = ?', whereArgs: [oldInvoice.id], limit: 1);
       final String oldStatus =
           oldRows.isEmpty ? 'draft' : ((oldRows.first['status'] as String?) ?? 'draft');
+      _assertNotCancelled(oldStatus);
 
       // 🛡️ مرتجعات مُرحَّلة على الفاتورة تقيّد تعديلها
       if (oldStatus == 'confirmed') {
@@ -434,6 +435,7 @@ class PurchaseService with ChangeNotifier {
         final String oldStatus = oldRows.isEmpty
             ? 'draft'
             : ((oldRows.first['status'] as String?) ?? 'draft');
+        _assertNotCancelled(oldStatus);
 
         if (oldStatus == 'confirmed') {
           await _assertReturnsAllow(txn, invoiceId, keepsConfirmed: nowConfirmed, newItems: items);
@@ -645,6 +647,13 @@ class PurchaseService with ChangeNotifier {
   Future<void> _reverseProductStock(Transaction txn, PurchaseInvoiceItem item, {int? warehouseId}) async {
     final List<Map<String, dynamic>> products = await txn.query('products', where: 'id = ?', whereArgs: [item.productId]);
     if (products.isEmpty) return;
+
+    // 💰 كلفة هذا الشراء تخرج من المتوسط قبل حذف طبقتها وقبل إخراج كميته
+    try {
+      await _unwindAvcoCost(txn, item);
+    } catch (e) {
+      debugPrint('⚠️ تعذّر عكس كلفة الشراء من المتوسط: $e');
+    }
     
     // 📦 إلغاء أثر فاتورة شراء (تعديلها أو حذفها): حركة عكسية في الدفتر.
     //    لا حدّ عند الصفر — كان يجعل الكمية تتوقف على ترتيب العمليات.
@@ -662,6 +671,71 @@ class PurchaseService with ChangeNotifier {
         kind: 'purchase_reverse',
         note: 'إلغاء/تعديل فاتورة شراء');
     await PurchaseExt.stampWarehouse(txn, mv, warehouseId);
+  }
+
+  /// 🛡️ الفاتورة الملغاة لا تُعدَّل ولا يُعاد تأكيدها (الإلغاء نهائي). شاشة قديمة
+  /// مفتوحة قبل الإلغاء كانت تعيدها مؤكدة فيرجع مخزونها ودينها.
+  static void _assertNotCancelled(String oldStatus) {
+    if (oldStatus == 'cancelled') {
+      throw SupplierActionBlocked('هذه الفاتورة ملغاة — لا تُعدَّل. أدخل فاتورة شراء جديدة إن لزم.');
+    }
+  }
+
+  /// 💰 تعديل/إلغاء فاتورة شراء مؤكدة: تخرج كلفة شرائها من المتوسط المرجّح بالقيمة التي
+  /// دخلت بها (طبقتها في cost_layers بالدينار). كان العكس يُخرج الكمية فقط وتبقى الكلفة
+  /// متأثرة بالشراء، فإعادة التأكيد تحسبه مرة ثانية وكل تعديل يزحزح الكلفة.
+  /// للمتوسط وFIFO فقط: «آخر سعر» يحدده الشراء التالي، و«اسألني» لا يُعرف ما اختير فيها،
+  /// والمادة المكلَّفة بالدولار لها متوسطها الدولاري. فاتورة بلا طبقة (قبل الطبقات) ⇒ كما كانت.
+  Future<void> _unwindAvcoCost(Transaction txn, PurchaseInvoiceItem item) async {
+    final invoiceId = item.invoiceId;
+    if (invoiceId == null) return;
+    String global = 'last_purchase';
+    try {
+      global = (await SettingsManager.getAppSettings()).costingMethod;
+    } catch (_) {}
+    final method = await CostMethodPolicy.effective(txn, item.productId, global);
+    if (method != CostMethodPolicy.avco && method != CostMethodPolicy.fifo) return;
+    if ((await UsdCostService.read(txn, item.productId)).currency == 'USD') return;
+    await FifoCost.ensure(txn);
+    final layers = await txn.query('cost_layers',
+        columns: ['qty', 'unit_cost'],
+        where: "source = 'purchase' AND ref_id = ? AND product_id = ?",
+        whereArgs: [invoiceId, item.productId]);
+    double qty = 0, value = 0;
+    for (final l in layers) {
+      final q = (l['qty'] as num?)?.toDouble() ?? 0;
+      qty += q;
+      value += q * ((l['unit_cost'] as num?)?.toDouble() ?? 0);
+    }
+    if (qty <= 0) return;
+    final rows = await txn.query('products',
+        columns: ['stock_quantity', 'cost_price', 'unit_costs', 'unit'], where: 'id = ?', whereArgs: [item.productId], limit: 1);
+    if (rows.isEmpty) return;
+    final p = rows.first;
+    final stock = (p['stock_quantity'] as num?)?.toDouble() ?? 0;
+    final cost = (p['cost_price'] as num?)?.toDouble() ?? 0;
+    final next = CostMethodPolicy.averageWithout(stock: stock, cost: cost, qty: qty, unitCost: value / qty);
+    if (next == null || (next - cost).abs() < 0.005) return;
+
+    // أرباح ما بيع سابقاً لا تتغير بتغيّر الكلفة
+    await UsdCostService.freezePastCosts(txn, {item.productId});
+    Map<String, dynamic> unitCosts = {};
+    final raw = p['unit_costs'] as String?;
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        unitCosts = Map<String, dynamic>.from(json.decode(raw));
+      } catch (_) {}
+    }
+    if (cost > 0 && unitCosts.isNotEmpty) {
+      final ratio = next / cost;
+      unitCosts = {
+        for (final e in unitCosts.entries) e.key: e.value is num ? roundMoney((e.value as num).toDouble() * ratio) : e.value,
+      };
+    }
+    final baseUnit = (p['unit'] as String?) ?? 'piece';
+    unitCosts[baseUnit == 'piece' ? 'قطعة' : (baseUnit == 'meter' ? 'متر' : baseUnit)] = next;
+    await txn.update('products', {'cost_price': next, 'unit_costs': json.encode(unitCosts)},
+        where: 'id = ?', whereArgs: [item.productId]);
   }
 
   // ⚠️ حُذفت هنا أربع دوال تراكمية:

@@ -64,6 +64,7 @@ class SupplierDebtReconciler {
         'currency',
         'status',
         'invoice_number',
+        'date',
       ],
       where: 'id = ?',
       whereArgs: [invoiceId],
@@ -134,6 +135,9 @@ class SupplierDebtReconciler {
           description: desc,
           invoiceId: invoiceId,
           uuid: uuid,
+          // 📅 بتاريخ الفاتورة لا يوم إدخالها: فاتورة نوفمبر المُدخلة في ديسمبر تظهر في كشف
+          //    نوفمبر وقيدها الآجل في نوفمبر (كجزئها المدفوع). الصف الموجود يبقى بتاريخه.
+          date: _dateOf(inv['date']),
         );
         changed = true;
       }
@@ -441,6 +445,13 @@ class SupplierDebtReconciler {
   // ═══════════════════════════════════════════════════════════════════════
   // مساعدات
   // ═══════════════════════════════════════════════════════════════════════
+
+  /// تاريخ الفاتورة كنص ISO صالح، وإلا null (⇒ الآن).
+  static String? _dateOf(Object? v) {
+    final t = '${v ?? ''}'.trim();
+    if (t.isEmpty) return null;
+    return DateTime.tryParse(t)?.toIso8601String();
+  }
 
   static Future<void> _insert(
     DatabaseExecutor db, {

@@ -117,7 +117,9 @@ class _SupplierFormDialogState extends State<_SupplierFormDialog> {
     final old = widget.supplier;
     try {
       final all = await service.getSuppliers();
-      final duplicate = all.any((s) => s.id != old?.id && s.name.trim() == name);
+      // الاسم بلا مسافات ولا فرق أحرف: «علي  حسن» و«علي حسن» مورد واحد (كان يُقبل مكرراً)
+      String key(String n) => n.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+      final duplicate = all.any((s) => s.id != old?.id && key(s.name) == key(name));
       if (duplicate) {
         if (!mounted) return;
         setState(() {

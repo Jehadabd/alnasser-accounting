@@ -69,15 +69,17 @@ class _PurchaseReturnEditorScreenState extends State<PurchaseReturnEditorScreen>
       final cur = await db.query('suppliers', columns: ['currency'], where: 'id = ?', whereArgs: [s.id], limit: 1);
       if (!mounted) return;
       final changed = _supplier?.id != s.id;
+      final newCurrency = cur.isEmpty ? 'IQD' : ((cur.first['currency'] as String?) ?? 'IQD');
       setState(() {
-        // 🛡️ مواد فاتورة المورد السابق لا تبقى في مرتجع مورد آخر
-        if (changed && _invoiceId != null) _lines.clear();
+        // 🛡️ مواد فاتورة المورد السابق لا تبقى في مرتجع مورد آخر، ولا أسعار بعملة أخرى
+        //    (أسطر بأسعار دينار في مرتجع دولار تُحسب دولارات)
+        if (changed && (_invoiceId != null || newCurrency != _currency)) _lines.clear();
         _supplier = s;
         _invoices = inv;
         _invoiceId = null;
         _invoiceLabel = null;
         _returnable = const {};
-        _currency = cur.isEmpty ? 'IQD' : ((cur.first['currency'] as String?) ?? 'IQD');
+        _currency = newCurrency;
       });
       await _loadRate();
     } catch (e) {
@@ -333,7 +335,9 @@ class _PurchaseReturnEditorScreenState extends State<PurchaseReturnEditorScreen>
             DocLinesEditor(
                 lines: _lines,
                 priceSource: PriceSource.cost,
-                priceLabel: 'سعر الشراء',
+                // 💱 مرتجع بالدولار: كلفة المادة (دينار) ÷ سعر الصرف — كانت تُكتب كما هي دولارات
+                costDivisor: _currency == 'IQD' ? 1 : (parseMoney(_rate.text) ?? 0),
+                priceLabel: _currency == 'IQD' ? 'سعر الشراء' : 'سعر الشراء ($_currency)',
                 onChanged: () => setState(() {}),
                 // من فاتورة شراء: موادها فقط
                 allowAdd: _invoiceId == null),
@@ -349,6 +353,14 @@ Future<void> printPurchaseReturn(BuildContext context, int id) async {
   try {
     final db = await erpDb();
     final h = (await db.query('purchase_returns', where: 'id = ?', whereArgs: [id], limit: 1)).first;
+    // رقم فاتورة الشراء المطبوع (لا المعرّف الداخلي)
+    var invoiceNo = '#${h['original_invoice_id']}';
+    if (h['original_invoice_id'] != null) {
+      final r = await db.query('purchase_invoices',
+          columns: ['invoice_number'], where: 'id = ?', whereArgs: [h['original_invoice_id']], limit: 1);
+      final n = r.isEmpty ? '' : '${r.first['invoice_number'] ?? ''}'.trim();
+      if (n.isNotEmpty) invoiceNo = n;
+    }
     final items = await PurchaseReturnService().items(id);
     final mode = {'debt': 'من دين المورد', 'cash': 'نقداً', 'mixed': 'مختلط (نقداً ${fmtMoney(purchaseReturnCashPart(h))})'}[h['refund_mode']];
     final bytes = await DocPdf.build(
@@ -359,7 +371,7 @@ Future<void> printPurchaseReturn(BuildContext context, int id) async {
       partyName: '${h['supplier_name'] ?? ''}',
       infos: [
         MapEntry('الاسترداد', mode ?? ''),
-        if (h['original_invoice_id'] != null) MapEntry('فاتورة الشراء', '#${h['original_invoice_id']}'),
+        if (h['original_invoice_id'] != null) MapEntry('فاتورة الشراء', invoiceNo),
       ],
       headers: const ['#', 'المادة', 'الوحدة', 'الكمية', 'السعر', 'الإجمالي'],
       rows: [

@@ -785,9 +785,11 @@ class _OrderEditorScreenState extends State<OrderEditorScreen> {
     final sid = _party?.id;
     final supplier = (sid == null || sid == 0) ? null : await PurchaseService().getSupplierById(sid);
     if (!mounted) return;
-    await Navigator.push(
-        context, MaterialPageRoute(builder: (_) => CreatePurchaseInvoiceScreen(preselectedSupplier: supplier)));
-    if (mounted) await _receivePurchase();
+    final saved = await Navigator.push<bool>(
+        context, MaterialPageRoute<bool>(builder: (_) => CreatePurchaseInvoiceScreen(preselectedSupplier: supplier)));
+    // 🛡️ الاستلام يُسجَّل فقط إن حُفظت فاتورة الشراء فعلاً (الرجوع بلا حفظ كان يفتح نافذة
+    //    الاستلام بالكميات المتبقية كاملة)
+    if (saved == true && mounted) await _receivePurchase();
   }
 
   @override

@@ -2038,7 +2038,7 @@ $dataJson
 قم بتحليل هذه الأخطاء المحاسبية وقدم تقرير مفصل مع توصيات للإصلاح.
 يجب أن تكون إجابتك بالعربية، واضحة، ومنظمة.''';
           
-          final analysis = await _geminiService!.sendMessage(prompt);
+          final analysis = await _geminiService.sendMessage(prompt);
           return '🤖 تحليل ذكي من Gemini\n\n$analysis';
         } catch (e) {
           // تابع للتحليل المحلي
@@ -2271,7 +2271,7 @@ $dbContext
       String responseText = "عذرًا، لا يمكنني الإجابة حاليًا.";
       
       if (_geminiService != null) {
-        responseText = await _geminiService!.sendMessage(fullPrompt, conversationHistory: history);
+        responseText = await _geminiService.sendMessage(fullPrompt, conversationHistory: history);
       } else {
         return ChatResponse(
           text: "عذرًا، خدمة Gemini غير متصلة. تأكد من إعداد GEMINI_API_KEY.",

@@ -594,8 +594,11 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
       unitPlans: plans,
     );
     if (learned > 0) _snack('🧠 حُفظت $learned تسمية لهذا المورد — ستُطابَق تلقائياً في الفاتورة القادمة', _cLearned);
-    await Navigator.push(context, accRoute<void>(CreatePurchaseInvoiceScreen(preselectedSupplier: _supplier, aiPrefill: prefill)));
-    if (mounted) Navigator.pop(context);
+    final saved = await Navigator.push<bool>(
+        context, accRoute<bool>(CreatePurchaseInvoiceScreen(preselectedSupplier: _supplier, aiPrefill: prefill)));
+    // 🛡️ تُغلق المراجعة بعد حفظ الفاتورة فقط؛ الرجوع بلا حفظ يعيدك إليها كما هي (كانت تُغلق
+    //    فيضيع ما راجعته وتُعاد القراءة من جديد)
+    if (saved == true && mounted) Navigator.pop(context);
   }
 
   Future<void> _openModelsSettings() async {
