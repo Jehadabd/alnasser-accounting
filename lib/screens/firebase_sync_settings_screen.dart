@@ -708,7 +708,7 @@ class _FirebaseSyncSettingsScreenState extends State<FirebaseSyncSettingsScreen>
             isLoading: false,
             color: const Color(0xFF0F766E),
             onPressed: () async {
-              if (!await AdminUnlocks.confirm(context, AdminUnlocks.fb) || !context.mounted) return; // 🔓
+              if (!await AdminUnlocks.confirm(context, AdminUnlocks.fb) || !mounted) return; // 🔓
               Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const FirebaseCustomSetupScreen()),
@@ -1161,7 +1161,7 @@ class _FirebaseSyncSettingsScreenState extends State<FirebaseSyncSettingsScreen>
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48), foregroundColor: const Color(0xFF0369A1)),
           onPressed: () async {
-            if (!await AdminUnlocks.confirm(context, AdminUnlocks.web) || !context.mounted) return; // 🔓
+            if (!await AdminUnlocks.confirm(context, AdminUnlocks.web) || !mounted) return; // 🔓
             Navigator.push(
               context,
               MaterialPageRoute(builder: (context) => const WebHostingGuideScreen()),

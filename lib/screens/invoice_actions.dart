@@ -1210,8 +1210,9 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
       //    يشوّه الاسم العربي القادم من نافذة المشاركة)
       final no = invoiceToManage?.invoiceNumber ?? (invoiceToManage?.id == null ? '' : '${invoiceToManage!.id}');
       final who = customerNameController.text.trim();
+      final bytes = await pdf.save();
       if (!mounted) return;
-      await ReportExport.sharePdf(context, await pdf.save(), 'فاتورة $no${who.isEmpty ? '' : ' - $who'}',
+      await ReportExport.sharePdf(context, bytes, 'فاتورة $no${who.isEmpty ? '' : ' - $who'}',
           date: selectedDate, text: 'فاتورة ${customerNameController.text}');
     } catch (e) {
       if (mounted) {

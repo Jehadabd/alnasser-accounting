@@ -118,13 +118,13 @@ class DropboxTroubleshoot {
           relink,
         ],
       ),
-      DropboxProblem(
+      const DropboxProblem(
         key: 'code',
         title: 'رُفض الكود عند «تأكيد»',
         symptom: 'بعد لصق الكود والضغط على «تأكيد»: «رُفض الكود»، أو ردّ Dropbox فيه invalid_grant أو expired.',
         who: 'أنت — من البرنامج.',
-        needles: const ['invalid_grant', 'code doesn', 'رُفض الكود'],
-        steps: const [
+        needles: ['invalid_grant', 'code doesn', 'رُفض الكود'],
+        steps: [
           GuideStep('الكود صالح دقائق قليلة، ويُستعمل مرة واحدة فقط.'),
           GuideStep(
             'كل ضغطة على «فتح صفحة Dropbox» تُبطل الأكواد السابقة. اضغطه مرة واحدة، ثم استعمل الكود الذي يظهر بعدها فقط.',

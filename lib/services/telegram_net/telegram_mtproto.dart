@@ -13,7 +13,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show debugPrint, kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -61,7 +61,6 @@ class TelegramMtproto {
       supported && hasCredentials && await isEnabled() && await TdlibEngine.isInstalled();
 
   /// رابط بروكسي من القنوات → كائن proxy في TDLib (MTProto أو SOCKS5). غير ذلك ⇒ null.
-  @visibleForTesting
   static Map<String, dynamic>? proxyJson(String link) {
     Uri u;
     try {

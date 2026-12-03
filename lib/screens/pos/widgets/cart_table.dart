@@ -7,7 +7,6 @@
 //   • سعر السطر يُعتمد عند الخروج من الحقل أو Enter (لا يقفز المؤشر أثناء الكتابة)
 // العمليات نفسها كما كانت (POSProvider) — التغيير في الشكل فقط.
 
-import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 

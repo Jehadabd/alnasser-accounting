@@ -12,7 +12,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -317,7 +316,7 @@ class AiVisionClient {
   @visibleForTesting
   static Duration? retryAfterOf(Map<String, String>? headers, String body) {
     final h = headers?['retry-after'] ?? headers?['Retry-After'];
-    final hs = double.tryParse('${h ?? ''}'.trim());
+    final hs = double.tryParse((h ?? '').trim());
     if (hs != null && hs >= 0) return Duration(milliseconds: (hs * 1000).round());
     final m = RegExp(r'try again in\s*(?:(\d+)m)?\s*([\d.]+)\s*(ms|s)', caseSensitive: false).firstMatch(body);
     if (m == null) return null;

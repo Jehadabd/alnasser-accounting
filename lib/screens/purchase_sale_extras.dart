@@ -148,7 +148,7 @@ class _QuickPriceDialogState extends State<_QuickPriceDialog> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          _Header(icon: Icons.auto_awesome_rounded, title: 'تسعير سريع', subtitle: 'سعر بيع المفرد من الكلفة — لكل قطعة'),
+          const _Header(icon: Icons.auto_awesome_rounded, title: 'تسعير سريع', subtitle: 'سعر بيع المفرد من الكلفة — لكل قطعة'),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

@@ -228,7 +228,7 @@ class _RangePickerState extends State<_RangePicker> {
               switchInCurve: Curves.easeOutCubic,
               transitionBuilder: (c, a) => FadeTransition(
                 opacity: a,
-                child: SizeTransition(sizeFactor: a, axisAlignment: -1, child: c),
+                child: SizeTransition(sizeFactor: a, alignment: AlignmentDirectional.topStart, child: c),
               ),
               child: _typing ? _inputPane() : _calendarPane(),
             ),

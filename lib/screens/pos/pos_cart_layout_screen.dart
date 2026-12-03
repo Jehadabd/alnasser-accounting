@@ -238,7 +238,7 @@ class _PosCartLayoutScreenState extends State<PosCartLayoutScreen> {
                   border: BorderDirectional(end: BorderSide(color: Color(0xFFE6EAF0)), bottom: BorderSide(color: Color(0xFFEDF0F4))),
                 ),
                 child: Text(
-                  header ? PosCartLayout.headers[k]! : (cells?[k] ?? ''),
+                  header ? PosCartLayout.headers[k]! : (cells[k] ?? ''),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(

@@ -165,7 +165,7 @@ final Map<String, _Target> _targets = {
       const Color(0xFF0E7490), (p) => const RadarScreen(), perm: AppPermissions.viewCostProfit),
   'control': _Target('الرقابة والأدوات المالية', 'عجز الدرج، فواتير أُنقصت بعد طباعتها، نقطة التعادل', Icons.shield_rounded,
       kSetRed, (p) => const ControlHubScreen(), perm: AppPermissions.viewCostProfit),
-  'dashboard': _Target('لوحة المؤشرات', 'كل المؤشرات المهمة في صفحة واحدة', Icons.dashboard_rounded, const Color(0xFF1B6CA8),
+  'dashboard': const _Target('لوحة المؤشرات', 'كل المؤشرات المهمة في صفحة واحدة', Icons.dashboard_rounded, Color(0xFF1B6CA8),
       null, perm: AppPermissions.dashboard, route: '/dashboard'),
   'inventory': _Target('قيمة المخزون', 'كم تساوي بضاعتك الآن بالكلفة وبسعر البيع', Icons.account_balance_wallet_rounded,
       kSetGreen, (p) => const InventoryReportsScreen(initial: 'valuation'), perm: AppPermissions.inventoryReports),
@@ -438,7 +438,7 @@ class ReportSearchController extends ChangeNotifier {
     _notify();
   }
 
-  void toggle(_Kind k) {
+  void _toggle(_Kind k) {
     _expanded.contains(k) ? _expanded.remove(k) : _expanded.add(k);
     _notify();
   }
@@ -857,7 +857,7 @@ class ReportSearchResults extends StatelessWidget {
         children.add(Align(
           alignment: AlignmentDirectional.centerStart,
           child: TextButton.icon(
-            onPressed: () => c.toggle(k),
+            onPressed: () => c._toggle(k),
             icon: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded),
             label: Text(open ? 'أقل' : 'عرض ${list.length - 5} أكثر'),
           ),

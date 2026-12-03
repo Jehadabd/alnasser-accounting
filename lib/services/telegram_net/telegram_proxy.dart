@@ -37,8 +37,13 @@ class TgProxyConfig {
   String get label => '${type == TgProxyType.socks5 ? 'SOCKS5' : 'HTTP'} $host:$port';
 
   @override
-  bool operator ==(Object o) =>
-      o is TgProxyConfig && o.type == type && o.host == host && o.port == port && o.user == user && o.pass == pass;
+  bool operator ==(Object other) =>
+      other is TgProxyConfig &&
+      other.type == type &&
+      other.host == host &&
+      other.port == port &&
+      other.user == user &&
+      other.pass == pass;
   @override
   int get hashCode => Object.hash(type, host, port, user, pass);
 }
@@ -107,7 +112,6 @@ class TelegramProxy {
   /// يفهم ما يُلصق من القنوات وبرامج VPN:
   ///   tg://socks?server=…&port=…&user=…&pass=…   https://t.me/socks?server=…
   ///   socks5://user:pass@host:port   socks5h://…   http://host:port   host:port
-  @visibleForTesting
   static TgProxyConfig? parse(String input, {TgProxyType fallback = TgProxyType.socks5}) {
     final s = input.trim();
     if (s.isEmpty) return null;

@@ -47,7 +47,7 @@ class IqdGuard {
     // —— سجل ديون العملاء: معاملة يكتبها المستخدم ——
     const txLocal = "COALESCE(NEW.is_uploaded, 0) = 0 AND NEW.invoice_id IS NULL "
         "AND COALESCE(NEW.invoice_sync_uuid, '') = '' AND COALESCE(NEW.is_deleted, 0) = 0";
-    final txBalance = '(SELECT COALESCE(SUM(amount_changed), 0) FROM transactions '
+    const txBalance = '(SELECT COALESCE(SUM(amount_changed), 0) FROM transactions '
         'WHERE customer_id = NEW.customer_id AND COALESCE(is_deleted, 0) = 0)';
     const txCols = ['amount_changed', 'is_uploaded', 'invoice_id', 'invoice_sync_uuid', 'is_deleted', 'customer_id'];
 

@@ -304,7 +304,7 @@ class _BatchDetailsDialogState extends State<BatchDetailsDialog> {
               Text(subtitle, style: const TextStyle(fontSize: 12, color: _T.muted, height: 1.4)),
             ]),
           ),
-          Semantics(label: title, toggled: on, child: Switch(value: on, activeColor: color, onChanged: onToggle)),
+          Semantics(label: title, toggled: on, child: Switch(value: on, activeThumbColor: color, onChanged: onToggle)),
         ]),
         AnimatedCrossFade(
           duration: const Duration(milliseconds: 180),

@@ -385,7 +385,7 @@ class _NewUnitsDialogState extends State<_NewUnitsDialog> {
             child: Row(children: [
               const Icon(Icons.info_outline_rounded, size: 15, color: _warn),
               const SizedBox(width: 5),
-              Text(err ?? '', style: const TextStyle(fontSize: 12, color: _warn, fontWeight: FontWeight.w700)),
+              Text(err, style: const TextStyle(fontSize: 12, color: _warn, fontWeight: FontWeight.w700)),
             ]),
           ),
       ]),

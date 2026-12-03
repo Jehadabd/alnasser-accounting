@@ -283,13 +283,13 @@ class _TelegramProxyScreenState extends State<TelegramProxyScreen> {
             ],
           ]),
         ),
-        SetCard(
+        const SetCard(
           title: 'من أين أحصل على بروكسي؟',
           icon: Icons.help_outline_rounded,
           color: kSetNavy,
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const SizedBox(height: 6),
-            SetupGuide(color: _tg, steps: const [
+            SizedBox(height: 6),
+            SetupGuide(color: _tg, steps: [
               GuideStep(
                 'من برنامج VPN على هذه الحاسبة (مثل v2rayN أو Hiddify): شغّله، ثم اكتب هنا العنوان 127.0.0.1 والمنفذ الذي يعرضه البرنامج.',
                 note: 'في v2rayN عادةً: SOCKS5 على 10808، و HTTP على 10809.',
@@ -300,8 +300,8 @@ class _TelegramProxyScreenState extends State<TelegramProxyScreen> {
               ),
               GuideStep('اضغط «اختبار». إن نجح فشغّل المفتاح أعلاه — من الآن كل رفع إلى تيليجرام يمر عبره.'),
             ]),
-            const SizedBox(height: 10),
-            const SetBanner(
+            SizedBox(height: 10),
+            SetBanner(
               'الاتصال مشفّر من البرنامج إلى تيليجرام نفسه، والتحقق من شهادته كامل: البروكسي لا يقرأ توكن البوت ولا الملفات. '
               'إن ظهر خطأ «فشل التحقق من الشهادة» فالبروكسي يحاول التجسس — لا تستعمله.',
               kind: SetBannerKind.info,
@@ -575,12 +575,12 @@ class _MtprotoCardState extends State<_MtprotoCard> {
       ]);
     }
     if (_installed) {
-      return Row(key: const ValueKey('ok'), children: [
-        const Icon(Icons.verified_rounded, color: kSetGreen, size: 20),
-        const SizedBox(width: 8),
+      return const Row(key: ValueKey('ok'), children: [
+        Icon(Icons.verified_rounded, color: kSetGreen, size: 20),
+        SizedBox(width: 8),
         Expanded(
           child: Text('مثبّت (TDLib ${TdlibEngine.version}) وبصمته مطابقة لفهرس NuGet',
-              style: const TextStyle(color: kSetGreen, fontWeight: FontWeight.w700, fontSize: 13)),
+              style: TextStyle(color: kSetGreen, fontWeight: FontWeight.w700, fontSize: 13)),
         ),
       ]);
     }

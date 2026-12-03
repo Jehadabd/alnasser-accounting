@@ -2299,7 +2299,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                         title: 'إعدادات المزامنة بين الأجهزة',
                         subtitle: 'إدارة أجهزة نقاط البيع، تتبع حالة المزامنة، ومطابقة البيانات',
                         onTap: () async {
-                          if (!await AdminUnlocks.confirm(context, AdminUnlocks.sync) || !mounted) return;
+                          if (!await AdminUnlocks.confirm(context, AdminUnlocks.sync) || !context.mounted) return;
                           await Navigator.push(
                             context,
                             MaterialPageRoute(builder: (context) => const FirebaseSyncSettingsScreen()),
@@ -2314,7 +2314,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                         title: 'إعداد ربط Firebase مخصص',
                         subtitle: 'تغيير مشروع الفايربيس وربط قاعدة بيانات جديدة (للمسؤولين فقط)',
                         onTap: () async {
-                          if (!await AdminUnlocks.confirm(context, AdminUnlocks.fb) || !mounted) return;
+                          if (!await AdminUnlocks.confirm(context, AdminUnlocks.fb) || !context.mounted) return;
                           await Navigator.push(
                             context,
                             MaterialPageRoute(builder: (context) => const FirebaseCustomSetupScreen()),
@@ -2329,7 +2329,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                         title: 'استضافة ورفع نسخة المتصفح (Web App)',
                         subtitle: 'معالج مصور لرفع متجرك مجاناً وافتتاحه من أي جوال أو جهاز عبر رابط خاص بك',
                         onTap: () async {
-                          if (!await AdminUnlocks.confirm(context, AdminUnlocks.web) || !mounted) return;
+                          if (!await AdminUnlocks.confirm(context, AdminUnlocks.web) || !context.mounted) return;
                           Navigator.push(
                             context,
                             MaterialPageRoute(builder: (context) => const WebHostingGuideScreen()),
@@ -2468,7 +2468,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                 subtitle: 'اختيار النماذج وترتيبها واختبارها، والتعاون بين نموذجين لقراءة فواتير الموردين',
                 onTap: () async {
                   if (!requirePermission(context, AppPermissions.manageUsers)) return;
-                  if (!await AdminUnlocks.confirm(context, AdminUnlocks.ai) || !mounted) return;
+                  if (!await AdminUnlocks.confirm(context, AdminUnlocks.ai) || !context.mounted) return;
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const AiModelsSettingsScreen()));
                 },
               ),

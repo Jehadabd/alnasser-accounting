@@ -11,7 +11,6 @@
 // أمان: أي فشل (صيغة لا تُفك مثل HEIC، صورة تالفة) ⇒ تُرسل الأصلية كما هي. لا يُصغَّر ملف
 // أصغر من 700 كيلوبايت، ولا تُستبدل الأصلية إن لم يصغر الحجم فعلاً. الـ PDF لا يُلمس.
 
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;

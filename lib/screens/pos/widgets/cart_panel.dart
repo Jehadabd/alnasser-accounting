@@ -11,7 +11,6 @@ import '../../../services/credit_limit_guard.dart'; // 🚫 سقف الدين
 import '../../../services/database_service.dart';
 import '../../../services/disk_space/disk_space_guard.dart'; // 💽 حماية امتلاء القرص
 import '../../../erp/control/approval_gate.dart'; // ✅ موافقة المدير (تحت الكلفة، الخصم، السعر)
-import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';

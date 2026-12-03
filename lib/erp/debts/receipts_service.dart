@@ -132,6 +132,7 @@ class ReceiptsService {
       });
     });
 
+    // ignore: use_build_context_synchronously — ‏_postPlanned يفحص context.mounted قبل كل سطر ويتوقف
     final errors = await _postPlanned(context,
         provider: provider,
         receiptId: receiptId,
@@ -204,6 +205,7 @@ class ReceiptsService {
         String? discUuid;
         if (l.pay > 0) {
           payUuid = await CustomerMoney.post(
+            // ignore: use_build_context_synchronously — فُحص context.mounted قبل هذا السطر مباشرة
             context,
             provider: provider,
             customerId: l.customerId,
@@ -384,6 +386,7 @@ class ReceiptsService {
     final plan = _PlannedLine.listFrom(h['plan_json'] as String?);
     final no = (h['receipt_no'] as num).toInt();
     final commission = (h['commission'] as num?)?.toDouble() ?? 0;
+    // ignore: use_build_context_synchronously — ‏_postPlanned يفحص context.mounted قبل كل سطر ويتوقف
     final errors = await _postPlanned(context,
         provider: provider,
         receiptId: receiptId,

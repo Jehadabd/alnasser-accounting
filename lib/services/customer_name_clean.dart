@@ -12,7 +12,7 @@
 class CustomerNameClean {
   CustomerNameClean._();
 
-  static final RegExp _invisible = RegExp('[​‌‍‎‏‪-‮⁦-⁩﻿؜]');
+  static final RegExp _invisible = RegExp('[\u200B\u200C\u200D\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u061C]');
   static final RegExp _spaces = RegExp('[\\s   -     　]+');
 
   static String clean(String name) =>

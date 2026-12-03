@@ -15,7 +15,6 @@
 import 'dart:math';
 
 import 'package:intl/intl.dart' show NumberFormat;
-import 'package:sqflite/sqflite.dart';
 
 import '../../erp/debts/debt_analytics.dart';
 import '../../erp/erp_common.dart' show erpDb;
@@ -512,11 +511,11 @@ class _Composer {
     final (newOnes, back) = _retention(cust);
     final lapsed = _lapsed(cust);
     if (newOnes >= 10 || lapsed.isNotEmpty) {
-      out.add([
+      final parts = [
         if (newOnes >= 10) '${frPct(share(back, newOnes))} من الزبائن الجدد اشتروا مرة ثانية خلال 90 يوماً',
         if (lapsed.isNotEmpty) '${lapsed.length} زبوناً معتاداً انقطعوا',
-      ].join('، و ') +
-          '.');
+      ].join('، و ');
+      out.add('$parts.');
     }
     return FrSection('الخلاصة', [
       if (out.isNotEmpty) FrBullets(out),
@@ -1083,11 +1082,11 @@ class _Composer {
     }
     // 6) بلا كلفة
     if (d.productsWithoutCost > 0 || d.costlessLines > 0) {
-      out.add([
+      final parts = [
         if (d.productsWithoutCost > 0) '${d.productsWithoutCost} بطاقة مادة بلا سعر كلفة',
         if (d.costlessLines > 0) '${d.costlessLines} سطر بيع بلا كلفة (${frPct(share(d.costlessRevenue, t.netSales))} من المبيعات)',
-      ].join('، و') +
-          '، فربحها غير معروف.');
+      ].join('، و');
+      out.add('$parts، فربحها غير معروف.');
     }
     // 7) زبائن محذوفون
     if (d.deletedCustomerInvoices.isNotEmpty) {

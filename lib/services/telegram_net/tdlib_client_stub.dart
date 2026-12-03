@@ -5,7 +5,6 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
 
 class TdError implements Exception {
   TdError(this.code, this.message);
@@ -40,7 +39,6 @@ class TdlibClient {
   String get authState => '';
 
   /// معرّف قناة Bot API (‎-100XXXXXXXX) → معرّف supergroup في TDLib (نفس دالة التنفيذ الحقيقي).
-  @visibleForTesting
   static int? supergroupIdOf(int chatId) {
     const base = -1000000000000;
     if (chatId > base) return null;

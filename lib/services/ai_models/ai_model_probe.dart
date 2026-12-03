@@ -5,7 +5,6 @@
 // (الكمية والسعر والمبلغ لكل سطر + المجموع). النموذج الذي لا يقرأ الصور يُرفض.
 // الترتيب: الدرجة، ثم السرعة. لا يُختبر إلا أفضل 5 نماذج مرشحة (كل اختبار يستهلك الحصة).
 
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:pdf/pdf.dart';

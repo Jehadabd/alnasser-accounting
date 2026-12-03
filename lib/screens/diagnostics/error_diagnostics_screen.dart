@@ -328,7 +328,7 @@ class _FixActionRow extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   if (healthy)
-                    _Pill('سليم — فُحص ${_hm(last!.at)}', kSetGreen, icon: Icons.verified_rounded)
+                    _Pill('سليم — فُحص ${_hm(last.at)}', kSetGreen, icon: Icons.verified_rounded)
                   else
                     _Pill(a.writes ? 'يفحص ثم يبدأ برفع القاعدة' : (a.opens ? 'يفتح شاشة' : 'قراءة فقط'),
                         a.writes ? kSetOrange : kSetBlue,

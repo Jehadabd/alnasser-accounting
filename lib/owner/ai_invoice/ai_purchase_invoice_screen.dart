@@ -27,7 +27,6 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart'; // ⏱️ تقدير الزمن المتعلَّم
-import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../accounting/screens/acc_ui.dart' show accRoute;
 import '../../models/product.dart';
@@ -840,7 +839,7 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
               color: _aiA.withValues(alpha: 0.10),
               borderRadius: BorderRadius.circular(14),
             ),
-            child: Icon(Icons.auto_awesome_rounded, color: _aiA, size: 24),
+            child: const Icon(Icons.auto_awesome_rounded, color: _aiA, size: 24),
           ),
           const SizedBox(width: 14),
           const Expanded(

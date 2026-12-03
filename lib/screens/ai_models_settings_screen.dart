@@ -421,9 +421,8 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
               physics: const NeverScrollableScrollPhysics(),
               buildDefaultDragHandles: false,
               itemCount: models.length,
-              onReorder: (o, n) {
+              onReorderItem: (o, n) {
                 setState(() {
-                  if (n > o) n -= 1;
                   final m = models.removeAt(o);
                   models.insert(n, m);
                 });

@@ -470,9 +470,9 @@ class _SearchFocus extends StatelessWidget {
         child: c,
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(10, 6, 10, 6),
-          child: Row(children: const [
+        const Padding(
+          padding: EdgeInsetsDirectional.fromSTEB(10, 6, 10, 6),
+          child: Row(children: [
             Icon(Icons.manage_search_rounded, size: 18, color: kRepPurple),
             SizedBox(width: 6),
             Text('ما بحثت عنه', style: TextStyle(fontWeight: FontWeight.w900, color: kRepPurple, fontSize: 12.5)),

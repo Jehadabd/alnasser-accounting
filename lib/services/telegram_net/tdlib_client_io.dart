@@ -10,12 +10,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
 import 'package:ffi/ffi.dart';
-import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 
@@ -293,7 +292,6 @@ class TdlibClient {
   // ───────────── أدوات صافية (مختبرة) ─────────────
 
   /// معرّف قناة Bot API (‎-100XXXXXXXX) → معرّف supergroup في TDLib.
-  @visibleForTesting
   static int? supergroupIdOf(int chatId) {
     const base = -1000000000000;
     if (chatId > base) return null;

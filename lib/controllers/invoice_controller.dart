@@ -85,6 +85,8 @@ class InvoiceController {
     return cleaned;
   }
 
+  static String _nameKey(String n) => n.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+
   bool _isInvoiceItemComplete(InvoiceItem item) {
     final hasValidQuantity = (item.quantityIndividual != null && item.quantityIndividual! > 0) ||
                              (item.quantityLargeUnit != null && item.quantityLargeUnit! > 0);
@@ -399,7 +401,8 @@ class InvoiceController {
           data.invoiceToManage!.id!,
           newBase: lines.base,
           names: lines.names,
-          customerChanged: data.customerName.trim() != data.invoiceToManage!.customerName.trim(),
+          // نفس قاعدة الاسم في الحفظ (بلا فراغات ولا فرق حالة): «أحمد  علي» ليس عميلاً آخر
+          customerChanged: _nameKey(data.customerName) != _nameKey(data.invoiceToManage!.customerName),
         );
         if (why != null) return InvoiceSaveResult(success: false, errorMessage: why);
       } catch (e) {
@@ -735,11 +738,15 @@ class InvoiceController {
             productMap[productName] = productData;
           }
         }
+        final resolver = _ProductResolver(products, legacyByName: productMap);
 
         final List<Map<String, dynamic>> itemsToInsert = [];
         for (var item in data.invoiceItems) {
           if (_isInvoiceItemComplete(item)) {
-            final productData = productMap[item.productName];
+            // 📦 مادة السطر بمعرّفها أولاً، ثم بالاسم بين غير المحذوفة. كان بالاسم وحده
+            //    ومن كل المواد: مادة محذوفة باسم مادة حية تأخذ الربط، فيُخصم مخزونها هي
+            //    (المخزون يتبع product_sync_uuid) وتُحسب كلفتها هي.
+            final productData = resolver.resolve(item.productId, item.productName);
             Product matchedProduct;
 
             if (productData != null) {
@@ -997,4 +1004,37 @@ class InvoiceController {
        return InvoiceSaveResult(success: false, errorMessage: e.toString());
     }
   }
+}
+
+/// 📦 مادة سطر الفاتورة عند الحفظ: بالمعرّف (غير محذوفة) ← بالاسم بين غير المحذوفة ←
+/// بالاسم كما كان (مواد قديمة/محذوفة، للتوافق). دالة صافية — مختبرة في
+/// test/controllers/invoice_product_resolver_test.dart.
+class _ProductResolver {
+  _ProductResolver(List<Map<String, Object?>> rows, {required Map<String, Map<String, dynamic>> legacyByName})
+      : _legacy = legacyByName {
+    for (final r in rows) {
+      if (((r['is_deleted'] as num?) ?? 0) != 0) continue;
+      final id = (r['id'] as num?)?.toInt();
+      if (id != null) _byId[id] = r;
+      final name = r['name'] as String?;
+      if (name != null) _byName.putIfAbsent(name, () => r);
+    }
+  }
+
+  final _byId = <int, Map<String, Object?>>{};
+  final _byName = <String, Map<String, Object?>>{};
+  final Map<String, Map<String, dynamic>> _legacy;
+
+  Map<String, dynamic>? resolve(int? productId, String name) =>
+      (productId != null ? _byId[productId] : null) ?? _byName[name] ?? _legacy[name];
+}
+
+/// للاختبار فقط: نفس قاعدة اختيار المادة عند الحفظ.
+Map<String, dynamic>? resolveInvoiceLineProductForTest(List<Map<String, Object?>> rows, int? productId, String name) {
+  final legacy = <String, Map<String, dynamic>>{};
+  for (final r in rows) {
+    final n = r['name'] as String?;
+    if (n != null) legacy[n] = r;
+  }
+  return _ProductResolver(rows, legacyByName: legacy).resolve(productId, name);
 }

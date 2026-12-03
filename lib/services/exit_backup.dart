@@ -98,6 +98,7 @@ class ExitBackup {
     }
 
     // اسألني (أو «احفظ دائماً» بلا مجلد صالح بعد)
+    if (!context.mounted) return true;
     final choice = await showDialog<_ExitChoice>(
       context: context,
       barrierDismissible: false,
