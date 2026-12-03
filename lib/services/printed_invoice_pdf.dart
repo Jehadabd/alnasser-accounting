@@ -16,6 +16,7 @@ import '../models/invoice_adjustment.dart';
 import '../models/invoice_item.dart';
 import '../models/product.dart';
 import 'invoice_pdf_service.dart';
+import 'invoice_line_product.dart';
 import 'pdf_header.dart';
 import 'product_codes.dart';
 import '../models/invoice_design_settings.dart' show InvoiceColumnConfig; // 🛡️ أعمدة الضمان
@@ -204,7 +205,7 @@ class PrintedInvoicePdf {
         final item = row['item'] as InvoiceItem;
         Product? product;
         try {
-          product = allProducts.firstWhere((p) => p.name == item.productName);
+          product = invoiceLineProduct(allProducts, item.productId, item.productName);
         } catch (e) {
           product = null;
         }

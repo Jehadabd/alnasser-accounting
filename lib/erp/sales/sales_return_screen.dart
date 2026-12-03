@@ -98,7 +98,16 @@ class _SalesReturnScreenState extends State<SalesReturnScreen> {
         _invoiceCtrl.clear();
       });
 
+  /// تحميل الفاتورة؛ أي خطأ (قاعدة البيانات مثلاً) يظهر رسالةً بدل أن يضيع بصمت.
   Future<void> _loadInvoice() async {
+    try {
+      await _loadInvoiceUnguarded();
+    } catch (e) {
+      if (mounted) showError(context, 'تعذّر تحميل الفاتورة: $e');
+    }
+  }
+
+  Future<void> _loadInvoiceUnguarded() async {
     final preset = _presetId;
     _presetId = null;
     final id = preset ?? await _svc.findInvoice(_invoiceCtrl.text);

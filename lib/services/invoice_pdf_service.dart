@@ -15,6 +15,7 @@ import 'package:alnaser/services/font_manager.dart';
 import 'package:alnaser/services/pdf_header.dart';
 import 'package:alnaser/utils/arabic_shaper.dart';
 import 'product_codes.dart'; // 🏷️ رمز المادة
+import 'invoice_line_product.dart';
 import '../models/invoice_design_settings.dart' show InvoiceColumnConfig; // 🛡️ أعمدة الضمان
 import '../erp/warranty/item_warranty.dart'; // 🛡️ ضمان السطر
 
@@ -342,7 +343,7 @@ class InvoicePdfService {
                             final quantity = (item.quantityIndividual ?? item.quantityLargeUnit ?? 0.0);
                             Product? product;
                             try {
-                              product = allProducts.firstWhere((p) => p.name == item.productName);
+                              product = invoiceLineProduct(allProducts, item.productId, item.productName);
                             } catch (_) {}
                             return pw.TableRow(children: [
                               dataCell('', font), // التأشيرة
@@ -611,7 +612,7 @@ class InvoicePdfService {
       // البحث عن المنتج
       Product? product;
       try {
-        product = allProducts.firstWhere((p) => p.name == item.productName);
+        product = invoiceLineProduct(allProducts, item.productId, item.productName);
       } catch (e) {
         product = null;
       }

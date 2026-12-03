@@ -137,11 +137,30 @@ class SalesReturnService {
         'مرتجعها يُنشأ من الجهاز الذي أنشأها أو بالدخول بحساب «$who».';
   }
 
+  /// 🧾 حالة الفاتورة الأصلية: المحذوفة والمعلّقة لا يُعمل منهما مرتجع — المعلّقة لم تُخرج
+  /// بضاعتها ولم يُسجَّل دينها، فمرتجعها كان يزيد المخزون وينقص الدين (أو يُخرج نقداً) بلا أصل.
+  static String? invoiceStateBlockReason({String? status, bool deleted = false}) {
+    if (deleted) return 'هذه الفاتورة محذوفة — لا يُعمل منها مرتجع.';
+    if ((status ?? '').trim() == 'معلقة') {
+      return 'هذه الفاتورة معلّقة لم تُحفظ بعد: لم تخرج بضاعتها ولم يُسجَّل دينها، فلا مرتجع منها. '
+          'احفظها أولاً أو عدّلها.';
+    }
+    return null;
+  }
+
   Future<String?> returnBlockReason(int invoiceId) async {
     final db = await erpDb();
     final r = await db.query('invoices',
-        columns: ['is_created_by_me', 'created_by_username'], where: 'id = ?', whereArgs: [invoiceId], limit: 1);
+        columns: ['is_created_by_me', 'created_by_username', 'status', 'is_deleted'],
+        where: 'id = ?',
+        whereArgs: [invoiceId],
+        limit: 1);
     if (r.isEmpty) return null;
+    final state = invoiceStateBlockReason(
+      status: r.first['status'] as String?,
+      deleted: ((r.first['is_deleted'] as num?)?.toInt() ?? 0) != 0,
+    );
+    if (state != null) return state;
     return returnBlockReasonFor(
       createdByMe: ((r.first['is_created_by_me'] as num?)?.toInt() ?? 1) != 0,
       creatorUsername: r.first['created_by_username'] as String?,

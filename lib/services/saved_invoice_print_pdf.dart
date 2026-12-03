@@ -26,6 +26,7 @@ import 'auth_service.dart';
 import 'database/business/customer_name_rule.dart';
 import 'database_service.dart';
 import 'invoice_staff_service.dart';
+import 'invoice_line_product.dart';
 import 'logo_service.dart';
 import 'printed_invoice_pdf.dart';
 import 'product_codes.dart';
@@ -116,13 +117,6 @@ class SavedInvoicePrintPdf {
     // 🎨 تصميم من «مصمم الفاتورة» مختار لهذا النوع؟
     final designed = await InvoiceLayoutStore.activeFor(target);
     if (designed != null) {
-      Product? byName(String n) {
-        for (final p in allProducts) {
-          if (p.name == n) return p;
-        }
-        return null;
-      }
-
       Product? byId(int? pid) {
         if (pid == null) return null;
         for (final p in allProducts) {
@@ -136,7 +130,7 @@ class SavedInvoicePrintPdf {
         final r = combinedRows[i];
         if (r['type'] == 'item') {
           final it = r['item'] as InvoiceItem;
-          rows.add(DesignedRows.item(i, it, byName(it.productName)));
+          rows.add(DesignedRows.item(i, it, invoiceLineProduct(allProducts, it.productId, it.productName)));
         } else {
           final a = r['adj'] as InvoiceAdjustment;
           rows.add(DesignedRows.adjustment(i, a, byId(a.productId)));

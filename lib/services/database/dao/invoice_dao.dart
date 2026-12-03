@@ -58,9 +58,10 @@ class InvoiceDao {
   }) async {
     final db = await getDatabase();
     
-    String whereClause = '1=1';
+    // 🗑️ المحذوفة منطقياً (معلّقة أُلغيت، أو حذف وصل بالمزامنة) لا تُعرض للتعديل
+    String whereClause = 'COALESCE(is_deleted, 0) = 0';
     List<dynamic> args = [];
-    
+
     if (searchName != null && searchName.trim().isNotEmpty) {
       // بالكلمات (أي ترتيب) أو بلا مسافات كلياً: «عبدالرحمن» = «عبد الرحمن»
       final words = searchName.trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();

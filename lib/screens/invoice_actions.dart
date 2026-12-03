@@ -21,6 +21,7 @@ import '../models/printer_device.dart';
 import '../models/product.dart';
 import '../models/invoice_input_data.dart'; // ✅ Added import
 import '../services/database_service.dart';
+import '../services/invoice_line_product.dart'; // 📦 مادة السطر للطباعة
 import '../wa_messages/wa_auto_docs.dart'; // 🤖 الإرسال التلقائي للعملاء المختارين
 import '../wa_messages/wa_doc_sender.dart'; // 📨 إرسال عبر واتساب
 import '../services/credit_limit_guard.dart'; // 🚫 سقف الدين
@@ -671,19 +672,12 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
     if (designed == null) return null;
     final appSettings = await SettingsManager.getAppSettings();
     final allProducts = await db.getAllProducts();
-    Product? byName(String n) {
-      for (final p in allProducts) {
-        if (p.name == n) return p;
-      }
-      return null;
-    }
-
     const money = ['price', 'amount', 'priceBeforeDiscount', 'discount'];
     final items = invoiceItems.where((it) => it.productName.trim().isNotEmpty).toList();
     final rows = <Map<String, String>>[
       for (var i = 0; i < items.length; i++)
         {
-          ...DesignedRows.item(i, items[i], byName(items[i].productName)),
+          ...DesignedRows.item(i, items[i], invoiceLineProduct(allProducts, items[i].productId, items[i].productName)),
           for (final k in money) k: '',
         },
     ];
@@ -907,13 +901,6 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
       // 🎨 تصميم من «مصمم الفاتورة» مختار لهذا النوع من الطباعة؟ (وإلا التصميم الأصلي أدناه)
       final designed = await InvoiceLayoutStore.activeFor(target);
       if (designed != null) {
-        Product? byName(String n) {
-          for (final p in allProducts) {
-            if (p.name == n) return p;
-          }
-          return null;
-        }
-
         Product? byId(int? id) {
           if (id == null) return null;
           for (final p in allProducts) {
@@ -927,7 +914,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
           final r = combinedRows[i];
           if (r['type'] == 'item') {
             final it = r['item'] as InvoiceItem;
-            rows.add(DesignedRows.item(i, it, byName(it.productName)));
+            rows.add(DesignedRows.item(i, it, invoiceLineProduct(allProducts, it.productId, it.productName)));
           } else {
             final a = r['adj'] as InvoiceAdjustment;
             rows.add(DesignedRows.adjustment(i, a, byId(a.productId)));

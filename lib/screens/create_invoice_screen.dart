@@ -53,6 +53,7 @@ import '../widgets/line_discount_dialog.dart';
 import '../widgets/profit_discount_dialog.dart'; // ٪
 import '../services/debt_reminders.dart'; // 📅
 import '../widgets/debt_reminder_editor.dart';
+import '../widgets/items_context_menu.dart'; // 🖱️ قائمة الزر الأيمن
 import '../owner/owner_access.dart';
 import '../wa_messages/wa_doc_sender.dart' show WaDocSender; // ⭐ زر واتساب لمشتركي المزامنة
 import '../services/held_invoices.dart'; // ⏸️
@@ -1938,31 +1939,48 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     }
   }
 
-  /// 🖱️ زر الفأرة الأيمن على جدول المواد
+  /// 🖱️ زر الفأرة الأيمن على جدول المواد — قائمة بتصميم الشاشة ([ItemsContextMenu]).
+  /// في الفاتورة المعروضة للقراءة: النسخ فقط، مع سطر يوضح أن اللصق ورفع الأسعار بعد «تعديل».
   Future<void> _showItemsContextMenu(Offset globalPos) async {
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (overlay == null) return;
-    final hasItems = _completeItems.isNotEmpty;
-    PopupMenuItem<String> entry(String v, IconData icon, String label, {bool enabled = true}) => PopupMenuItem<String>(
-          value: v,
-          enabled: enabled,
-          height: 42,
-          child: Row(children: [
-            Icon(icon, size: 19, color: enabled ? const Color(0xFF0F3460) : Colors.grey),
-            const SizedBox(width: 12),
-            Text(label, style: TextStyle(fontSize: 14, color: enabled ? const Color(0xFF1E293B) : Colors.grey)),
-          ]),
-        );
-    final v = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(globalPos & const Size(1, 1), Offset.zero & overlay.size),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      items: [
-        entry('paste', Icons.content_paste_rounded, 'لصق عناصر فاتورة', enabled: !isViewOnly),
-        entry('copy', Icons.copy_all_rounded, 'نسخ عناصر الفاتورة', enabled: hasItems),
-        if (!isViewOnly) const PopupMenuDivider(),
-        if (!isViewOnly) entry('raise', Icons.trending_up_rounded, 'رفع أسعار الفاتورة…', enabled: hasItems),
+    final n = _completeItems.length;
+    final hasItems = n > 0;
+    final v = await ItemsContextMenu.show(
+      context,
+      globalPosition: globalPos,
+      title: 'عناصر الفاتورة',
+      subtitle: hasItems ? '$n مادة في الفاتورة' : 'الفاتورة فارغة',
+      actions: [
+        ItemsMenuAction(
+          value: 'copy',
+          icon: Icons.copy_all_rounded,
+          label: 'نسخ عناصر الفاتورة',
+          hint: hasItems ? 'لنقل موادها إلى فاتورة أخرى' : 'لا مواد لنسخها بعد',
+          enabled: hasItems,
+        ),
+        if (!isViewOnly)
+          const ItemsMenuAction(
+            value: 'paste',
+            icon: Icons.content_paste_rounded,
+            label: 'لصق عناصر فاتورة',
+            hint: 'يضيف المواد المنسوخة إلى هذه الفاتورة',
+            color: ItemsContextMenu.teal,
+          ),
+        if (!isViewOnly) null,
+        if (!isViewOnly)
+          ItemsMenuAction(
+            value: 'raise',
+            icon: Icons.trending_up_rounded,
+            label: 'رفع أسعار الفاتورة…',
+            hint: hasItems ? 'بنسبة مئوية أو بمبلغ لكل المواد' : 'أضف مواد أولاً',
+            color: ItemsContextMenu.orange,
+            enabled: hasItems,
+          ),
       ],
+      footer: !isViewOnly
+          ? null
+          : (invoiceToManage?.isCreatedByMe ?? true)
+              ? 'الفاتورة معروضة للقراءة — اضغط القلم «تعديل الفاتورة» في الأعلى لِلّصق أو رفع الأسعار.'
+              : 'فاتورة مستوردة من جهاز آخر — للعرض والنسخ فقط.',
     );
     if (!mounted || v == null) return;
     switch (v) {

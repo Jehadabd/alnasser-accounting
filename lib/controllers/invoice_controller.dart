@@ -87,6 +87,17 @@ class InvoiceController {
 
   static String _nameKey(String n) => n.replaceAll(RegExp(r'\s+'), '').toLowerCase();
 
+  /// 🗑️ هل الفاتورة محذوفة حذفاً منطقياً؟ (قاعدة قديمة بلا العمود ⇒ لا)
+  Future<bool> _isInvoiceDeleted(int id) async {
+    try {
+      final d = await _db.database;
+      final r = await d.query('invoices', columns: ['is_deleted'], where: 'id = ?', whereArgs: [id], limit: 1);
+      return r.isNotEmpty && ((r.first['is_deleted'] as num?) ?? 0) != 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool _isInvoiceItemComplete(InvoiceItem item) {
     final hasValidQuantity = (item.quantityIndividual != null && item.quantityIndividual! > 0) ||
                              (item.quantityLargeUnit != null && item.quantityLargeUnit! > 0);
@@ -369,6 +380,18 @@ class InvoiceController {
         await _db.isRestoredRecordLocked('invoices', data.invoiceToManage!.id!)) {
       return InvoiceSaveResult(
           success: false, errorMessage: RestoredRecordLockedException.message);
+    }
+
+    // 🛡️ فاتورة محذوفة حذفاً منطقياً (معلّقة أُلغيت، أو حذف وصل بالمزامنة) لا يُحفظ فوقها:
+    //    الحفظ لا يمسّ عمود الحذف، فكانت تصير «محفوظة» وهي محذوفة — لا دين يُسجَّل لها
+    //    ولا مواد تُخصم، ولا تظهر إلا في قائمة التعديل.
+    if (!data.isNewInvoice &&
+        data.invoiceToManage?.id != null &&
+        await _isInvoiceDeleted(data.invoiceToManage!.id!)) {
+      return InvoiceSaveResult(
+        success: false,
+        errorMessage: 'هذه الفاتورة محذوفة، فلا يُحفظ تعديل عليها. أنشئ فاتورة جديدة إن أردت بيع موادها.',
+      );
     }
 
     // 🔒 تثبيت الإدخالات: لا فاتورة جديدة ولا تعديل بتاريخ داخل فترة مثبّتة

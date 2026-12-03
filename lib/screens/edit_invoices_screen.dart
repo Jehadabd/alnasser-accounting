@@ -1,5 +1,4 @@
 // screens/edit_invoices_screen.dart
-// screens/edit_invoices_screen.dart
 import '../erp/sales/sales_return_screen.dart';
 import '../erp/sales/sales_return_service.dart' show SalesReturnService;
 import '../services/auth_service.dart';
@@ -40,6 +39,13 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
   int _currentPage = 0;
   final int _pageSize = 50;
   Timer? _debounce;
+
+  /// 🔢 رقم الطلب الجاري: كل تحديث (بحث/فلتر) يرفعه، فنتيجة طلب أقدم تُهمل ولا تُخلط
+  /// بنتائج البحث الجديد (كانت صفحة قديمة تُلحق بالقائمة الجديدة فتظهر فواتير لا تطابق).
+  int _fetchGen = 0;
+
+  /// ⚠️ سبب فشل آخر تحميل (null = لا خطأ) — كان الفشل يظهر كأن «لا فواتير بعد».
+  String? _loadError;
   final Map<int, List<InvoiceAdjustment>> _invoiceAdjustments = {};
   final Map<int, double> _settlementTotals = {}; // إجمالي التسويات لكل فاتورة
   AppSettings? _appSettings;
@@ -67,9 +73,19 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
   }
 
   void _onSearchChanged() {
-    setState(() {}); // زر المسح داخل الحقل
-    if (_debounce?.isActive ?? false) _debounce!.cancel();
+    // المتحكم يُبلغ أيضاً عند تحريك المؤشر أو النقر داخل الخانة: لا يُعاد التحميل
+    // (وتقفز القائمة لأولها) إلا إذا تغيّر النص فعلاً.
+    final name = _nameController.text.trim();
+    final id = _idController.text.trim();
+    if (name == _searchName && id == _searchId) {
+      _debounce?.cancel();
+      setState(() {}); // زر المسح داخل الخانة
+      return;
+    }
+    setState(() {});
+    _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted) return;
       _searchName = _nameController.text.trim();
       _searchId = _idController.text.trim();
       _fetchInvoices(refresh: true);
@@ -77,15 +93,20 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
   }
 
   void _onScroll() {
+    if (!_scrollController.hasClients) return;
     if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 200) {
       _fetchInvoices();
     }
   }
 
   Future<void> _fetchInvoices({bool refresh = false}) async {
+    if (!mounted) return;
     if (refresh) {
+      _fetchGen++;
       setState(() {
         _loading = true;
+        _isFetchingMore = false;
+        _loadError = null;
         _currentPage = 0;
         _hasMoreData = true;
         _invoices.clear();
@@ -93,10 +114,12 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
         _settlementTotals.clear();
       });
     } else {
-      if (_isFetchingMore || !_hasMoreData) return;
+      if (_loading || _isFetchingMore || !_hasMoreData || _loadError != null) return;
       setState(() => _isFetchingMore = true);
     }
-    
+    final gen = _fetchGen;
+    bool stale() => !mounted || gen != _fetchGen;
+
     final db = DatabaseService();
     try {
       final newInvoices = await db.getInvoicesPaginated(
@@ -110,18 +133,16 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
         productName: _product?.name,
       );
       
+      if (stale()) return;
       if (newInvoices.isEmpty) {
-        setState(() {
-          _hasMoreData = false;
-          _loading = false;
-          _isFetchingMore = false;
-        });
+        setState(() => _hasMoreData = false);
         return;
       }
-      
+
       final newInvoiceIds = newInvoices.map((e) => e.id!).toList();
       final adjustmentsMap = await db.getInvoiceAdjustmentsMapForIds(newInvoiceIds);
-      
+      if (stale()) return;
+
       Map<int, List<InvoiceAdjustment>> adjustments = {};
       Map<int, double> totals = {};
       
@@ -147,8 +168,9 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
       });
     } catch (e) {
       debugPrint("Error fetching paginated invoices: $e");
+      if (!stale()) setState(() => _loadError = '$e');
     } finally {
-      if (mounted) {
+      if (!stale()) {
         setState(() {
           _loading = false;
           _isFetchingMore = false;
@@ -195,22 +217,34 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
   Future<void> _openInvoice(Invoice invoice) async {
     // 🛡️ اقرأ الفاتورة من قاعدة البيانات قبل فتحها: كائن القائمة قد يكون قديماً.
     Invoice freshInvoice = invoice;
+    bool deleted = false;
     try {
       if (invoice.id != null) {
         final loaded = await DatabaseService().getInvoiceById(invoice.id!);
         if (loaded != null) freshInvoice = loaded;
+        // 🗑️ حُذفت بعد ظهورها في القائمة (مزامنة أو جهاز آخر)
+        final d = await DatabaseService().database;
+        final r = await d.query('invoices',
+            columns: ['is_deleted'], where: 'id = ?', whereArgs: [invoice.id], limit: 1);
+        deleted = r.isEmpty || ((r.first['is_deleted'] as num?) ?? 0) != 0;
       }
     } catch (e) {
       debugPrint('تعذّر تحديث الفاتورة قبل الفتح: $e');
     }
     if (!mounted) return;
+    if (deleted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('هذه الفاتورة حُذفت — حُدّثت القائمة.')));
+      _fetchInvoices(refresh: true);
+      return;
+    }
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => CreateInvoiceScreen(
           existingInvoice: freshInvoice,
-          // المحفوظة أو المستوردة للعرض فقط
-          isViewOnly: freshInvoice.status == 'محفوظة' || !freshInvoice.isCreatedByMe,
+          // المحفوظة أو المستوردة للعرض فقط (وزر «تعديل» داخلها يفتح التعديل بقفل).
+          // كل ما ليس «معلقة» محفوظ — كما تعرضه البطاقة ويصفّيه فلتر «محفوظة».
+          isViewOnly: freshInvoice.status != 'معلقة' || !freshInvoice.isCreatedByMe,
         ),
       ),
     );
@@ -397,6 +431,35 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
 
   Widget _list() {
     if (_loading) return const Center(child: CircularProgressIndicator(color: _navy));
+    if (_loadError != null && _invoices.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.error_outline_rounded, size: 52, color: Color(0xFFDC2626)),
+            const SizedBox(height: 10),
+            const Text('تعذّر تحميل الفواتير',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: _text)),
+            const SizedBox(height: 4),
+            Text(_loadError!,
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: _muted, fontSize: 12.5)),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _navy,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: () => _fetchInvoices(refresh: true),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('إعادة المحاولة'),
+            ),
+          ]),
+        ),
+      );
+    }
     if (_invoices.isEmpty) {
       final searching = _searchName.isNotEmpty ||
           _searchId.isNotEmpty ||
@@ -420,9 +483,25 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
     return ListView.builder(
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 30),
-      itemCount: _invoices.length + (_isFetchingMore ? 1 : 0),
+      itemCount: _invoices.length + (_isFetchingMore || _loadError != null ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == _invoices.length) {
+          if (_loadError != null) {
+            // فشل تحميل الصفحة التالية: زر إعادة بدل التوقف الصامت
+            return Padding(
+              padding: const EdgeInsets.all(12),
+              child: Center(
+                child: TextButton.icon(
+                  onPressed: () {
+                    setState(() => _loadError = null);
+                    _fetchInvoices();
+                  },
+                  icon: const Icon(Icons.refresh_rounded, color: _navy),
+                  label: const Text('تعذّر تحميل المزيد — إعادة المحاولة', style: TextStyle(color: _navy)),
+                ),
+              ),
+            );
+          }
           return const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator(color: _navy)));
         }
         return _invoiceCard(_invoices[index]);
@@ -535,7 +614,7 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
                     make: () async {
                       final pdf = await _invoicePdf(invoice);
                       return WaDoc(
- showsDebt: true,
+                        showsDebt: true,
                         bytes: pdf.bytes,
                         fileName: pdf.fileName,
                         caption: 'فاتورة رقم ${invoice.invoiceNumber ?? invoice.id} — ${invoice.customerName}',

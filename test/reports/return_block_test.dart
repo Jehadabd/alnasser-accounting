@@ -33,4 +33,18 @@ void main() {
         SalesReturnService.returnBlockReasonFor(createdByMe: false, creatorUsername: '', currentUsername: ''),
         isNotNull);
   });
+
+  test('فاتورة معلّقة: لا مرتجع منها (لم تُخرج بضاعة ولم تسجّل ديناً)', () {
+    expect(SalesReturnService.invoiceStateBlockReason(status: 'معلقة'), isNotNull);
+    expect(SalesReturnService.invoiceStateBlockReason(status: ' معلقة '), isNotNull);
+  });
+
+  test('فاتورة محذوفة: لا مرتجع منها', () {
+    expect(SalesReturnService.invoiceStateBlockReason(status: 'محفوظة', deleted: true), isNotNull);
+  });
+
+  test('فاتورة محفوظة: مسموح', () {
+    expect(SalesReturnService.invoiceStateBlockReason(status: 'محفوظة'), isNull);
+    expect(SalesReturnService.invoiceStateBlockReason(status: null), isNull);
+  });
 }
