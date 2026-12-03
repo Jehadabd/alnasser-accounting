@@ -72,6 +72,7 @@ import '../erp/warranty/item_warranty.dart'; // 🛡️ عمود الضمان ف
 import '../services/unit_cost_math.dart'; // 📐 كلفة الوحدة من الأساس × المعامل
 import '../services/invoice_price_tools.dart'; // 🧮 رفع الأسعار ومستوى السعر ومعامل الوحدة
 import '../services/invoice_clipboard.dart'; // 📋 نسخ/لصق عناصر الفاتورة
+import '../erp/control/discount_limit.dart'; // 🏷️ أقصى خصم للموظف (من الإعدادات)
 import '../erp/stock_reservations.dart'; // 📦 حجز المسودّات المفتوحة (متاح = الرصيد − المحجوز)
 
 // Helper: format product ID - show raw value without zero-padding
@@ -1975,79 +1976,47 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
   double _currentInvoiceProfit = 0.0;
 
+  /// 📈 ربح الفاتورة (للمالك): لكل سطر مكتمل (المبلغ − كلفة الوحدة المباعة × الكمية)، ثم − الخصم.
+  /// كلفة الوحدة: في عرض فاتورة محفوظة ⇒ الكلفة المثبَّتة عليها يوم البيع (كما في التقارير)؛
+  /// وفي الإنشاء/التعديل ⇒ الكلفة الحالية للمادة بوحدة السطر، وهي نفسها ما يُثبَّت عند الحفظ.
+  /// (كان سطر القطعة يأخذ «كلفة السطر كله» على أنها كلفة القطعة، والوحدة المغيَّرة تبقى بكلفة
+  ///  وحدتها القديمة — فيظهر ربح أو خسارة غير حقيقيين.) أجور النقل ليست ربحاً.
   void _calculateProfit() {
     double totalProfit = 0.0;
-    
-    // Create a map of products for faster lookup
-    final Map<String, Product> productMap = {
-      for (var p in (_allProductsForUnits ?? [])) p.name: p
-    };
+    final all = _allProductsForUnits ?? const <Product>[];
+    final byId = <int, Product>{for (final p in all) if (p.id != null) p.id!: p};
+    final byName = <String, Product>{for (final p in all) p.name: p};
 
-    for (var item in invoiceItems) {
+    for (final item in invoiceItems) {
       if (!_isInvoiceItemComplete(item)) continue;
-      
-      final double sellingPrice = item.appliedPrice;
-      // Priority 1: Actual Cost Price (if specific batch/item cost is set)
-      final double? acp = item.actualCostPrice;
-      // Priority 4 (Fallback): Base Cost Price
-      final double itemBaseCost = item.costPrice ?? 0.0;
-      
-      final String saleType = item.saleType ?? '';
-      final double qi = item.quantityIndividual ?? 0.0;
-      final double ql = item.quantityLargeUnit ?? 0.0;
-      final double uilu = item.unitsInLargeUnit ?? 0.0;
-      
-      // Resolve product data
-      final Product? product = productMap[item.productName];
-      final String productUnit = product?.unit ?? '';
-      final double lengthPerUnit = product?.lengthPerUnit ?? 1.0;
-      final double productBaseCost = product?.costPrice ?? 0.0;
-      final Map<String, double> unitCosts = product?.getUnitCostsMap() ?? {};
-
-      final bool soldAsLargeUnit = ql > 0;
-      final double saleUnitsCount = soldAsLargeUnit ? ql : qi;
+      final qty = item.soldQuantity;
+      final saleType = item.saleType ?? '';
+      final product = (item.productId != null ? byId[item.productId] : null) ?? byName[item.productName];
+      final double? stamped = (item.actualCostPrice ?? 0) > 0 ? item.actualCostPrice : null;
 
       double costPerSaleUnit;
-      
-      if (acp != null && acp > 0) {
-        // Priority 1: Use actual cost price if available
-        costPerSaleUnit = acp;
-      } else if (soldAsLargeUnit) {
-        // Priority 2 & 3: Handle large units (Carton, Roll, etc.)
-        
-        // Check if specific cost exists for this sale type (e.g. cost of 'Carton')
-        if (unitCosts.containsKey(saleType)) {
-           costPerSaleUnit = unitCosts[saleType]!;
-        } else if (productUnit == 'meter' && saleType == 'لفة') {
-           // Special case for Rolls: Cost = Base Cost * Length
-           costPerSaleUnit = productBaseCost * lengthPerUnit;
-        } else {
-           // Default: Cost = Base Cost * Units in Large Unit
-           costPerSaleUnit = productBaseCost * (uilu > 0 ? uilu : 1.0);
-        }
+      if (isViewOnly && stamped != null) {
+        costPerSaleUnit = stamped;
+      } else if (product != null) {
+        costPerSaleUnit =
+            _calculateActualCostPrice(product, saleType, qty, unitsInLargeUnit: item.unitsInLargeUnit);
       } else {
-        // Priority 4: Selling in base units (Piece, Meter)
-        // Use item's stored cost if available, otherwise product's base cost
-        costPerSaleUnit = itemBaseCost > 0 ? itemBaseCost : productBaseCost;
+        costPerSaleUnit = stamped ?? 0.0;
       }
 
-
-      // 🔧 استخدام نسبة الربح المحددة في الإعدادات
-      if (costPerSaleUnit <= 0 && sellingPrice > 0) {
+      // كلفة غير معروفة: تقدير بنسبة الربح الافتراضية من الإعدادات (كما في تقارير الأرباح)
+      if (costPerSaleUnit <= 0 && item.appliedPrice > 0) {
         costPerSaleUnit = MoneyCalculator.getEffectiveCost(
-          0, 
-          sellingPrice, 
-          profitMargin: _adHocProfitPercentage / 100.0
+          0,
+          item.appliedPrice,
+          profitMargin: _adHocProfitPercentage / 100.0,
         );
       }
 
-      final double lineAmount = sellingPrice * saleUnitsCount;
-      final double lineCostTotal = costPerSaleUnit * saleUnitsCount;
-      
-      totalProfit += (lineAmount - lineCostTotal);
+      // المبلغ الفعلي للسطر (المقرَّب كما يُحفظ)، لا السعر × الكمية قبل التقريب
+      totalProfit += item.itemTotal - costPerSaleUnit * qty;
     }
-    
-    // Subtract discount from profit
+
     _currentInvoiceProfit = totalProfit - discount;
   }
 
@@ -2267,6 +2236,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       
       // 💰 تحميل إعدادات الأرباح
       _loadProfitSettings();
+      // 🏷️ أقصى خصم للموظف (إعداد مشترك يحدده المدير)
+      // (لا يُقصّ خصم فاتورة محفوظة عند فتحها — الحد يُطبَّق حين يكتب المستخدم الخصم)
+      InvoiceDiscountLimit.load().catchError((_) => InvoiceDiscountLimit.defaultPct);
       
 
       
@@ -2881,17 +2853,38 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     }
   }
 
+  /// المدير (أو جهاز بلا مستخدمين) بلا حد نسبي للخصم؛ الموظف بحسب الإعدادات.
+  bool get _isOwnerUser {
+    final u = AuthService().currentUser;
+    return u == null || u.isAdmin;
+  }
+
+  DateTime? _discountCapNoticeAt;
+
   // دالة مركزية لحماية الخصم
   void _guardDiscount() {
+    if (isViewOnly) return; // العرض لا يغيّر شيئاً
     try {
       final itemsTotal = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal);
       final double loadingFee = double.tryParse(loadingFeeController.text.replaceAll(',', '')) ?? 0.0;
       final currentTotalAmount = itemsTotal + loadingFee;
-      // الحد الأعلى للخصم هو أقل من نصف الإجمالي
-      final maxDiscount = (currentTotalAmount / 2) - 1;
-      if (discount > maxDiscount) {
-        discount = maxDiscount > 0 ? maxDiscount : 0.0;
+      // 🏷️ الحد من الإعدادات («موافقات المدير»): نسبة من قيمة البضاعة للموظف،
+      //    والمدير بلا حد نسبي (الخصم لا يبلغ قيمة البضاعة في الحالتين)
+      final pct = InvoiceDiscountLimit.cachedPct;
+      final maxDiscount = InvoiceDiscountLimit.maxDiscount(goodsTotal: itemsTotal, pct: pct, isAdmin: _isOwnerUser);
+      if (discount > maxDiscount + 0.004) {
+        discount = maxDiscount;
         discountController.text = formatNumber(discount);
+        final now = DateTime.now();
+        if (mounted && (_discountCapNoticeAt == null || now.difference(_discountCapNoticeAt!).inSeconds > 3)) {
+          _discountCapNoticeAt = now;
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(_isOwnerUser
+                ? 'الخصم لا يبلغ قيمة البضاعة — أقصاه ${formatNumber(maxDiscount)}'
+                : 'أقصى خصم مسموح لك ${formatNumber(pct)}% = ${formatNumber(maxDiscount)} (يحدده المدير من «موافقات المدير»)'),
+            backgroundColor: Colors.orange.shade800,
+          ));
+        }
       }
       if (discount < 0) {
         discount = 0.0;
@@ -7248,10 +7241,26 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     double quantity = _currentItem.quantityIndividual ??
         _currentItem.quantityLargeUnit ??
         1;
+    // 💰 كلفة الوحدة الجديدة (كانت تبقى كلفة الوحدة السابقة فيُخطئ تنبيه «تحت الكلفة» وربح السطر)
+    double? newUnitCost; // null = لا مادة معروفة (يبقى ما على السطر)
+    if (product.id != null && (product.costPrice ?? 0) <= 0) newUnitCost = 0.0;
+    if (product.id != null && (product.costPrice ?? 0) > 0) {
+      final stored = product.getUnitCostsMap()[newType];
+      newUnitCost = (stored != null && stored > 0)
+          ? stored
+          : (UnitCostMath.costOf(
+                  baseUnit: product.unit,
+                  unit: newType,
+                  baseCost: product.costPrice!,
+                  hierarchy: product.unitHierarchy,
+                  lengthPerUnit: product.lengthPerUnit) ??
+              product.costPrice! * conversionFactor);
+    }
     setState(() {
       _currentItem = _currentItem.copyWith(
         saleType: newType,
         appliedPrice: newAppliedPrice,
+        actualCostPrice: newUnitCost,
         unitsInLargeUnit: conversionFactor != 1.0 ? conversionFactor : null,
         itemTotal: quantity * newAppliedPrice,
         quantityIndividual:
@@ -7443,6 +7452,8 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
         productName: prod.name,
         unit: prod.unit,
         unitPrice: prod.unitPrice,
+        // 💰 كلفة وحدة الأساس للمادة الجديدة (لا كلفة مادة السطر السابقة)
+        actualCostPrice: prod.costPrice ?? 0.0, // 0 = غير معروفة (لا تبقى كلفة المادة السابقة)
         saleType: saleType,
         appliedPrice: suggestedPrice,
         itemTotal: quantity * suggestedPrice,

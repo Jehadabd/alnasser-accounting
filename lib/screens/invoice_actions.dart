@@ -48,6 +48,8 @@ import 'create_invoice_screen.dart';
 import '../controllers/invoice_controller.dart';
 import '../services/voucher_print.dart'; // 🧾 سندات التعديل بالقلم ومصمم السندات
 import '../erp/control/approval_gate.dart'; // ✅ موافقة المدير قبل العمليات الحساسة
+import '../erp/control/control_common.dart' show currentIsAdmin;
+import '../erp/control/discount_limit.dart'; // 🏷️ أقصى خصم للموظف
 import '../erp/control/print_audit.dart'; // 🖨️ تتبّع طباعة الفواتير
 import '../services/invoice_edit_voucher.dart'; // 🧾 سند مرتجع/إضافة للفاتورة النقدية
 import '../services/invoice_staff_service.dart'; // 👷 المجهز والمحاسب
@@ -275,6 +277,25 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
         backgroundColor: Colors.red,
       ));
       return null;
+    }
+
+    // 1.ب 🏷️ أقصى خصم للموظف (يحدده المدير) — حارس أخير عند الحفظ، أياً كان مصدر الخصم
+    if (inputData.discount > 0 && !await currentIsAdmin()) {
+      final pct = await InvoiceDiscountLimit.load().catchError((_) => InvoiceDiscountLimit.defaultPct);
+      final goods = inputData.invoiceItems
+          .where((it) => it.productName.trim().isNotEmpty && it.soldQuantity > 0)
+          .fold<double>(0, (s, it) => s + it.itemTotal);
+      final cap = InvoiceDiscountLimit.maxDiscount(goodsTotal: goods, pct: pct, isAdmin: false);
+      if (inputData.discount > cap + 0.5) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('الخصم ${NumberFormat('#,##0', 'en_US').format(inputData.discount)} أكبر من المسموح لك '
+                '(${pct.toStringAsFixed(pct % 1 == 0 ? 0 : 1)}% = ${NumberFormat('#,##0', 'en_US').format(cap)}) — لم تُحفظ الفاتورة'),
+            backgroundColor: Colors.red,
+          ));
+        }
+        return null;
+      }
     }
 
     // 1.أ 🚨 مبلغ كل سطر = الكمية × السعر (منقول من التطبيق القديم): خلل في الشاشة

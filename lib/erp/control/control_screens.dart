@@ -20,6 +20,7 @@ import 'branch_profit_screen.dart';
 import 'break_even_screen.dart';
 import 'cash_count_service.dart';
 import 'control_common.dart';
+import 'discount_limit.dart';
 import 'fixed_assets_screens.dart';
 import 'landed_cost_service.dart';
 import 'print_audit.dart';
@@ -476,6 +477,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
   DateTime _to = DateTime.now();
   ApprovalSettings? _s;
   final _pct = TextEditingController();
+  final _maxDisc = TextEditingController();
   final _transferMin = TextEditingController();
   List<Map<String, Object?>> _rows = const [];
   bool _admin = false;
@@ -489,6 +491,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
   @override
   void dispose() {
     _pct.dispose();
+    _maxDisc.dispose();
     _transferMin.dispose();
     super.dispose();
   }
@@ -497,10 +500,12 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
     try {
       final a = await currentIsAdmin();
       final s = await ApprovalSettings.load();
+      final maxDisc = await InvoiceDiscountLimit.load();
       if (!mounted) return;
       setState(() {
         _admin = a;
         _s = s;
+        _maxDisc.text = maxDisc == maxDisc.roundToDouble() ? '${maxDisc.round()}' : '$maxDisc';
         _pct.text = s.discountPct == s.discountPct.roundToDouble() ? '${s.discountPct.round()}' : '${s.discountPct}';
         _transferMin.text = '${s.cashTransferMin.round()}';
       });
@@ -523,8 +528,14 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
     final s = _s;
     if (s == null) return;
     final pct = parseMoney(_pct.text) ?? 0;
+    final maxDisc = parseMoney(_maxDisc.text);
+    if (maxDisc == null || maxDisc < 0 || maxDisc > 99) {
+      showError(context, 'أقصى خصم للموظف: اكتب نسبة من 0 إلى 99');
+      return;
+    }
     try {
       await ApprovalSettings.save(s.copyWith(discountPct: pct, cashTransferMin: parseMoney(_transferMin.text) ?? 0));
+      await InvoiceDiscountLimit.save(maxDisc);
       if (mounted) showOk(context, 'حُفظت إعدادات الموافقات');
     } catch (e) {
       if (mounted) showError(context, e);
@@ -586,8 +597,27 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                 child: Row(children: [
-                  const Expanded(child: Text('خصم الفاتورة أعلى من (٪) — 0 بلا قيد')),
+                  const Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('خصم الفاتورة يحتاج موافقة المدير إن زاد على (٪)'),
+                      Text('0 = بلا موافقة. الموظف يكمل بكلمة سر المدير.',
+                          style: TextStyle(fontSize: 11.5, color: ErpColors.muted)),
+                    ]),
+                  ),
                   SizedBox(width: 110, child: MoneyField(controller: _pct, label: '%', enabled: _admin)),
+                ]),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Row(children: [
+                  const Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('أقصى خصم يضعه الموظف على الفاتورة (٪)'),
+                      Text('حدّ لا يُتجاوز حتى بموافقة — من قيمة البضاعة. المدير بلا حد. الافتراضي 50.',
+                          style: TextStyle(fontSize: 11.5, color: ErpColors.muted)),
+                    ]),
+                  ),
+                  SizedBox(width: 110, child: MoneyField(controller: _maxDisc, label: '%', enabled: _admin)),
                 ]),
               ),
               if (_admin)
