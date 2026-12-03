@@ -340,7 +340,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
 
     // 🛑 تحويل فاتورة لها دين في السجل إلى نقد: تأكيد صريح، وتحذير إن وُجد وصل قبض
     //    بالمبلغ نفسه (يُطرح المبلغ مرتين) — منقول من التطبيق القديم
-    if (!inputData.isNewInvoice && widget.settlementForInvoice == null) {
+    if (!inputData.isNewInvoice) {
       if (!mounted) return null;
       if (!await DebtToCashConfirm.ask(context, inputData.invoiceToManage, inputData.paymentType)) {
         return null;
@@ -385,16 +385,15 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
     }
 
     // ✅ موافقة المدير قبل الحفظ: تاريخ سابق، بيع تحت الكلفة، خصم أعلى من المسموح
-    //    (المدير المسجّل لا يُسأل؛ التسوية على فاتورة سابقة ليست «تعديلاً» لتاريخها)
+    //    (المدير المسجّل لا يُسأل)
     {
       if (!mounted) return null;
-      final settlement = widget.settlementForInvoice != null;
-      final old = settlement ? null : inputData.invoiceToManage;
+      final old = inputData.invoiceToManage;
       final go = await ApprovalGate.checkInvoice(
         context,
         items: inputData.invoiceItems,
         discount: inputData.discount,
-        selectedDate: settlement ? DateTime.now() : inputData.selectedDate,
+        selectedDate: inputData.selectedDate,
         originalDate: old?.invoiceDate,
         invoiceId: old?.id,
         customerName: inputData.customerName,
@@ -435,7 +434,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
     // 📦 الفحص النهائي على الرصيد الفعلي لحظة الحفظ (الأول يحفظ يفوز): فاتورة أخرى أو
     //    جهاز آخر باع المادة بين الكتابة والحفظ ⇒ لا حفظ، ورسالة بالمادة والموجود الآن.
     //    عند التعديل تُحسب الزيادة على المحفوظ فقط. البيع بالسالب مسموح ⇒ لا فحص.
-    if (widget.settlementForInvoice == null) {
+    {
       final allowNeg = (await SettingsManager.getAppSettings()).allowNegativeStock;
       final block = await StockReservations.commitBlockReason(
         inputData.invoiceItems.where(_isInvoiceItemComplete),
@@ -1043,9 +1042,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
           : await generateInvoicePdf();
 
       // 🖨️ تسجيل الطباعة (فاتورة محفوظة فقط؛ لا يوقف الطباعة إن فشل)
-      if (widget.settlementForInvoice == null) {
-        await PrintAudit.record(invoiceToManage?.id, kind: rollFormat ? 'roll' : 'a4');
-      }
+      await PrintAudit.record(invoiceToManage?.id, kind: rollFormat ? 'roll' : 'a4');
 
       // 🌐 على الويب: فتح نافذة طباعة المتصفح مباشرة وتجنب استدعاءات Platform
       if (kIsWeb) {
@@ -1178,9 +1175,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
   Future<void> sendInvoiceWhatsApp() => WaDocSender.send(context, () async {
         final pdf = await generateInvoicePdf();
         final bytes = await pdf.save();
-        if (widget.settlementForInvoice == null) {
-          await PrintAudit.record(invoiceToManage?.id, kind: 'share');
-        }
+        await PrintAudit.record(invoiceToManage?.id, kind: 'share');
         final name = customerNameController.text.trim();
         final safe = (name.isEmpty ? 'نقدية' : name).replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
         return WaDoc(
@@ -1201,9 +1196,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
   Future<void> shareInvoice() async {
     try {
       final pdf = await generateInvoicePdf();
-      if (widget.settlementForInvoice == null) {
-        await PrintAudit.record(invoiceToManage?.id, kind: 'share');
-      }
+      await PrintAudit.record(invoiceToManage?.id, kind: 'share');
       // 🌐 الويب: مشاركة وتنزيل PDF مباشرة عبر المتصفح دون مجلدات مؤقتة
       if (kIsWeb) {
         final bytes = await pdf.save();

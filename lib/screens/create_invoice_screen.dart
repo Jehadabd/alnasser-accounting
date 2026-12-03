@@ -89,15 +89,12 @@ class CreateInvoiceScreen extends StatefulWidget {
   final Invoice? existingInvoice;
   final bool isViewOnly;
   final DebtTransaction? relatedDebtTransaction;
-  // إذا كانت غير null فهذا يعني فتح الشاشة بوضع تسوية لفاتورة محفوظة
-  final Invoice? settlementForInvoice;
 
   const CreateInvoiceScreen({
     super.key,
     this.existingInvoice,
     this.isViewOnly = false,
     this.relatedDebtTransaction,
-    this.settlementForInvoice,
     this.draftSlot = '',
   });
 
@@ -215,7 +212,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     // 🔒 حُفظ التعديل وتعود الشاشة للعرض ⇒ يُحرَّر حجز الفاتورة الآن (كان يبقى حتى انتهاء مدته
     //    لأن الإغلاق لا يحرّر إلا ما كان قيد التعديل). «تعديل» مرة أخرى يحجزها من جديد.
     final lockedId = invoiceToManage?.id;
-    if (lockedId != null && widget.settlementForInvoice == null) {
+    if (lockedId != null) {
       _invoiceLockHeartbeat?.cancel();
       db.lockingService.releaseLock(resourceType: 'invoice', resourceId: lockedId);
     }
@@ -2215,25 +2212,6 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       printingService = getPlatformPrintingService();
       invoiceToManage = widget.existingInvoice;
       isViewOnly = widget.isViewOnly;
-      // تفعيل وضع التسوية: افتح واجهة إدخال أصناف جديدة، لكن اربطها بالفاتورة الأساسية
-      if (widget.settlementForInvoice != null) {
-        // في وضع التسوية: اجعل الشاشة قابلة للإدخال، ولا تعدّل الأصناف الأصلية
-        isViewOnly = false;
-        invoiceToManage = widget.settlementForInvoice; // للربط ولأخذ العميل/التاريخ إن لزم
-        // نظف أي بيانات إدخال قديمة وابدأ بقائمة فارغة لتسوية جديدة
-        invoiceItems.clear();
-        _totalAmountController.text = '0';
-        // أضف صف فارغ كبداية
-        invoiceItems.add(InvoiceItem(
-          invoiceId: 0,
-          productName: '',
-          unit: '',
-          unitPrice: 0.0,
-          appliedPrice: 0.0,
-          itemTotal: 0.0,
-          uniqueId: InvoiceItem.newUid('placeholder'),
-        ));
-      }
       loadingFeeController = TextEditingController();
       _loadAutoSavedData();
       _loadSettlementInfo(); // جلب معلومات التسويات
@@ -3419,7 +3397,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   Future<void> _showCurrentCustomerName() async {
     final inv = invoiceToManage;
     final cid = inv?.customerId;
-    if (inv == null || cid == null || widget.settlementForInvoice != null) return;
+    if (inv == null || cid == null) return;
     try {
       final rows = await (await db.database).query('customers',
           columns: ['name'], where: 'id = ? AND COALESCE(is_deleted, 0) = 0', whereArgs: [cid], limit: 1);
@@ -3805,9 +3783,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     try {
       // 🧾 «فاتورة جديدة» من فاتورة محفوظة: الشاشة تصير فاتورة جديدة فعلاً — كانت تبقى
       //    مربوطة بالمحفوظة فيكتب «حفظ» البيانات الجديدة فوقها. ويُحرَّر حجزها.
-      // (وضع التسوية يبقى مربوطاً بفاتورته الأصلية — ذلك معناه)
-      final settlement = widget.settlementForInvoice != null;
-      final prev = settlement ? null : invoiceToManage;
+      final prev = invoiceToManage;
       if (prev?.id != null) {
         _invoiceLockHeartbeat?.cancel();
         db.lockingService.releaseLock(resourceType: 'invoice', resourceId: prev!.id!);
@@ -3819,11 +3795,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       }
       DebtReminders.pendingForNewInvoice = null;
       setState(() {
-        if (!settlement) {
-          invoiceToManage = null;
-          _invoiceAdjustments = [];
-          _totalSettlementAmount = 0.0;
-        }
+        invoiceToManage = null;
+        _invoiceAdjustments = [];
+        _totalSettlementAmount = 0.0;
         isViewOnly = false;
         hasUnsavedChanges = false;
         loadingFeeController.clear();
@@ -8715,7 +8689,8 @@ class _RaisePricesDialogState extends State<_RaisePricesDialog> {
   static const _navy = Color(0xFF0F3460);
   static const _border = Color(0xFFE2E8F0);
   static const _green = Color(0xFF15803D);
-  static const _rounds = <double, String>{1: 'لأقرب دينار', 250: '250', 500: '500', 1000: '1,000'};
+  // مفاتيح صحيحة: خريطة const لا تقبل مفاتيح double (لا مساواة أولية لها)
+  static const _rounds = <int, String>{1: 'لأقرب دينار', 250: '250', 500: '500', 1000: '1,000'};
 
   static final _nf = NumberFormat('#,##0.##', 'en_US');
   static String _fmt(num v) => _nf.format(v);
@@ -8837,7 +8812,7 @@ class _RaisePricesDialogState extends State<_RaisePricesDialog> {
                 ChoiceChip(
                   label: Text(e.value),
                   selected: _roundTo == e.key,
-                  onSelected: (_) => setState(() => _roundTo = e.key),
+                  onSelected: (_) => setState(() => _roundTo = e.key.toDouble()),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
                 ),
             ]),
