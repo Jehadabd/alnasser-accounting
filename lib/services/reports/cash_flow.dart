@@ -457,7 +457,13 @@ class CashFlow {
     if (type == 'invoice_payment_type_change') return 'type_change';
     if (type.startsWith('invoice_') || type == 'SETTLEMENT') return 'invoices';
     if (type.startsWith('تصحيح')) return 'corrections';
-    if (kind == 'discount' || kind == 'cheque' || kind == 'cheque_bounce' || kind == 'reconcile') return 'non_cash';
+    if (kind == 'discount' ||
+        kind == 'cheque' ||
+        kind == 'cheque_bounce' ||
+        kind == 'reconcile' ||
+        kind == 'delivery_fee') {
+      return 'non_cash';
+    }
     if (type == 'manual_debt' || type == 'opening_balance' || type == 'Debt_Added') return 'manual_debt';
     if (type == 'manual_payment' || type == 'Debt_Paid') return 'payments';
     return 'other';

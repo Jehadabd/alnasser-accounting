@@ -60,6 +60,9 @@ class ErpPosting {
         return Ledger.systemAccountId(db, 'sales_returns');
       case 'reconcile':
         return Ledger.systemAccountId(db, 'customer_settlement');
+      case 'delivery_fee':
+        // 🚚 أجرة شركة التوصيل تُنزَل من ذمتها: مدين «أجور شركات التوصيل» / دائن الذمم
+        return Ledger.systemAccountId(db, 'delivery_expense');
       default:
         throw LedgerException('نوع معاملة غير معروف: $kind');
     }
@@ -77,6 +80,8 @@ class ErpPosting {
         return 'مرتجع مبيعات على الحساب';
       case 'reconcile':
         return 'فرق مطابقة رصيد';
+      case 'delivery_fee':
+        return 'أجور توصيل (شركة التوصيل)';
       default:
         return kind;
     }

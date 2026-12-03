@@ -67,7 +67,7 @@ class Payslip {
 
   int get netFils => baseFils + bonusFils - deductionFils - advancesFils;
 
-  /// مصروف الشهر الكلي (السلف داخلة فيه لأنها صُرفت مصروفاً عند دفعها).
+  /// مصروف الشهر الكلي = الصافي + السلف المخصومة (قيد التسوية يحمّلها على الرواتب في شهرها).
   int get expenseFils => baseFils + bonusFils - deductionFils;
 
   String? get error {

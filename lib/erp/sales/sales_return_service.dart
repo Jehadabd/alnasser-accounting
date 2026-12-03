@@ -453,6 +453,11 @@ class SalesReturnService {
   Future<void> _voidDocument(Map<String, Object?> h, int id, String? reason) async {
     final db = await erpDb();
     await db.transaction((txn) async {
+      // 🔒 الحالة أولاً وبشرط «مرحّل»: إلغاءان متزامنان (ضغطتان، جهازان) ⇒ الثاني يُرفض هنا
+      //    ويُعكس دينه بالتعويض في voidReturn — لا يخرج المخزون مرتين
+      final n = await txn.update('sales_returns', {'status': 'void', 'notes': '${h['notes'] ?? ''} [ملغى: ${reason ?? ''}]'},
+          where: "id = ? AND status = 'posted'", whereArgs: [id]);
+      if (n != 1) throw ErpException('المرتجع ملغى مسبقاً');
       final items = await txn.query('sales_return_items', where: 'return_id = ?', whereArgs: [id]);
       for (final it in items) {
         if (it['movement_uuid'] == null) continue;
@@ -465,8 +470,6 @@ class SalesReturnService {
             note: 'إلغاء مرتجع ${h['return_no']}',
             warehouseId: h['warehouse_id'] as int?);
       }
-      await txn.update('sales_returns', {'status': 'void', 'notes': '${h['notes'] ?? ''} [ملغى: ${reason ?? ''}]'},
-          where: 'id = ?', whereArgs: [id]);
     });
   }
 

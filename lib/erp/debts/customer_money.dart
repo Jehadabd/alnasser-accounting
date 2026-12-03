@@ -24,7 +24,7 @@ import '../../providers/app_provider.dart';
 import '../erp_common.dart';
 
 /// وصف محاسبي لمعاملة دين.
-enum CustomerTxKind { cash, discount, cheque, chequeBounce, salesReturn, reconcile }
+enum CustomerTxKind { cash, discount, cheque, chequeBounce, salesReturn, reconcile, deliveryFee }
 
 extension CustomerTxKindX on CustomerTxKind {
   String get key {
@@ -41,6 +41,8 @@ extension CustomerTxKindX on CustomerTxKind {
         return 'sales_return';
       case CustomerTxKind.reconcile:
         return 'reconcile';
+      case CustomerTxKind.deliveryFee:
+        return 'delivery_fee';
     }
   }
 }

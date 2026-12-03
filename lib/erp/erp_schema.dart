@@ -663,6 +663,8 @@ class ErpSchema {
     ['inventory_writeoff', 'تالف وهدايا ومسحوبات بضاعة', '57', '5', 'expense', 0],
     ['customer_settlement', 'فروقات مطابقة أرصدة العملاء', '58', '5', 'expense', 0],
     ['manufacturing_absorbed', 'مصاريف صناعية محمّلة على الإنتاج', '59', '5', 'expense', 0],
+    // 🚚 أجور شركات التوصيل (مصروف بيع وتوزيع — لا «خصم مسموح» للعميل)
+    ['delivery_expense', 'أجور شركات التوصيل', '5207', '52', 'expense', 0],
   ];
 
   static Future<void> ensure(DatabaseExecutor db) async {

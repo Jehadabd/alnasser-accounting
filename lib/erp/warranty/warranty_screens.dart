@@ -377,6 +377,7 @@ class _WarrantyClaimEditorState extends State<WarrantyClaimEditor> {
         customerId: _customerId, customerName: name, productId: _productId, productName: prod);
     final prev = await WarrantyService.previousClaims(
         customerId: _customerId, customerName: name, productName: prod, exceptId: widget.claim?.id);
+    final invNo = s == null ? null : await WarrantyService.invoiceNumber(s.invoiceId);
     if (!mounted) return;
     setState(() {
       _previous = prev;
@@ -389,7 +390,7 @@ class _WarrantyClaimEditorState extends State<WarrantyClaimEditor> {
           _months.text = '${w.unit == WarrantyUnit.year ? w.value * 12 : w.value}';
           _saveMonths = false;
         }
-        _hint = 'من آخر فاتورة بيعت فيها لهذا العميل: رقم ${s.invoiceId} بتاريخ ${_day(s.date)}'
+        _hint = 'من آخر فاتورة بيعت فيها لهذا العميل: رقم $invNo بتاريخ ${_day(s.date)}'
             '${w == null || s.warrantyEnd == null ? '' : ' — ضمانها المسجَّل فيها: ${w.label} حتى ${ItemWarranty.show(ItemWarranty.iso(s.warrantyEnd!))}'}'
             '${s.warrantyTerms == null ? '' : '\nشروط الضمان: ${s.warrantyTerms}'}';
       } else {
@@ -636,6 +637,9 @@ class _WarrantyClaimScreenState extends State<WarrantyClaimScreen> {
   /// مرتجعات المبيعات المُرحَّلة لهذه المادة على فاتورة الطلب (منها مرتجع «مكتب الضمان»).
   List<InvoiceReturnDoc> _returns = const [];
 
+  /// رقم فاتورة البيع كما طُبع للعميل (كان يُعرض المعرّف الداخلي).
+  String? _invNo;
+
   @override
   void initState() {
     super.initState();
@@ -646,16 +650,19 @@ class _WarrantyClaimScreenState extends State<WarrantyClaimScreen> {
     final c = await WarrantyService.get(widget.claimId);
     final ev = c == null ? <WarrantyEvent>[] : await WarrantyService.events(widget.claimId);
     var rets = const <InvoiceReturnDoc>[];
+    String? invNo;
     if (c?.invoiceId != null) {
       try {
         rets = await InvoiceReturns.forInvoice(await erpDb(), c!.invoiceId!, productId: c.productId);
       } catch (_) {}
+      invNo = await WarrantyService.invoiceNumber(c!.invoiceId!);
     }
     if (!mounted) return;
     setState(() {
       _c = c;
       _events = ev;
       _returns = rets;
+      _invNo = invNo;
     });
   }
 
@@ -983,7 +990,7 @@ class _WarrantyClaimScreenState extends State<WarrantyClaimScreen> {
                     color: c.withinWarranty == null ? null : (c.withinWarranty! ? ErpColors.green : ErpColors.red),
                     width: 240,
                   ),
-                  if (c.invoiceId != null) InfoTile('فاتورة البيع', '${c.invoiceId}'),
+                  if (c.invoiceId != null) InfoTile('فاتورة البيع', _invNo ?? '#${c.invoiceId}'),
                   if ((c.supplierName ?? '').isNotEmpty) InfoTile('المورد', c.supplierName!),
                   if (c.sentDate != null) InfoTile('أُرسلت للمورد', _day(c.sentDate)),
                   if (c.backDate != null)
@@ -1216,6 +1223,8 @@ class _WarrantyStatsScreenState extends State<WarrantyStatsScreen> {
 
 /// 🖨️ إيصال استلام ضمان وصيانة لطلب — من شاشة الطلب ومن «استلام قطعة».
 Future<void> printWarrantyReceipt(BuildContext context, WarrantyClaim c) async {
+  final invNo = c.invoiceId == null ? null : await WarrantyService.invoiceNumber(c.invoiceId!);
+  if (!context.mounted) return;
   final extra = [
     if ((c.accessories ?? '').isNotEmpty) 'استُلم معها: ${c.accessories}',
     if ((c.notes ?? '').isNotEmpty) c.notes!,
@@ -1233,7 +1242,7 @@ Future<void> printWarrantyReceipt(BuildContext context, WarrantyClaim c) async {
         MapEntry('الضمان', c.withinWarranty == null ? 'غير معروف' : (c.withinWarranty! ? 'داخل الضمان' : 'خارج الضمان')),
         if (c.saleDate != null) MapEntry('تاريخ البيع', _day(c.saleDate)),
         if (c.warrantyEnd != null) MapEntry('نهاية الضمان', _day(c.warrantyEnd)),
-        if (c.invoiceId != null) MapEntry('فاتورة البيع', '${c.invoiceId}'),
+        if (invNo != null) MapEntry('فاتورة البيع', invNo),
       ],
       headers: const ['المادة', 'الكمية', 'الرقم التسلسلي', 'العطل'],
       rows: [

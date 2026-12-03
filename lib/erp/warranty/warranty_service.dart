@@ -435,6 +435,14 @@ class WarrantyService {
         await _event(t, id, WStatus.received, c.problem);
       } else {
         id = c.id!;
+        // 🛡️ طلب مربوط بسند استبدال/مرتجع قائم: مادته وفاتورته ثابتتان — تغييرهما كان ينقل
+        //    «ما استُبدل» إلى مادة/فاتورة أخرى فيُفتح حد الاستبدال لما خرج فعلاً
+        if (await _linkedDocBlock(t, id) != null) {
+          final old = await t.query('warranty_claims', columns: ['product_id', 'invoice_id'], where: 'id = ?', whereArgs: [id], limit: 1);
+          if (old.isNotEmpty && (old.first['product_id'] != c.productId || old.first['invoice_id'] != c.invoiceId)) {
+            throw ErpException('الطلب مربوط بسند استبدال أو مرتجع — لا تتغير مادته ولا فاتورته (ألغِ السند أولاً)');
+          }
+        }
         await t.update('warranty_claims', {...c.editableMap(), 'updated_at': now}, where: 'id = ?', whereArgs: [id]);
         await _event(t, id, 'edit', 'عُدّلت بيانات الاستلام');
       }
@@ -519,6 +527,18 @@ class WarrantyService {
     if (c != null) {
       ActivityLog.log('ضمان: حذف طلب', 'الضمان والصيانة', 'طلب ${c.claimNo} — ${c.productName} — ${c.customerName}')
           .catchError((_) {});
+    }
+  }
+
+  /// رقم فاتورة البيع كما يعرفه العميل (لا معرّفها الداخلي) — للعرض والطباعة.
+  static Future<String> invoiceNumber(int invoiceId) async {
+    try {
+      final d = await db();
+      final r = await d.query('invoices', columns: ['invoice_number'], where: 'id = ?', whereArgs: [invoiceId], limit: 1);
+      final n = r.isEmpty ? '' : '${r.first['invoice_number'] ?? ''}'.trim();
+      return n.isEmpty ? '#$invoiceId' : n;
+    } catch (_) {
+      return '#$invoiceId';
     }
   }
 

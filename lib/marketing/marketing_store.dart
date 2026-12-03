@@ -111,6 +111,11 @@ class MarketingStore {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL, from_day TEXT NOT NULL, to_day TEXT NOT NULL, goal TEXT, notes TEXT
       )''');
+    // ⏱️ وقت حجز المنشور للنشر — لكشف حجز انقطع (إغلاق البرنامج أثناء النشر)
+    final cols = await db.rawQuery('PRAGMA table_info(mk_posts)');
+    if (!cols.any((c) => c['name'] == 'claimed_at')) {
+      await db.execute('ALTER TABLE mk_posts ADD COLUMN claimed_at TEXT');
+    }
   }
 
   // ───────────── الحساب ─────────────
@@ -157,15 +162,36 @@ class MarketingStore {
     return p.id!;
   }
 
-  Future<void> deletePost(int id) async {
+  /// يحذف منشوراً لم يُنشر ولا يُنشر الآن. يعيد false إن لم يُحذف.
+  Future<bool> deletePost(int id) async {
     final db = await _db();
-    await db.delete('mk_posts', where: "id = ? AND status NOT IN ('published', 'publishing')", whereArgs: [id]);
+    return await db.delete('mk_posts', where: "id = ? AND status NOT IN ('published', 'publishing')", whereArgs: [id]) == 1;
   }
 
   /// يحجز المنشور للنشر (scheduled ⇒ publishing) — يمنع نشره مرتين من جهازين أو مؤقّتين.
   Future<bool> claim(int id) async {
     final db = await _db();
-    return await db.update('mk_posts', {'status': 'publishing'}, where: "id = ? AND status = 'scheduled'", whereArgs: [id]) == 1;
+    return await db.update('mk_posts', {'status': 'publishing', 'claimed_at': DateTime.now().toIso8601String()},
+            where: "id = ? AND status = 'scheduled'", whereArgs: [id]) ==
+        1;
+  }
+
+  /// أقصى مدة للنشر الواحد (مهلات الطلبات مجتمعة أقل منها بكثير).
+  static const staleAfter = Duration(minutes: 10);
+
+  /// 🧯 منشور بقي «يُنشر» أكثر من [staleAfter] (أُغلق البرنامج أو انقطع النشر في منتصفه)
+  /// ⇒ «فشل» بسبب واضح، فيظهر ويُعدَّل ويُعاد جدولته. لا يُعاد نشره آلياً: قد يكون نُشر فعلاً.
+  Future<int> recoverStale(DateTime now) async {
+    final db = await _db();
+    return db.update(
+      'mk_posts',
+      {
+        'status': 'failed',
+        'error': 'انقطع النشر قبل اكتماله — تحقّق من الصفحة: إن لم يظهر المنشور أعد جدولته',
+      },
+      where: "status = 'publishing' AND (claimed_at IS NULL OR claimed_at < ?)",
+      whereArgs: [now.subtract(staleAfter).toIso8601String()],
+    );
   }
 
   Future<void> markResult(int id, {String? fbId, String? igId, String? error}) async {

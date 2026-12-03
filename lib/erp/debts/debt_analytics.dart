@@ -50,8 +50,13 @@ class OpenInvoice {
     required this.date,
     required this.debtAmount,
     required this.remaining,
+    this.invoiceNumber,
   });
   final int invoiceId;
+
+  /// الرقم المطبوع على الفاتورة (المعرّف الداخلي إن لم يوجد).
+  final String? invoiceNumber;
+  String get label => (invoiceNumber ?? '').trim().isEmpty ? '#$invoiceId' : invoiceNumber!.trim();
   final int customerId;
   final String customerName;
   final DateTime date;
@@ -298,12 +303,12 @@ class DebtAnalytics {
       byParty.putIfAbsent(pid, () => []).add(r);
       names[pid] = (r['name'] as String?) ?? '';
     }
-    // المبلغ الآجل الأصلي لكل فاتورة (مجموع معاملاتها الموجبة)
+    // المبلغ الآجل لكل فاتورة = صافي معاملاتها (الآجل وتعديلاتها بالزيادة والنقص) — فلا يُعدّ
+    // تخفيض الفاتورة بتعديلها «تسديداً» في عمود المسدد
     final original = <int, double>{};
     for (final r in rows) {
       final inv = r['invoice_id'] as int?;
-      final a = d0(r['amount_changed']);
-      if (inv != null && a > 0) original[inv] = (original[inv] ?? 0) + a;
+      if (inv != null) original[inv] = (original[inv] ?? 0) + d0(r['amount_changed']);
     }
     final out = <OpenInvoice>[];
     byParty.forEach((pid, txs) {
@@ -322,13 +327,34 @@ class DebtAnalytics {
           customerId: pid,
           customerName: names[pid] ?? '',
           date: dateByInvoice[inv]!,
-          debtAmount: roundMoney(original[inv] ?? rem),
+          debtAmount: roundMoney((original[inv] ?? rem) < rem ? rem : (original[inv] ?? rem)),
           remaining: roundMoney(rem),
         ));
       });
     });
     out.sort((a, b) => a.date.compareTo(b.date));
-    return out;
+    // الرقم المطبوع لكل فاتورة (كان يُعرض المعرّف الداخلي)
+    final numbers = <int, String>{};
+    final ids = [for (final o in out) o.invoiceId];
+    for (var i = 0; i < ids.length; i += 500) {
+      final chunk = ids.sublist(i, i + 500 > ids.length ? ids.length : i + 500);
+      for (final r in await db.rawQuery(
+          'SELECT id, invoice_number FROM invoices WHERE id IN (${List.filled(chunk.length, '?').join(',')})', chunk)) {
+        numbers[r['id'] as int] = '${r['invoice_number'] ?? ''}';
+      }
+    }
+    return [
+      for (final o in out)
+        OpenInvoice(
+          invoiceId: o.invoiceId,
+          customerId: o.customerId,
+          customerName: o.customerName,
+          date: o.date,
+          debtAmount: o.debtAmount,
+          remaining: o.remaining,
+          invoiceNumber: numbers[o.invoiceId],
+        ),
+    ];
   }
 
   /// أنواع معاملات «تسديد» (الحالية والموروثة من دفتر الديون القديم).

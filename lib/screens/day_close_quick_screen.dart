@@ -136,6 +136,9 @@ class _DayCloseQuickScreenState extends State<DayCloseQuickScreen> {
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         WHERE substr(p.date, 1, 10) = ? AND e.cash_box_id = ? AND p.currency = 'IQD'
           AND p.payment_method IN ('cash', 'bank')
+          -- دفعة حُذفت من حساب المورد لم تخرج من الدرج
+          AND NOT EXISTS (SELECT 1 FROM supplier_transactions t
+                          WHERE t.payment_id = p.id AND COALESCE(t.is_deleted, 0) = 1)
         ORDER BY p.id''', [day, box]);
       for (final r in p) {
         out.add((label: 'دفعة للمورد ${r['n'] ?? ''}', amount: (r['a'] as num?)?.toDouble() ?? 0));
@@ -348,7 +351,8 @@ class _DayCloseQuickScreenState extends State<DayCloseQuickScreen> {
       );
       if (go != true || !mounted) return;
     }
-    await Navigator.push(context, MaterialPageRoute(builder: (_) => DayCloseScreen(initialDate: _day)));
+    // الدرج نفسه الذي سُجّل منه (كان يفتح صندوق الجهاز الافتراضي ولو اختير غيره هنا)
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => DayCloseScreen(initialDate: _day, initialBoxId: _boxId)));
   }
 
   Future<void> _pickDay() async {

@@ -121,7 +121,8 @@ class _HrScreenState extends State<HrScreen> {
             0 => _EmployeesTab(emps: _emps, onEdit: _editEmployee, onAdd: _editEmployee),
             1 => _AttendanceTab(store: _store, emps: _emps.where((e) => e.active).toList()),
             2 => _AdvancesTab(store: _store, emps: _emps),
-            3 => _PayrollTab(store: _store, emps: _emps.where((e) => e.active).toList()),
+            // الموقوف يظهر في الرواتب إن بقيت عليه سلفة أو صُرف له في الشهر (تسوية ذمته)
+            3 => _PayrollTab(store: _store, emps: _emps),
             _ => _CompetitionsTab(store: _store, emps: _emps),
           },
         ],
@@ -133,8 +134,9 @@ class _HrScreenState extends State<HrScreen> {
 
 // ═════════════════════ أدوات الصرف ═════════════════════
 
-/// يختار الصندوق وحساب المصروف (رواتب). null عند الإلغاء.
-Future<({int box, int account})?> _pickPayment(BuildContext context) async {
+/// يختار الصندوق، وحساب المصروف (رواتب) إن [askAccount]. null عند الإلغاء.
+/// السلفة لا تُسأل عن حساب مصروف: تُسجَّل ذمة على «سلف الموظفين».
+Future<({int box, int? account})?> _pickPayment(BuildContext context, {bool askAccount = true}) async {
   final boxes = await VouchersService().cashBoxes();
   if (!context.mounted) return null;
   if (boxes.isEmpty) {
@@ -142,8 +144,12 @@ Future<({int box, int account})?> _pickPayment(BuildContext context) async {
     return null;
   }
   CashBox? box = boxes.first;
-  final acc = await Pickers.account(context, title: 'حساب مصروف الرواتب', type: 'expense');
-  if (acc == null || !context.mounted) return null;
+  int? accId;
+  if (askAccount) {
+    final acc = await Pickers.account(context, title: 'حساب مصروف الرواتب', type: 'expense');
+    if (acc == null || !context.mounted) return null;
+    accId = acc.id;
+  }
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => StatefulBuilder(
@@ -163,7 +169,7 @@ Future<({int box, int account})?> _pickPayment(BuildContext context) async {
     ),
   );
   if (ok != true || box == null) return null;
-  return (box: box!.id, account: acc.id);
+  return (box: box!.id, account: accId);
 }
 
 // ═════════════════════ التبويبات ═════════════════════
@@ -252,11 +258,12 @@ class _AttendanceTabState extends State<_AttendanceTab> {
                       '${mins == null ? '' : ' • ${mins ~/ 60} س ${mins % 60} د'}'),
               trailing: _today
                   ? FilledButton.tonal(
-                      onPressed: () async {
+                      // 🔒 ضغطتان سريعتان كانتا تسجّلان حضوراً ثم انصرافاً في اللحظة نفسها
+                      onPressed: () => SaveLock.run(() async {
                         final what = await widget.store.punch(e.id!);
                         if (context.mounted) setToast(context, '$what: ${e.name}');
                         await _load();
-                      },
+                      }),
                       child: Text(inAt == null ? 'حضور' : 'انصراف'),
                     )
                   : null,
@@ -327,11 +334,16 @@ class _AdvancesTabState extends State<_AdvancesTab> {
     amount.dispose();
     note.dispose();
     if (ok != true || !mounted) return;
-    final pay = await _pickPayment(context);
+    // حساب «سلف الموظفين» موجود ⇒ لا سؤال عن حساب مصروف (كان يُسأل ثم يُهمَل)
+    final asAsset = await widget.store.advancesAccountReady();
+    if (!mounted) return;
+    final pay = await _pickPayment(context, askAccount: !asAsset);
     if (pay == null) return;
     try {
       await widget.store.payAdvance(e: e, amountFils: fils, cashBoxId: pay.box, accountId: pay.account, note: text);
-      if (mounted) setToast(context, 'صُرفت السلفة وسُجّل سند المصروف');
+      if (mounted) {
+        setToast(context, asAsset ? 'صُرفت السلفة وسُجّلت ذمة على الموظف (سلف الموظفين)' : 'صُرفت السلفة وسُجّل سند المصروف');
+      }
       await _load();
     } catch (err) {
       if (mounted) setToast(context, '$err', error: true);
@@ -441,9 +453,9 @@ class _PayrollTabState extends State<_PayrollTab> {
     ded.dispose();
     if (go != true || !mounted) return;
     final pay = await _pickPayment(context);
-    if (pay == null) return;
+    if (pay == null || pay.account == null) return;
     try {
-      await widget.store.payPayslip(e: e, p: p, cashBoxId: pay.box, accountId: pay.account);
+      await widget.store.payPayslip(e: e, p: p, cashBoxId: pay.box, accountId: pay.account!);
       if (mounted) setToast(context, 'صُرف راتب ${e.name}');
       await _load();
     } catch (err) {
@@ -459,10 +471,11 @@ class _PayrollTabState extends State<_PayrollTab> {
           IconButton(onPressed: () => _shift(1), icon: const Icon(Icons.chevron_left_rounded)),
         ]),
         for (final e in widget.emps)
+          if (e.active || _paid.containsKey(e.id) || Payslip.openAdvances(_adv, e.id!, _month) > 0)
           ListTile(
             leading: Icon(_paid.containsKey(e.id) ? Icons.check_circle_rounded : Icons.payments_outlined,
                 color: _paid.containsKey(e.id) ? kSetGreen : kSetNavy),
-            title: Text(e.name),
+            title: Text(e.active ? e.name : '${e.name} (موقوف)'),
             subtitle: Text(_paid.containsKey(e.id)
                 ? 'صُرف ${_m((_paid[e.id]!['net_fils'] as num).toInt())} (سلف ${_m((_paid[e.id]!['advances_fils'] as num).toInt())})'
                 : 'الأساسي ${_m(e.salaryFils)} • سلف مفتوحة ${_m(Payslip.openAdvances(_adv, e.id!, _month))}'),

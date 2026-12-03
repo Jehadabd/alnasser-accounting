@@ -41,6 +41,7 @@ import '../../services/voucher_print.dart' show VoucherPrint;
 import '../../wa_messages/wa_auto_docs.dart';
 import '../stock_helpers.dart';
 import '../../services/avco_cost_adjust.dart'; // 💰
+import '../../services/save_lock.dart'; // 🔒
 import 'item_warranty.dart';
 import 'warranty_screens.dart' show WarrantyClaimEditor, printWarrantyReceipt;
 import 'warranty_service.dart';
@@ -179,8 +180,11 @@ class WarrantyDesk {
     final returnable = await _returnable(d, invoiceId);
     final replaced = <int, double>{
       for (final r in await d.rawQuery('''
-        SELECT product_id AS pid, SUM(COALESCE(desk_base_qty, qty)) AS q FROM warranty_claims
-        WHERE invoice_id = ? AND desk_action = 'replace' GROUP BY product_id''', [invoiceId]))
+        SELECT product_id AS pid, SUM(COALESCE(desk_base_qty, qty)) AS q FROM warranty_claims w
+        WHERE invoice_id = ? AND desk_action = 'replace'
+          -- سند استبدال أُلغي ⇒ القطعة لم تخرج فعلاً، لا تُنقص الحد
+          AND NOT EXISTS (SELECT 1 FROM stock_docs s WHERE s.id = w.desk_ref AND s.status = 'void')
+        GROUP BY product_id''', [invoiceId]))
         if (r['pid'] != null) r['pid'] as int: d0(r['q']),
     };
     final out = <DeskLine>[];
@@ -461,7 +465,12 @@ class _WarrantyDeskScreenState extends State<WarrantyDeskScreen> {
     }
   }
 
+  // 🔒 ضغطتان سريعتان على «استبدال/استرجاع» كانتا تفتحان عمليتين (سندين أو مرتجعين)
   Future<void> _act(DeskLine l, String mode) async {
+    await SaveLock.run(() => _actUnlocked(l, mode));
+  }
+
+  Future<void> _actUnlocked(DeskLine l, String mode) async {
     final inv = _inv!;
     final p = await ErpStock.byId(await erpDb(), l.productId);
     if (p == null || !mounted) return;

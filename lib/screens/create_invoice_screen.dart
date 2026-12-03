@@ -352,6 +352,11 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
   List<Product> _searchResults = [];
   Product? _selectedProduct;
+  // 🔫 سعر الباركود الخاص (product_barcodes.sell_price لوحدة الأساس) للمادة المختارة بالمسح في
+  //    شريط الإدخال — كما يفعل الكاشير؛ null = تسعير المادة المعتاد.
+  double? _entryScanPrice;
+  // أسطر الجدول المُدخلة بمسح باركود له سعر خاص: uniqueId ⇒ سعر وحدة الأساس (لدمج المسح التالي)
+  final Map<String, double> _scanPricedLines = {};
   @override
   List<InvoiceItem> invoiceItems = [];
 
@@ -535,7 +540,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       case ScanNotFound():
         return (name: null, error: 'لا توجد مادة بالباركود أو الرمز «$code»');
     }
-    return _addScanned(product);
+    // 🔫 سعر بيع خاص بهذا الباركود (إن كان > 0) — كما يبيعه الكاشير وكما يعرضه قارئ الأسعار
+    final scanPrice = await ScanLookup.barcodePrice(await DatabaseService().database, product.id, code);
+    if (!mounted) return (name: null, error: null);
+    return _addScanned(product, scanPrice: scanPrice);
   }
 
   Future<Product?> _pickScanned(String code, List<Product> list) => showDialog<Product>(
@@ -553,17 +561,26 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         ),
       );
 
-  Future<({String? name, String? error})> _addScanned(Product p) async {
+  Future<({String? name, String? error})> _addScanned(Product p, {double? scanPrice}) async {
     if (!_allowNegativeStock && _availableOf(p) <= 1e-9) {
       final held = StockReservations.instance.holdersText(p.id, _draftId);
       return (name: null, error: '«${p.name}» ${held.isEmpty ? 'نافد من المخزون' : 'غير متاح — $held'} — لم يُضف');
     }
     p = _view(p); // 📦 بقية الفحوص بالمتاح
+    // «نوع فاتورة» صريح وللمادة سعر فيه ⇒ هو السعر وسعر الباركود لا يُستعمل (جملة تبقى جملة)
+    if (_selectedListType != InvoicePriceTools.defaultLevel && InvoicePriceTools.levelPrice(p, _selectedListType) != null) {
+      scanPrice = null;
+    }
     final base = p.translatedUnit;
     // المادة نفسها بالوحدة نفسها وبلا خصم سطر ⇒ الكمية +1 (لا يُزاد سطر هدية أو مخصوم)
     if (ScanSettings.current.repeatAddsQty) {
+      // وبسعر الباركود نفسه: سطر سعر خاص لا يُدمج مع سطر سعر القائمة (كما في الكاشير)
       final i = invoiceItems.lastIndexWhere((it) =>
-          it.productId != null && it.productId == p.id && it.saleType == base && it.discountType == null);
+          it.productId != null &&
+          it.productId == p.id &&
+          it.saleType == base &&
+          it.discountType == null &&
+          _scanPricedLines[it.uniqueId] == scanPrice);
       if (i != -1) {
         final st = await _rowStateAt(i);
         if (!mounted) return (name: null, error: null);
@@ -574,7 +591,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     }
     // شريط الإدخال العلوي: تُختار المادة ويبقى العدد للكاشير (Enter يضيفها)
     if (InvoiceEntryLayout.current.showEntryBar) {
-      _onProductSelected(p);
+      _onProductSelected(p, scanPrice: scanPrice);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _quantityController.text.trim().isEmpty) _quantityController.text = '1';
       });
@@ -600,7 +617,15 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     final st = await _rowStateAt(idx);
     if (!mounted) return (name: null, error: null);
     if (st == null) return (name: null, error: 'تعذّرت إضافة «${p.name}» — أعد المسح');
-    if (!await st.applyScanned(p)) return (name: null, error: 'تعذّرت إضافة «${p.name}»');
+    if (!await st.applyScanned(p, scanPrice: scanPrice)) return (name: null, error: 'تعذّرت إضافة «${p.name}»');
+    if (idx < invoiceItems.length) {
+      final uid = invoiceItems[idx].uniqueId;
+      if (scanPrice != null && st.usesScanPrice) {
+        _scanPricedLines[uid] = scanPrice;
+      } else {
+        _scanPricedLines.remove(uid);
+      }
+    }
     if (wasHere) _focusTrailingRowSoon();
     return (name: p.name, error: null);
   }
@@ -2410,6 +2435,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           setState(() {
             _searchResults = [];
             _selectedProduct = null;
+            _entryScanPrice = null;
           });
         }
       });
@@ -3218,11 +3244,17 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           } else {
             invoiceItems.add(newItem);
           }
+          // 🔫 سطر بسعر باركود خاص: المسح التالي بسعر القائمة لا يُدمج فيه
+          if (_entryScanPrice != null) {
+            _scanPricedLines[existingIndex != -1 ? invoiceItems[existingIndex].uniqueId : newItem.uniqueId] =
+                _entryScanPrice!;
+          }
           _productSearchController.clear();
           _quantityController.clear();
           _entryDiscountController.clear();
           _entryGift = false;
           _selectedProduct = null;
+          _entryScanPrice = null;
           _searchResults = [];
           selectedUnitForItem = 'قطعة';
           currentUnitOptions = ['قطعة'];
@@ -3860,6 +3892,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         preparerController.clear();
         accountantController.clear();
         invoiceSellerId = null;
+        _scanPricedLines.clear();
         _entryDiscountController.clear();
         _entryGift = false;
         _priceController.clear();
@@ -3875,6 +3908,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         discountController.clear();
         discount = 0.0;
         _selectedProduct = null;
+        _entryScanPrice = null;
         paymentType = 'نقد';
         selectedDate = DateTime.now();
         invoiceItems.clear(); // حذف جميع الأصناف فورًا
@@ -3966,13 +4000,14 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   }
 
   // 2. أضف دالة توليد الوحدات:
-  void _onProductSelected(Product product) {
+  void _onProductSelected(Product product, {double? scanPrice}) {
     try {
       final bool isOutOfStock = product.stockQuantity <= 0;
       final bool entryLocked = isOutOfStock && !_allowNegativeStock;
 
       setState(() {
         _selectedProduct = product;
+        _entryScanPrice = (scanPrice ?? 0) > 0 ? scanPrice : null;
         _isEntryLocked = entryLocked;
         _quantityController.clear();
         _productSearchController.text = product.name;
@@ -4033,7 +4068,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           default:
             newPriceLevel = product.price1;
         }
-        if (newPriceLevel == null || newPriceLevel == 0) {
+        if ((newPriceLevel == null || newPriceLevel == 0) && _entryScanPrice == null) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('المنتج المحدد لا يملك سعر "$_selectedListType".'),
@@ -5317,7 +5352,12 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       // 🧠 استشارة محرك التسعير الذكي عند إدخال صنف من جدول الفاتورة —
       //    إلا إن اختار المستخدم صراحةً «نوع فاتورة» غير المفرد وللمادة سعر فيه (جملة تبقى جملة)
       final explicitLevel = _selectedListType != InvoicePriceTools.defaultLevel && (basePrice ?? 0) > 0;
-      if (product.id != null && !explicitLevel) {
+      // 🔫 مادة مُسحت بباركود له سعر خاص ⇒ هو سعر وحدة الأساس (يُضرب بمعامل الوحدة أدناه)،
+      //    إلا إن اختير «نوع فاتورة» صريح وللمادة سعر فيه (جملة تبقى جملة)
+      final scanP = _entryScanPrice;
+      final useScan = scanP != null && !explicitLevel && _selectedProduct?.id == product.id;
+      if (useScan) basePrice = scanP;
+      if (product.id != null && !explicitLevel && !useScan) {
         try {
           int? custId;
           final custName = customerNameController.text.trim();
@@ -6304,6 +6344,11 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
   bool _isRowLocked = false; // 🔒 قفل السطر في حالة نفاد المخزون
   double? _lowestRecentPrice; // أدنى سعر خلال آخر 3 فواتير
   String? _lowestRecentInfo; // وصف مختصر: التاريخ ونوع البيع
+  // 🔫 سعر باركود خاص لوحدة الأساس لهذا السطر (مسح) — يبقى أساس السعر عند تغيير الوحدة
+  double? _scanPrice;
+
+  /// السطر مسعّر الآن بسعر الباركود الخاص (لا بنوع فاتورة صريح).
+  bool get usesScanPrice => _scanPrice != null;
   
   // دالة للتحقق مما إذا كان سعر البيع أقل من سعر التكلفة
   bool _isPriceBelowCost() {
@@ -6801,14 +6846,14 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
 
   /// 🔫 مادة من القارئ/الكاميرا لهذا السطر الفارغ: مسار الاختيار نفسه (التسعير وجلسة
   /// البحث الذكي) دون نقل المؤشر. يعيد false إن رُفضت.
-  Future<bool> applyScanned(Product p) async {
+  Future<bool> applyScanned(Product p, {double? scanPrice}) async {
     if (widget.isViewOnly) return false;
     p = widget.viewProduct?.call(p) ?? p; // 📦 الفحص بالمتاح
     if (!widget.allowNegativeStock && p.stockQuantity <= 0) return false;
     if (_isRowLocked) setState(() => _isRowLocked = false);
     SmartSearchService.instance.addProductToSession(p.id, p.name);
     _pickSeq++; // لا ينقل أي Enter معلّق المؤشر
-    await _applyProductSelection(p);
+    await _applyProductSelection(p, scanPrice: scanPrice);
     return mounted && _currentItem.productId == p.id;
   }
 
@@ -7223,6 +7268,10 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     if (levelP != null) {
       newAppliedPrice = levelP * conversionFactor;
       smartPriceFound = true;
+    } else if (_scanPrice != null && product.id == _currentItem.productId) {
+      // 🔫 سعر الباركود الخاص لوحدة الأساس × معامل الوحدة الجديدة (لا يطغى عليه التسعير الذكي)
+      newAppliedPrice = _scanPrice! * conversionFactor;
+      smartPriceFound = true;
     } else if (product.id != null) {
       try {
         final db = widget.databaseService ?? DatabaseService();
@@ -7426,7 +7475,7 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     }
   }
 
-  Future<void> _applyProductSelection(Product prod) async {
+  Future<void> _applyProductSelection(Product prod, {double? scanPrice}) async {
     final saleType = (prod.unit == 'piece') ? 'قطعة' : ((prod.unit == 'meter') ? 'متر' : prod.unit);
     
     // 🧠 السعر المقترح حسب «نمط التسعير» في الإعدادات (أنماط debt_book كلها):
@@ -7438,8 +7487,10 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     final double? levelP = widget.listType == InvoicePriceTools.defaultLevel
         ? null
         : InvoicePriceTools.levelPrice(prod, widget.listType);
-    double suggestedPrice = levelP ?? defaultPrice;
-    if (levelP == null) {
+    // 🔫 مسح باركود له سعر خاص ⇒ هو السعر (كالكاشير) — إلا مع «نوع فاتورة» صريح للمادة سعر فيه
+    final double? scanP = levelP == null && (scanPrice ?? 0) > 0 ? scanPrice : null;
+    double suggestedPrice = levelP ?? scanP ?? defaultPrice;
+    if (levelP == null && scanP == null) {
       try {
         final db = widget.databaseService ?? DatabaseService();
         int mode = 99;
@@ -7484,6 +7535,7 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     if (!mounted) return;
 
     setState(() {
+      _scanPrice = scanP; // اختيار يدوي ⇒ null
       _idController.text = prod.id?.toString() ?? '';
       _currentItem = _currentItem.copyWith(
         productId: prod.id, // ✅ Critical: Update ID

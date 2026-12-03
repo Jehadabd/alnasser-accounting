@@ -8,6 +8,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
+
 import 'package:flutter/foundation.dart';
 
 import 'marketing_store.dart';
@@ -38,6 +40,7 @@ class MarketingPublisher {
     _busy = true;
     final s = store ?? MarketingStore();
     try {
+      await s.recoverStale(DateTime.now()); // 🧯 حجز انقطع ⇒ «فشل» ظاهر
       final cfg = await s.settings();
       if (cfg['auto'] != '1') return null;
       final pageId = cfg['page_id'];
@@ -74,6 +77,9 @@ class MarketingPublisher {
         fb = img != null && await img.exists() ? await c.postPhoto(pageId, img, p.text) : await c.postText(pageId, p.text);
       } on MetaException catch (e) {
         errors.add('فيسبوك: ${e.message}');
+      } catch (e) {
+        // مهلة أو خطأ شبكة: كان يخرج من هنا فيبقى المنشور «يُنشر» إلى الأبد
+        errors.add('فيسبوك: ${_netError(e)}');
       }
     }
     if (p.instagram) {
@@ -84,6 +90,8 @@ class MarketingPublisher {
           ig = await c.postInstagram(igId, p.imageUrl!, p.text);
         } on MetaException catch (e) {
           errors.add('إنستغرام: ${e.message}');
+        } catch (e) {
+          errors.add('إنستغرام: ${_netError(e)}');
         }
       }
     }
@@ -106,4 +114,11 @@ class MarketingPublisher {
     }
     return ok ? 'نُشر' : errors.join(' • ');
   }
+
+  /// خطأ غير صادر من Meta (مهلة/شبكة). المهلة لا تعني أنه لم يُنشر.
+  static String _netError(Object e) => switch (e) {
+        TimeoutException() => 'انتهت المهلة قبل رد Meta — تحقّق من الصفحة قبل إعادة الجدولة (قد يكون نُشر)',
+        http.ClientException(:final message) => 'تعذّر الاتصال بـ Meta: $message',
+        _ => '$e',
+      };
 }

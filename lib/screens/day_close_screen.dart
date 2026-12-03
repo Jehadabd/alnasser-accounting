@@ -25,8 +25,11 @@ import 'transactions_list_dialog.dart';
 import '../services/save_lock.dart'; // 🔒 قفل الحفظ
 
 class DayCloseScreen extends StatefulWidget {
-  const DayCloseScreen({super.key, this.initialDate});
+  const DayCloseScreen({super.key, this.initialDate, this.initialBoxId});
   final DateTime? initialDate;
+
+  /// الدرج المختار في «إقفال اليوم في دقيقة» — يُعدّ هو نفسه (لا صندوق الجهاز الافتراضي).
+  final int? initialBoxId;
 
   @override
   State<DayCloseScreen> createState() => _DayCloseScreenState();
@@ -59,7 +62,7 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
     _opening.addListener(_redraw);
     _counted.addListener(_redraw);
     // 🗃️ المتوقع لصندوق هذا الجهاز وحده (كان لكل الصناديق معاً بينما العدّ يُحفظ لصندوق واحد)
-    DeviceDefaults.cashBoxId().then((b) {
+    (widget.initialBoxId != null ? Future.value(widget.initialBoxId) : DeviceDefaults.cashBoxId()).then((b) {
       if (!mounted) return;
       setState(() {
         _boxId = b;

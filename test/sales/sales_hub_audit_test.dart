@@ -14,6 +14,7 @@ import 'package:alnaser/erp/delivery/delivery_store.dart';
 import 'package:alnaser/erp/pos/scale_barcode.dart';
 import 'package:alnaser/erp/sales/invoice_extras.dart';
 import 'package:alnaser/erp/sales/sales_return_service.dart';
+import 'package:alnaser/marketing/marketing_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -101,5 +102,69 @@ void main() {
     final o = (await s.orders(companyId: cid)).single;
     expect(o.status, DeliveryStatus.pending);
     expect(o.codFils, 200);
+  });
+
+  test('🚚 أجور التسوية: تظهر «غير مسجّلة» حتى تُسجَّل، ومعرّفها المحجوز ثابت', () async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath,
+        options: OpenDatabaseOptions(singleInstance: false));
+    addTearDown(db.close);
+    await DeliveryStore.ensureSchema(db);
+    await db.execute(
+        'CREATE TABLE transactions (id INTEGER PRIMARY KEY, transaction_uuid TEXT, is_deleted INTEGER DEFAULT 0)');
+    final s = DeliveryStore(db: () async => db);
+    final cid = await s.saveCompany(DeliveryCompany(name: 'شركة'));
+    final id = await s.saveOrder(
+        DeliveryOrder(companyId: cid, customerName: 'زبون', codFils: 1000000, feeFils: 50000, createdAt: DateTime(2026, 11, 1)));
+    var o = (await s.orders(companyId: cid)).single;
+    await s.setStatus(o, DeliveryStatus.out);
+    o = (await s.orders(companyId: cid)).single;
+    await s.setStatus(o, DeliveryStatus.delivered);
+    final st = await s.settle(cid);
+    expect(st.id, isPositive);
+    expect(id, isPositive);
+
+    var pend = await s.unpostedFees(cid);
+    expect(pend.single.feeFils, 50000);
+    final u1 = await s.feeTxUuid(pend.single.id, () => 'uuid-1');
+    final u2 = await s.feeTxUuid(pend.single.id, () => 'uuid-2');
+    expect(u1, 'uuid-1');
+    expect(u2, 'uuid-1'); // إعادة المحاولة بالمعرّف نفسه ⇒ لا أجرة مكررة
+
+    await db.insert('transactions', {'transaction_uuid': 'uuid-1'});
+    pend = await s.unpostedFees(cid);
+    expect(pend, isEmpty);
+
+    // حُذفت معاملة الأجور ⇒ تعود غير مسجّلة وبمعرّف جديد
+    await db.update('transactions', {'is_deleted': 1}, where: 'transaction_uuid = ?', whereArgs: ['uuid-1']);
+    pend = await s.unpostedFees(cid);
+    expect(pend.length, 1);
+    expect(await s.feeTxUuid(pend.single.id, () => 'uuid-3'), 'uuid-3');
+  });
+
+  test('📣 منشور بقي «يُنشر» بعد انقطاع ⇒ «فشل» ظاهر، والحديث لا يُمس', () async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath,
+        options: OpenDatabaseOptions(singleInstance: false));
+    addTearDown(db.close);
+    await MarketingStore.ensureSchema(db);
+    final s = MarketingStore(db: () async => db);
+    final now = DateTime(2026, 12, 4, 12);
+    final a = await s.savePost(MkPost(text: 'قديم', at: now.subtract(const Duration(hours: 1))));
+    final b = await s.savePost(MkPost(text: 'حديث', at: now));
+    expect(await s.claim(a), isTrue);
+    expect(await s.claim(b), isTrue);
+    // حجز «a» قبل 30 دقيقة، و«b» الآن
+    await db.update('mk_posts', {'claimed_at': now.subtract(const Duration(minutes: 30)).toIso8601String()},
+        where: 'id = ?', whereArgs: [a]);
+    await db.update('mk_posts', {'claimed_at': now.toIso8601String()}, where: 'id = ?', whereArgs: [b]);
+    expect(await s.recoverStale(now), 1);
+    final posts = {for (final p in await s.posts()) p.id: p};
+    expect(posts[a]!.status, MkStatus.failed);
+    expect(posts[a]!.error, isNotNull);
+    expect(posts[b]!.status, MkStatus.publishing);
+    // منشور يُنشر الآن لا يُعدَّل ولا يُحذف
+    expect(await s.deletePost(b), isFalse);
+    await expectLater(s.savePost(MkPost(id: b, text: 'x', at: now)), throwsA(anything));
   });
 }

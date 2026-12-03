@@ -5,8 +5,12 @@
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
+import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
 
+import '../../providers/app_provider.dart';
 import '../../widgets/settings_kit.dart';
+import '../debts/customer_money.dart';
 import '../debts/receipt_screen.dart';
 import '../erp_common.dart';
 import '../pickers.dart';
@@ -206,7 +210,8 @@ class _DeliveryHubScreenState extends State<DeliveryHubScreen> {
   List<Widget> _companiesView() => [
         const SetBanner(
           'الطريقة الصحيحة حسابياً: اربط الشركة بحساب في سجل الديون، واحفظ فاتورة الطلب ديناً على ذلك الحساب. '
-          'عند التسوية يُسجَّل ما تسلّمته بوصل قبض (والأجرة خصماً) — فلا يدخل الصندوق مال لم يصل.',
+          'عند التسوية تُسجَّل الأجور على حساب الشركة مصروفاً في «أجور شركات التوصيل»، ويُسجَّل ما تسلّمته '
+          'بوصل قبض — فلا يدخل الصندوق مال لم يصل، ولا تُحسب الأجرة خصماً على المبيعات.',
         ),
         const SizedBox(height: 10),
         if (_companies.isEmpty)
@@ -215,7 +220,9 @@ class _DeliveryHubScreenState extends State<DeliveryHubScreen> {
           for (final c in _companies)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: _CompanyCard(store: _store, company: c, onEdit: () => _editCompany(c), onChanged: _load),
+              // المفتاح: بطاقة كل شركة تبقى لها (لا يظهر حساب شركة على أخرى بعد إعادة الترتيب)
+              child: _CompanyCard(
+                  key: ValueKey(c.id), store: _store, company: c, onEdit: () => _editCompany(c), onChanged: _load),
             ),
       ];
 }
@@ -223,7 +230,7 @@ class _DeliveryHubScreenState extends State<DeliveryHubScreen> {
 // ═════════════════════ بطاقة حساب شركة ═════════════════════
 
 class _CompanyCard extends StatefulWidget {
-  const _CompanyCard({required this.store, required this.company, required this.onEdit, required this.onChanged});
+  const _CompanyCard({super.key, required this.store, required this.company, required this.onEdit, required this.onChanged});
   final DeliveryStore store;
   final DeliveryCompany company;
   final VoidCallback onEdit;
@@ -234,6 +241,7 @@ class _CompanyCard extends StatefulWidget {
 
 class _CompanyCardState extends State<_CompanyCard> {
   DeliveryBalance? _b;
+  List<({int id, int feeFils, DateTime settledAt})> _unposted = const [];
 
   @override
   void initState() {
@@ -242,8 +250,60 @@ class _CompanyCardState extends State<_CompanyCard> {
   }
 
   Future<void> _load() async {
-    final o = await widget.store.orders(companyId: widget.company.id, unsettledOnly: true, limit: 100000);
-    if (mounted) setState(() => _b = DeliveryBalance.of(o));
+    try {
+      final o = await widget.store.orders(companyId: widget.company.id, unsettledOnly: true, limit: 100000);
+      final u = await widget.store.unpostedFees(widget.company.id!);
+      if (mounted) {
+        setState(() {
+          _b = DeliveryBalance.of(o);
+          _unposted = u;
+        });
+      }
+    } catch (e) {
+      if (mounted) setToast(context, '$e', error: true);
+    }
+  }
+
+  /// 🚚 أجور التسويات على حساب الشركة: تُنزَل من دينها وتُرحَّل مصروف «أجور شركات التوصيل».
+  /// كل تسوية بمعرّف محجوز مسبقاً ⇒ إعادة المحاولة لا تكرر الأجرة.
+  Future<void> _postFees() async {
+    final c = widget.company;
+    final pend = await widget.store.unpostedFees(c.id!);
+    if (pend.isEmpty || c.customerId == null || !mounted) return;
+    final total = pend.fold<int>(0, (s, p) => s + p.feeFils);
+    final ok = await confirmDialog(
+      context,
+      'أجور التوصيل',
+      'تسجيل أجور ${c.name} (${_m(total)} عن ${pend.length} تسوية) على حسابها في سجل الديون؟\n'
+          'تُنزَل من دين الشركة وتُرحَّل مصروفاً في «أجور شركات التوصيل» — لا خصماً مسموحاً.',
+      ok: 'تسجيل',
+    );
+    if (!ok || !mounted) return;
+    final app = context.read<AppProvider>();
+    try {
+      final done = await SaveLock.run(() async {
+        for (final p in pend) {
+          final uuid = await widget.store.feeTxUuid(p.id, () => const Uuid().v4());
+          await CustomerMoney.post(
+            null,
+            provider: app,
+            customerId: c.customerId!,
+            amount: -fromFils(p.feeFils),
+            kind: CustomerTxKind.deliveryFee,
+            note: 'أجور توصيل ${c.name} — تسوية رقم ${p.id}',
+            date: p.settledAt,
+            refType: 'delivery_settlement',
+            refId: p.id,
+            presetUuid: uuid,
+          );
+        }
+        return true;
+      });
+      if (done == true && mounted) setToast(context, 'سُجّلت أجور التوصيل ${_m(total)} على حساب ${c.name}');
+    } catch (e) {
+      if (mounted) setToast(context, '$e', error: true);
+    }
+    await _load();
   }
 
   Future<void> _settle() async {
@@ -267,8 +327,10 @@ class _CompanyCardState extends State<_CompanyCard> {
       await widget.onChanged();
       await _load();
       if (c.customerId != null && mounted) {
+        if (r.balance.feeFils > 0) await _postFees();
+        if (!mounted) return;
         final go = await confirmDialog(context, 'وصل القبض',
-            'افتح «وصل قبض» لحساب ${c.name} الآن؟ اكتب فيه ما تسلّمته (${_m(r.balance.netFils)})، والأجرة خصماً إن سجّلت التحصيل كاملاً.',
+            'افتح «وصل قبض» لحساب ${c.name} الآن؟ اكتب فيه ما تسلّمته فعلاً (الصافي ${_m(r.balance.netFils)}).',
             ok: 'فتح الوصل');
         if (go && mounted) {
           await Navigator.push(context,
@@ -296,15 +358,27 @@ class _CompanyCardState extends State<_CompanyCard> {
               Text('قيد التوصيل: ${b.open} • مسلّم غير مُسوّى: ${b.delivered} • راجع: ${b.returned}'),
               Text('التحصيل ${_m(b.codFils)} − الأجور ${_m(b.feeFils)} = الصافي لك ${_m(b.netFils)}',
                   style: const TextStyle(fontWeight: FontWeight.w800)),
+              if (_unposted.isNotEmpty)
+                Text(
+                  c.customerId == null
+                      ? 'أجور تسويات سابقة غير مسجّلة: ${_m(_unposted.fold<int>(0, (s, p) => s + p.feeFils))} — اربط الشركة بحساب في سجل الديون لتسجيلها'
+                      : 'أجور تسويات سابقة غير مسجّلة على حساب الشركة: ${_m(_unposted.fold<int>(0, (s, p) => s + p.feeFils))}',
+                  style: const TextStyle(color: kSetOrange, fontWeight: FontWeight.w700),
+                ),
               const SizedBox(height: 8),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: FilledButton.icon(
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                FilledButton.icon(
                   onPressed: b.orders.isEmpty ? null : _settle,
                   icon: const Icon(Icons.handshake_rounded),
                   label: const Text('تسوية الحساب'),
                 ),
-              ),
+                if (_unposted.isNotEmpty && c.customerId != null)
+                  OutlinedButton.icon(
+                    onPressed: _postFees,
+                    icon: const Icon(Icons.receipt_long_rounded),
+                    label: const Text('تسجيل الأجور على حساب الشركة'),
+                  ),
+              ]),
             ]),
     );
   }
@@ -475,7 +549,14 @@ class _OrderDialogState extends State<_OrderDialog> {
                   for (final c in widget.companies)
                     if (c.active || c.id == _companyId) DropdownMenuItem(value: c.id, child: Text(c.name)),
                 ],
-                onChanged: (v) => setState(() => _companyId = v ?? _companyId),
+                onChanged: (v) => setState(() {
+                  _companyId = v ?? _companyId;
+                  // طلب جديد: الأجرة تتبع أجرة الشركة المختارة الافتراضية
+                  if (widget.order == null) {
+                    final c = widget.companies.where((x) => x.id == _companyId);
+                    if (c.isNotEmpty) _fee.text = _n.format(fromFils(c.first.defaultFeeFils).round());
+                  }
+                }),
               ),
               TextField(controller: _customer, decoration: const InputDecoration(labelText: 'اسم الزبون')),
               TextField(controller: _phone, decoration: const InputDecoration(labelText: 'هاتف الزبون'), keyboardType: TextInputType.phone),

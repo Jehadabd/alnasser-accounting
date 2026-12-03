@@ -37,17 +37,22 @@ class _MarketingScreenState extends State<MarketingScreen> {
   }
 
   Future<void> _load() async {
-    final cfg = await _store.settings();
-    final t = await _store.token();
-    final p = await _store.posts();
-    final c = await _store.campaigns();
-    if (!mounted) return;
-    setState(() {
-      _cfg = cfg;
-      _hasToken = t != null && t.isNotEmpty;
-      _posts = p;
-      _campaigns = c;
-    });
+    try {
+      await _store.recoverStale(DateTime.now()); // 🧯 منشور بقي «يُنشر» بعد انقطاع ⇒ «فشل» يُعدَّل
+      final cfg = await _store.settings();
+      final t = await _store.token();
+      final p = await _store.posts();
+      final c = await _store.campaigns();
+      if (!mounted) return;
+      setState(() {
+        _cfg = cfg;
+        _hasToken = t != null && t.isNotEmpty;
+        _posts = p;
+        _campaigns = c;
+      });
+    } catch (e) {
+      if (mounted) setToast(context, '$e', error: true);
+    }
   }
 
   bool get _connected => _hasToken && (_cfg['page_id'] ?? '').isNotEmpty;
@@ -150,6 +155,8 @@ class _MarketingScreenState extends State<MarketingScreen> {
       }
     } on MetaException catch (e) {
       lines.add(e.message);
+    } catch (e) {
+      lines.add('تعذّر جلب التفاعل: $e'); // مهلة/شبكة
     }
     if (!mounted) return;
     await showDialog<void>(
@@ -257,7 +264,9 @@ class _AccountCardState extends State<_AccountCard> {
       setState(() => _msg = 'رُبطت الصفحة «${p.name}»${p.instagramId == null ? ' (بلا إنستغرام أعمال)' : ' وحساب إنستغرامها'} ✓');
       await widget.onChanged();
     } on MetaException catch (e) {
-      setState(() => _msg = e.message);
+      if (mounted) setState(() => _msg = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _msg = 'تعذّر الاتصال بـ Meta: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -453,8 +462,13 @@ class _PostDialogState extends State<_PostDialog> {
           if (widget.post?.id != null)
             TextButton(
               onPressed: () async {
-                await widget.store.deletePost(widget.post!.id!);
-                if (context.mounted) Navigator.pop(context, true);
+                final ok = await widget.store.deletePost(widget.post!.id!);
+                if (!context.mounted) return;
+                if (!ok) {
+                  setState(() => _err = 'المنشور نُشر أو يُنشر الآن — لا يُحذف');
+                  return;
+                }
+                Navigator.pop(context, true);
               },
               child: const Text('حذف', style: TextStyle(color: kSetRed)),
             ),

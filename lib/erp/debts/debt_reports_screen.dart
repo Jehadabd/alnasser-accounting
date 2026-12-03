@@ -476,14 +476,19 @@ class _OpenInvoicesScreenState extends State<OpenInvoicesScreen> {
   List<OpenInvoice> get _visible {
     if (_q.isEmpty) return _rows;
     final digits = latinDigits(_q).replaceAll('#', '');
-    return _rows.where((r) => NameSearch.matches(r.customerName, _q) || '${r.invoiceId}' == digits).toList();
+    return _rows
+        .where((r) =>
+            NameSearch.matches(r.customerName, _q) ||
+            '${r.invoiceId}' == digits ||
+            latinDigits(r.invoiceNumber ?? '').replaceAll('#', '') == digits)
+        .toList();
   }
 
   List<String> get _headers => ['الفاتورة', 'العميل', 'التاريخ', 'العمر (يوم)', 'المبلغ الآجل', 'المسدد', 'المتبقي'];
   List<List<String>> get _data => [
         for (final r in _visible)
           [
-            '#${r.invoiceId}',
+            r.label,
             r.customerName,
             fmtDate(r.date),
             '${r.ageDays}',
@@ -498,7 +503,8 @@ class _OpenInvoicesScreenState extends State<OpenInvoicesScreen> {
     final total = _visible.fold(0.0, (s, r) => s + r.remaining);
     return ErpPage(
       title: 'الفواتير غير المسددة',
-      subtitle: '${fmtQty(_visible.length)} فاتورة — المتبقي ${fmtMoney(total)} (التسديدات تُخصم من الأقدم أولاً)',
+      subtitle: '${fmtQty(_visible.length)} فاتورة — المتبقي ${fmtMoney(total)} '
+          '(التسديد العام يُخصم من الأقدم أولاً، وتعديل الفاتورة من فاتورته)',
       icon: Icons.receipt_outlined,
       actions: exportActions(context, title: 'الفواتير غير المسددة', headers: () => _headers, rows: () => _data),
       body: Column(children: [

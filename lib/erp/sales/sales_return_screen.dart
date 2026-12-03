@@ -131,7 +131,7 @@ class _SalesReturnScreenState extends State<SalesReturnScreen> {
     final share = await _svc.invoiceDiscountShare(id);
     final db = await erpDb();
     final items = await db.rawQuery('''
-      SELECT ii.product_name, ii.sale_type, ii.applied_price, ii.units_in_large_unit, p.id AS pid,
+      SELECT ii.product_name, ii.sale_type, ii.applied_price, ii.item_total, ii.units_in_large_unit, p.id AS pid,
              ii.quantity_large_unit AS ql, ii.quantity_individual AS qi
       FROM invoice_items ii
       JOIN products p ON (p.sync_uuid = ii.product_sync_uuid OR (ii.product_sync_uuid IS NULL AND p.name = ii.product_name))
@@ -140,15 +140,22 @@ class _SalesReturnScreenState extends State<SalesReturnScreen> {
     final lines = <DocLine>[];
     final seen = <String, int>{}; // مفتاح السطر ⇐ موضعه في lines
     final soldBase = <double>[]; // ما بيع في كل سطر بالوحدة الأساسية (كما في returnableFromInvoice)
+    // 🧾 المادة نفسها بالوحدة نفسها في أكثر من سطر بأسعار مختلفة ⇒ متوسط ما دُفع فيها
+    //    (كان يُؤخذ سعر أول سطر وحده)
+    final paid = <double>[], qtyInUnit = <double>[];
     for (final it in items) {
       final pid = it['pid'] as int;
       final ql = d0(it['ql']);
       final f = d0(it['units_in_large_unit']);
       final base = ql > 0 ? ql * (f > 0 ? f : 1) : d0(it['qi']);
+      final q = ql > 0 ? ql : d0(it['qi']);
       final key = '$pid|${it['sale_type']}';
       final at = seen[key];
       if (at != null) {
         soldBase[at] += base;
+        paid[at] += d0(it['item_total']);
+        qtyInUnit[at] += q;
+        if (qtyInUnit[at] > 1e-9) lines[at].price = roundMoney(paid[at] / qtyInUnit[at] * share);
         continue;
       }
       final p = await ErpStock.byId(db, pid);
@@ -156,6 +163,8 @@ class _SalesReturnScreenState extends State<SalesReturnScreen> {
       final u = p.unitNamed(it['sale_type'] as String?);
       seen[key] = lines.length;
       soldBase.add(base);
+      paid.add(d0(it['item_total']));
+      qtyInUnit.add(q);
       lines.add(DocLine(product: p, unit: u, quantity: 0, price: roundMoney(d0(it['applied_price']) * share)));
     }
     // ↩️ يبدأ المرتجع كلياً: كل سطر بالمتبقي منه؛ للجزئي أنقِص الكمية أو احذف السطر
@@ -382,10 +391,13 @@ class _SalesReturnScreenState extends State<SalesReturnScreen> {
             OutlinedButton.icon(
               icon: const Icon(Icons.person_search),
               label: Text(_customer?.name ?? 'اختيار عميل مسجّل'),
-              onPressed: () async {
-                final c = await Pickers.customer(context);
-                if (c != null) setState(() => _customer = c);
-              },
+              // 🔒 مرتجع من فاتورة عميل: يُردّ لعميل الفاتورة نفسه (كان يمكن اختيار غيره فيُنزل دين عميل آخر)
+              onPressed: _invoiceId != null && _invHeader?['customer_id'] != null
+                  ? null
+                  : () async {
+                      final c = await Pickers.customer(context);
+                      if (c != null) setState(() => _customer = c);
+                    },
             ),
             if (_customer == null)
               SizedBox(
@@ -576,7 +588,12 @@ class _SalesReturnsListScreenState extends State<SalesReturnsListScreen> {
                 final reason = await askText(ctx, 'سبب الإلغاء');
                 if (reason == null || !ctx.mounted) return;
                 try {
-                  await SalesReturnService().voidReturn(ctx, r['id'] as int, reason: reason);
+                  // 🔒 ضغطتان سريعتان كانتا تعيدان الدين مرتين
+                  final done = await SaveLock.run(() async {
+                    await SalesReturnService().voidReturn(ctx, r['id'] as int, reason: reason);
+                    return true;
+                  });
+                  if (done != true) return;
                   if (ctx.mounted) Navigator.pop(ctx);
                   _load();
                 } catch (e) {

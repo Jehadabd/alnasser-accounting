@@ -4,6 +4,9 @@
 //   delivery_companies • delivery_orders • delivery_settlements
 // التسوية تُعلِّم الطلبات «مُسوّاة» وتحفظ مبالغها داخل معاملة واحدة. قبض المال نفسه
 // يُسجَّل بوصل قبض من سجل الديون (المسار المحاسبي المعتمد) — هذا الملف لا يقبض شيئاً.
+// 🚚 أجور التسوية تُسجَّل (بموافقة المستخدم من الشاشة) على حساب الشركة بنوع «أجور توصيل»
+//    = مصروف «أجور شركات التوصيل» لا «خصم مسموح». معرّف المعاملة يُحجز هنا أولاً
+//    (fee_tx_uuid) فلا تُسجَّل الأجرة مرتين وإن انقطع التسجيل في منتصفه.
 
 import 'package:sqflite/sqflite.dart';
 
@@ -68,6 +71,10 @@ class DeliveryStore {
         note TEXT,
         created_by TEXT
       )''');
+    final cols = await db.rawQuery('PRAGMA table_info(delivery_settlements)');
+    if (!cols.any((c) => c['name'] == 'fee_tx_uuid')) {
+      await db.execute('ALTER TABLE delivery_settlements ADD COLUMN fee_tx_uuid TEXT');
+    }
   }
 
   // ───────────── الشركات ─────────────
@@ -165,6 +172,44 @@ class DeliveryStore {
           [id, ...ids]);
       if (n != ids.length) throw ErpException('تغيّرت الطلبات أثناء التسوية — أعد المحاولة');
       return (id: id, balance: b);
+    });
+  }
+
+  /// تسويات الشركة التي لها أجور لم تُسجَّل بعد على حسابها (لا معاملة بمعرّفها المحجوز).
+  Future<List<({int id, int feeFils, DateTime settledAt})>> unpostedFees(int companyId) async {
+    final db = await _db();
+    final rows = await db.rawQuery('''
+      SELECT s.id, s.fee_fils, s.settled_at FROM delivery_settlements s
+      WHERE s.company_id = ? AND s.fee_fils > 0
+        AND (s.fee_tx_uuid IS NULL OR NOT EXISTS (
+          SELECT 1 FROM transactions t WHERE t.transaction_uuid = s.fee_tx_uuid AND COALESCE(t.is_deleted, 0) = 0))
+      ORDER BY s.id''', [companyId]);
+    return [
+      for (final r in rows)
+        (
+          id: (r['id'] as num).toInt(),
+          feeFils: (r['fee_fils'] as num).toInt(),
+          settledAt: DateTime.tryParse('${r['settled_at']}') ?? DateTime.now(),
+        )
+    ];
+  }
+
+  /// يحجز (أو يعيد) معرّف معاملة أجور التسوية — قبل تسجيلها.
+  Future<String> feeTxUuid(int settlementId, String Function() fresh) async {
+    final db = await _db();
+    return db.transaction((txn) async {
+      final r = await txn.query('delivery_settlements', columns: ['fee_tx_uuid'], where: 'id = ?', whereArgs: [settlementId]);
+      if (r.isEmpty) throw ErpException('التسوية غير موجودة');
+      final cur = r.first['fee_tx_uuid'] as String?;
+      if (cur != null && cur.isNotEmpty) {
+        // معاملة بالمعرّف نفسه حُذفت ⇒ معرّف جديد (المحذوفة لا تُعاد)
+        final del = await txn.query('transactions',
+            columns: ['id'], where: 'transaction_uuid = ? AND COALESCE(is_deleted, 0) = 1', whereArgs: [cur], limit: 1);
+        if (del.isEmpty) return cur;
+      }
+      final u = fresh();
+      await txn.update('delivery_settlements', {'fee_tx_uuid': u}, where: 'id = ?', whereArgs: [settlementId]);
+      return u;
     });
   }
 

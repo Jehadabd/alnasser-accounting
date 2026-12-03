@@ -68,6 +68,8 @@ String customerTxLabel(String? type, String? kind, int? invoiceId, double amount
       return 'مرتجع مبيعات';
     case 'reconcile':
       return 'فرق مطابقة';
+    case 'delivery_fee':
+      return 'أجور توصيل';
   }
   switch (type) {
     case 'opening_balance':

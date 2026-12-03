@@ -326,7 +326,21 @@ class _QuotationEditorScreenState extends State<QuotationEditorScreen> {
         terms: _terms.text);
   }
 
+  // 🔒 ضغطتان على «تحويل إلى فاتورة» كانتا تفتحان شاشتي فاتورة للعرض نفسه (فاتورتين).
+  //    (لا SaveLock هنا: شاشة الفاتورة المفتوحة لها قفل حفظها)
+  bool _converting = false;
+
   Future<void> _convert() async {
+    if (_converting) return;
+    _converting = true;
+    try {
+      await _convertUnguarded();
+    } finally {
+      _converting = false;
+    }
+  }
+
+  Future<void> _convertUnguarded() async {
     if (_valid != null && _valid!.isBefore(DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day))) {
       final ok = await confirmDialog(context, 'انتهت صلاحية العرض', 'انتهت صلاحية هذا العرض. تحويله إلى فاتورة رغم ذلك؟');
       if (!ok) return;
@@ -720,7 +734,20 @@ class _OrderEditorScreenState extends State<OrderEditorScreen> {
   }
 
   /// تحويل المتبقي من طلب مبيعات إلى فاتورة، وتسجيل ما سُلّم فعلاً منها.
+  bool _delivering = false;
+
+  // 🔒 ضغطتان على «تسليم ← فاتورة» كانتا تفتحان شاشتي فاتورة للطلب نفسه
   Future<void> _deliverSales() async {
+    if (_delivering) return;
+    _delivering = true;
+    try {
+      await _deliverSalesUnguarded();
+    } finally {
+      _delivering = false;
+    }
+  }
+
+  Future<void> _deliverSalesUnguarded() async {
     if (_id == null && !await _save()) return;
     final lines = await _svc.orderLines(_id!, remainingOnly: true);
     if (lines.isEmpty) {
@@ -780,9 +807,14 @@ class _OrderEditorScreenState extends State<OrderEditorScreen> {
         ],
       ),
     );
+    final qty = {for (final e in ctrls.entries) e.key: parseMoney(e.value.text) ?? 0};
+    final refText = ref.text.trim();
     if (ok != true) return;
-    await _svc.recordDelivery(_id!, {for (final e in ctrls.entries) e.key: parseMoney(e.value.text) ?? 0},
-        ref: ref.text.trim().isEmpty ? null : 'فاتورة شراء ${ref.text.trim()}');
+    try {
+      await _svc.recordDelivery(_id!, qty, ref: refText.isEmpty ? null : 'فاتورة شراء $refText');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
     await _load();
   }
 

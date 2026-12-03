@@ -569,7 +569,7 @@ class _DeviceCashScreenState extends State<DeviceCashScreen> {
                     child: _mini('تعديل $totalEdited فاتورة سابقة', _signed(totalEdits),
                         color: totalEdits < 0 ? kSetRed : kSetText)),
               Expanded(child: _mini('صافي اليوم', fmtMoney(totalNet), color: totalNet < 0 ? kSetRed : kSetText)),
-              Expanded(child: _mini('صافي المقبوض', fmtMoney(totalPaid), color: totalPaid < 0 ? kSetRed : kSetGreen)),
+              Expanded(child: _mini('المقبوض من الفواتير', fmtMoney(totalPaid), color: totalPaid < 0 ? kSetRed : kSetGreen)),
             ]),
           ),
         ],
@@ -635,7 +635,7 @@ class _DeviceCashScreenState extends State<DeviceCashScreen> {
           Expanded(
               child: _mini('صافي اليوم', fmtMoney(d?.net ?? 0), color: (d?.net ?? 0) < 0 ? kSetRed : kSetText)),
           Expanded(
-              child: _mini('صافي المقبوض', fmtMoney(d?.netPaid ?? 0),
+              child: _mini('المقبوض من الفواتير', fmtMoney(d?.netPaid ?? 0),
                   color: (d?.netPaid ?? 0) < 0 ? kSetRed : kSetGreen)),
         ]),
         if (users.isNotEmpty && _seatCount > 1) ...[

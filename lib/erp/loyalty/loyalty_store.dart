@@ -51,6 +51,11 @@ class LoyaltyStore {
         at TEXT NOT NULL,
         by_user TEXT
       )''');
+    // نوع البرنامج وقت الصرف (نقاط/أختام): الوحدات المصروفة لا تُخصم من رصيد نوع آخر
+    final cols = await db.rawQuery('PRAGMA table_info(loyalty_redemptions)');
+    if (!cols.any((c) => c['name'] == 'mode')) {
+      await db.execute('ALTER TABLE loyalty_redemptions ADD COLUMN mode TEXT');
+    }
   }
 
   // ───────────── الإعدادات ─────────────
@@ -63,7 +68,13 @@ class LoyaltyStore {
 
   Future<void> saveSettings(LoyaltySettings s) async {
     final db = await _db();
+    final old = await settings();
     await db.transaction((txn) async {
+      // 🔁 تغيير النوع (نقاط ⇄ أختام): ما صُرف سابقاً يُوسم بنوعه القديم — كان 100 نقطة مصروفة
+      //    تُخصم «100 ختم» بعد التحويل فيُصفَّر رصيد الأختام
+      if (old.mode != s.mode) {
+        await txn.update('loyalty_redemptions', {'mode': old.mode.name}, where: 'mode IS NULL');
+      }
       for (final e in s.toMap().entries) {
         await txn.insert('loyalty_settings', {'k': e.key, 'v': e.value}, conflictAlgorithm: ConflictAlgorithm.replace);
       }
@@ -128,7 +139,9 @@ class LoyaltyStore {
     final from = members.map((m) => m.joinedAt).reduce((a, b) => a.isBefore(b) ? a : b);
     final facts = await SalesFacts.load(db, from: from);
     final redeemed = {
-      for (final r in await db.rawQuery('SELECT customer_id AS c, SUM(units) AS u FROM loyalty_redemptions GROUP BY customer_id'))
+      for (final r in await db.rawQuery(
+          'SELECT customer_id AS c, SUM(units) AS u FROM loyalty_redemptions WHERE mode IS NULL OR mode = ? GROUP BY customer_id',
+          [s.mode.name]))
         r['c'] as int: (r['u'] as num?)?.toInt() ?? 0,
     };
     final invoices = <int, List<int>>{};
@@ -172,14 +185,17 @@ class LoyaltyStore {
   /// صرف مكافأة واحدة (يُرفض إن لم يكفِ الرصيد لحظة الصرف).
   Future<void> redeem(LoyaltyRow row) async {
     final s = await settings();
+    if (!s.enabled) throw ErpException('برنامج الولاء مطفأ');
     final fresh = (await members()).where((r) => r.member.customerId == row.member.customerId).toList();
-    if (fresh.isEmpty || fresh.first.balance.rewardsAvailable < 1) {
+    if (fresh.isEmpty || !fresh.first.member.active) throw ErpException('العضوية موقوفة — أعد تفعيلها أولاً');
+    if (fresh.first.balance.rewardsAvailable < 1) {
       throw ErpException('الرصيد لا يكفي لمكافأة الآن');
     }
     final db = await _db();
     await db.insert('loyalty_redemptions', {
       'customer_id': row.member.customerId,
       'units': s.unitsPerReward,
+      'mode': s.mode.name,
       'reward': s.rewardText,
       'at': DateTime.now().toIso8601String(),
       'by_user': currentUserName(),
