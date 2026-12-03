@@ -367,6 +367,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   late final InvoiceCustomerClaim _custClaim = InvoiceCustomerClaim(db.lockingService);
   Timer? _custClaimDebounce;
   bool _custClaimDialogOpen = false;
+  /// 🔒 قفل العميل الذي أخذته هذه الشاشة عند اختياره من القائمة (يُحرَّر عند تغييره أو الإغلاق)
+  int? _heldCustomerLock;
   
   // متغير لتتبع التغييرات غير المحفوظة
   @override
@@ -890,6 +892,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       }),
       const SizedBox(height: 4),
       input('أجور النقل', Icons.local_shipping_outlined, loadingFeeController, enabled: feeEditable, onChanged: (_) {
+        if (invoiceToManage != null && !isViewOnly) hasUnsavedChanges = true;
+        _autoSave();
         setState(() {
           _guardDiscount();
           _updatePaidAmountIfCash();
@@ -2147,6 +2151,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     if (invoiceToManage?.id != null) {
       try {
         final adjustments = await db.getInvoiceAdjustments(invoiceToManage!.id!);
+        if (!mounted) return;
         setState(() {
           _invoiceAdjustments = adjustments;
           _totalSettlementAmount = adjustments.fold(0.0, (sum, adj) {
@@ -2268,8 +2273,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         try {
           _stockSig = await db.productsSignature().catchError((_) => '');
-          _allProductsForUnits = await db.getAllProducts();
-          setState(() {});
+          final all = await db.getAllProducts();
+          if (!mounted) return;
+          setState(() => _allProductsForUnits = all);
         } catch (e) {
           debugPrint('Error loading products: $e');
           if (mounted) {
@@ -2437,78 +2443,89 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       if (tempData == null) return;
 
       final data = jsonDecode(tempData);
+      if (data is! Map || !mounted) return;
+      double? numOf(Object? v) => v is num ? v.toDouble() : null;
       setState(() {
-        customerNameController.text = data['customerName'] ?? '';
-        customerPhoneController.text = data['customerPhone'] ?? '';
-        customerAddressController.text = data['customerAddress'] ?? '';
-        installerNameController.text = data['installerName'] ?? '';
+        customerNameController.text = (data['customerName'] as String?) ?? '';
+        customerPhoneController.text = (data['customerPhone'] as String?) ?? '';
+        customerAddressController.text = (data['customerAddress'] as String?) ?? '';
+        installerNameController.text = (data['installerName'] as String?) ?? '';
+        preparerController.text = (data['preparer'] as String?) ?? '';
+        accountantController.text = (data['accountant'] as String?) ?? '';
         final fr = data['founderPointsRate'];
         if (fr is num) founderPointsRate = fr.toDouble();
 
-        if (data['selectedDate'] != null) {
-          selectedDate = DateTime.parse(data['selectedDate']);
-        }
+        final sd = DateTime.tryParse('${data['selectedDate'] ?? ''}');
+        if (sd != null) selectedDate = sd;
 
-        paymentType = data['paymentType'] ?? 'نقد';
-        discount = data['discount'] ?? 0;
+        paymentType = (data['paymentType'] as String?) ?? 'نقد';
+        discount = numOf(data['discount']) ?? 0.0;
         discountController.text = formatNumber(discount);
-        paidAmountController.text = data['paidAmount'] ?? '';
+        paidAmountController.text = (data['paidAmount'] as String?) ?? '';
+        loadingFeeController.text = (data['loadingFee'] as String?) ?? '';
+        final lt = data['listType'];
+        if (lt is String && lt.isNotEmpty) _selectedListType = lt;
 
-        invoiceItems = (data['invoiceItems'] as List<dynamic>).map((item) {
-          return InvoiceItem(
-            invoiceId: 0,
-            productName: item['productName'],
-            unit: item['unit'],
-            unitPrice: item['unitPrice'],
-            costPrice: item['costPrice'] ?? 0,
-            quantityIndividual: item['quantityIndividual'],
-            quantityLargeUnit: item['quantityLargeUnit'],
-            appliedPrice: item['appliedPrice'],
-            itemTotal: item['itemTotal'],
-            saleType: item['saleType'],
-            unitsInLargeUnit: item['unitsInLargeUnit'],
-            uniqueId: item['uniqueId'] ?? InvoiceItem.newUid('item'),
-          );
-        }).toList();
+        final rawItems = data['invoiceItems'];
+        invoiceItems = [
+          if (rawItems is List)
+            for (final item in rawItems)
+              if (item is Map)
+                InvoiceItem(
+                  invoiceId: 0,
+                  productId: (item['productId'] as num?)?.toInt(),
+                  productName: (item['productName'] as String?) ?? '',
+                  unit: (item['unit'] as String?) ?? '',
+                  unitPrice: numOf(item['unitPrice']) ?? 0.0,
+                  costPrice: numOf(item['costPrice']) ?? 0.0,
+                  actualCostPrice: numOf(item['actualCostPrice']),
+                  quantityIndividual: numOf(item['quantityIndividual']),
+                  quantityLargeUnit: numOf(item['quantityLargeUnit']),
+                  appliedPrice: numOf(item['appliedPrice']) ?? 0.0,
+                  itemTotal: numOf(item['itemTotal']) ?? 0.0,
+                  saleType: item['saleType'] as String?,
+                  unitsInLargeUnit: numOf(item['unitsInLargeUnit']),
+                  uniqueId: (item['uniqueId'] as String?) ?? InvoiceItem.newUid('item'),
+                  priceBeforeDiscount: numOf(item['priceBeforeDiscount']),
+                  discountType: item['discountType'] as String?,
+                  discountValue: numOf(item['discountValue']),
+                ),
+        ];
 
         double itemsTotal = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal);
         final double loadingFee = double.tryParse(loadingFeeController.text.replaceAll(',', '')) ?? 0.0;
         _totalAmountController.text = formatNumber(itemsTotal + loadingFee);
-        
-        // للفواتير النقدية المعدلة: تحديث المبلغ المدفوع تلقائياً
-        if (invoiceToManage != null && paymentType == 'نقد' && !isViewOnly) {
-          final newTotal = (itemsTotal + loadingFee) - discount;
-          paidAmountController.text = formatNumber(newTotal);
-        }
       });
     } catch (e) {
       debugPrint('Error loading auto-saved data: $e');
     }
   }
 
-  // حفظ البيانات تلقائياً
-  Future<void> _autoSave() async {
-    try {
-      if (savedOrSuspended || isViewOnly || widget.existingInvoice != null) {
-        return;
-      }
-
-      final data = {
+  /// 💾 المسودة كاملة: كل ما يحدد مبلغ السطر وخصمه وكلفته ومادته (لا الاسم والسعر فقط)،
+  /// وأجور النقل والمجهز والمحاسب — كي لا تُستعاد الهدية سطراً ناقصاً ولا تضيع أجور النقل.
+  Map<String, dynamic> _draftData() => {
+        'v': 2,
         'customerName': customerNameController.text,
         'customerPhone': customerPhoneController.text,
         'customerAddress': customerAddressController.text,
         'installerName': installerNameController.text,
+        'preparer': preparerController.text,
+        'accountant': accountantController.text,
         'founderPointsRate': founderPointsRate,
         'selectedDate': selectedDate.toIso8601String(),
         'paymentType': paymentType,
         'discount': discount,
         'paidAmount': paidAmountController.text,
+        'loadingFee': loadingFeeController.text,
+        'listType': _selectedListType,
         'invoiceItems': invoiceItems
             .map((item) => {
+                  'productId': item.productId,
                   'productName': item.productName,
                   'unit': item.unit,
                   'unitPrice': item.unitPrice,
                   'costPrice': item.costPrice,
+                  'actualCostPrice': item.actualCostPrice,
                   'quantityIndividual': item.quantityIndividual,
                   'quantityLargeUnit': item.quantityLargeUnit,
                   'appliedPrice': item.appliedPrice,
@@ -2516,11 +2533,20 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                   'saleType': item.saleType,
                   'unitsInLargeUnit': item.unitsInLargeUnit,
                   'uniqueId': item.uniqueId,
+                  'priceBeforeDiscount': item.priceBeforeDiscount,
+                  'discountType': item.discountType,
+                  'discountValue': item.discountValue,
                 })
             .toList(),
       };
 
-      await storage.write(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot), value: jsonEncode(data));
+  // حفظ البيانات تلقائياً
+  Future<void> _autoSave() async {
+    try {
+      if (savedOrSuspended || isViewOnly || widget.existingInvoice != null || invoiceToManage != null) {
+        return;
+      }
+      await storage.write(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot), value: jsonEncode(_draftData()));
     } catch (e) {
       debugPrint('Error in autoSave: $e');
     }
@@ -2529,39 +2555,11 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   // حفظ البيانات فوراً (يُستخدم عند الخروج من الشاشة)
   void _saveDataImmediately() {
     try {
-      if (savedOrSuspended || isViewOnly || widget.existingInvoice != null) {
+      if (savedOrSuspended || isViewOnly || widget.existingInvoice != null || invoiceToManage != null) {
         return;
       }
-
-      final data = {
-        'customerName': customerNameController.text,
-        'customerPhone': customerPhoneController.text,
-        'customerAddress': customerAddressController.text,
-        'installerName': installerNameController.text,
-        'founderPointsRate': founderPointsRate,
-        'selectedDate': selectedDate.toIso8601String(),
-        'paymentType': paymentType,
-        'discount': discount,
-        'paidAmount': paidAmountController.text,
-        'invoiceItems': invoiceItems
-            .map((item) => {
-                  'productName': item.productName,
-                  'unit': item.unit,
-                  'unitPrice': item.unitPrice,
-                  'costPrice': item.costPrice,
-                  'quantityIndividual': item.quantityIndividual,
-                  'quantityLargeUnit': item.quantityLargeUnit,
-                  'appliedPrice': item.appliedPrice,
-                  'itemTotal': item.itemTotal,
-                  'saleType': item.saleType,
-                  'unitsInLargeUnit': item.unitsInLargeUnit,
-                  'uniqueId': item.uniqueId,
-                })
-            .toList(),
-      };
-
       // حفظ فوري بدون await (fire and forget)
-      storage.write(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot), value: jsonEncode(data));
+      storage.write(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot), value: jsonEncode(_draftData()));
     } catch (e) {
       debugPrint('Error in _saveDataImmediately: $e');
     }
@@ -2643,10 +2641,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       }
       
       // للفواتير النقدية المعدلة: تحديث المبلغ المدفوع تلقائياً
+      // (مع أجور النقل — كانت تُنسى فيُسجَّل النقد أقل من الصافي ويصير الفرق ديناً)
       if (invoiceToManage != null && paymentType == 'نقد' && !isViewOnly) {
-        final currentTotalAmount = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal);
-        final newTotal = currentTotalAmount - discount;
-        paidAmountController.text = formatNumber(newTotal);
+        paidAmountController.text = formatNumber(_netDue);
       }
       _calculateProfit(); // Update profit on discount change
       // 🔧 إصلاح: تحديث الواجهة فوراً إذا كان الربح ظاهراً
@@ -2663,7 +2660,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     try {
       if (invoiceToManage != null && invoiceToManage!.id != null) {
         final items = await db.getInvoiceItems(invoiceToManage!.id!);
-        
+        if (!mounted) return;
+
         // تهيئة الـ controllers لكل صنف
         for (var item in items) {
           item.initializeControllers();
@@ -2751,6 +2749,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       if (invoiceToManage?.customerId != null) {
         db.lockingService.releaseLock(resourceType: 'customer', resourceId: invoiceToManage!.customerId!);
       }
+      final cl = _heldCustomerLock;
+      if (cl != null && cl != invoiceToManage?.customerId) {
+        db.lockingService.releaseLock(resourceType: 'customer', resourceId: cl);
+      }
     });
 
     // 4. المتحكمات — كلٌّ وحده
@@ -2768,6 +2770,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       paidAmountController,
       discountController,
       _productIdController,
+      _priceController,
+      _entryDiscountController,
       _scrollController,
       _hScrollController,
     ]) {
@@ -2838,15 +2842,26 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         query,
         currentInvoiceProductNames: currentProductNames,
       );
+      // نتيجة بحث قديمة (كتب المستخدم بعدها) لا تحلّ محل الأحدث
+      if (!mounted || _productSearchController.text != query) return;
       setState(() {
         _searchResults = _viewResults(results); // 📦 بالمتاح
       });
     } catch (e) {
       debugPrint('Error searching products: $e');
+      if (!mounted) return;
       setState(() {
         _searchResults = [];
       });
     }
+  }
+
+  /// صافي الفاتورة للدفع: المواد + أجور النقل − الخصم (لا يقل عن صفر).
+  double get _netDue {
+    final itemsTotal = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal);
+    final double loadingFee = double.tryParse(loadingFeeController.text.replaceAll(',', '')) ?? 0.0;
+    final v = itemsTotal + loadingFee - discount;
+    return v < 0 ? 0.0 : v;
   }
 
   // دالة لتحديث المبلغ المسدد تلقائيًا إذا كان الدفع نقد
@@ -3061,18 +3076,28 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           debugPrint('    ⚠️ [تشخيص-إضافة-صنف] وحدة غير أساسية بلا معامل تحويل! '
               'unit="${_selectedProduct!.unit}" ليست piece/meter → المخزون سيُخصم $inputQuantity فقط (بدل المضاعف)');
         }
+        // 📐 المعامل من مصدر واحد (UnitCostMath) لأي وحدة أساس — لا للقطعة والمتر وحدهما
+        final double? unitFactor = InvoicePriceTools.unitFactor(_selectedProduct!, selectedUnitForItem);
+        if (unitFactor != null) baseUnitsPerSelectedUnit = unitFactor;
         debugPrint('    معامل التحويل للمخزون: $baseUnitsPerSelectedUnit');
 
         final double totalBaseUnitsSold = inputQuantity * baseUnitsPerSelectedUnit;
+        // 📦 ما في الفاتورة من المادة نفسها في أسطر أخرى يُحسب أيضاً (5 ثم 5 من رصيد 8 كانت تمرّ)
+        final double alreadyInInvoice = _selectedProduct!.id == null
+            ? 0.0
+            : (StockReservations.baseByProduct(invoiceItems.where(_isInvoiceItemComplete))[_selectedProduct!.id!] ?? 0.0);
+        final double availableNow = _selectedProduct!.stockQuantity - alreadyInInvoice;
 
         // 🔒 التحقق من المخزون
-        if (!_allowNegativeStock && (_selectedProduct!.stockQuantity) < totalBaseUnitsSold) {
+        if (!_allowNegativeStock && availableNow < totalBaseUnitsSold) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
                   '⚠️ عذراً، الرصيد غير كافٍ! \n'
-                  'المطلوب: ${formatNumber(totalBaseUnitsSold)} قطعة، المتاح: ${formatNumber(_selectedProduct!.stockQuantity)}',
+                  'المطلوب: ${formatNumber(totalBaseUnitsSold)} ${_selectedProduct!.translatedUnit}، '
+                  'المتاح: ${formatNumber(availableNow < 0 ? 0 : availableNow)}'
+                  '${alreadyInInvoice > 0 ? ' (بعد ${formatNumber(alreadyInInvoice)} في أسطر أخرى من هذه الفاتورة)' : ''}',
                   style: const TextStyle(fontFamily: 'Cairo'),
                 ),
                 backgroundColor: Colors.red,
@@ -3084,12 +3109,12 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         // 📦 البيع بلا رصيد كافٍ مسموح (إعداد «السماح بالبيع عند نفاذ الكمية»):
         //    نكمل البيع وننبّه — المخزن مشترك والكمية قد تصير سالبة.
         if (_allowNegativeStock &&
-            (_selectedProduct!.stockQuantity) < totalBaseUnitsSold &&
+            availableNow < totalBaseUnitsSold &&
             mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                '⚠️ تنبيه: الكمية المتاحة ${formatNumber(_selectedProduct!.stockQuantity)} أقل من '
+                '⚠️ تنبيه: الكمية المتاحة ${formatNumber(availableNow)} أقل من '
                 'المطلوب $totalBaseUnitsSold — سيصبح المخزون سالباً',
                 style: const TextStyle(fontFamily: 'Cairo'),
               ),
@@ -3134,20 +3159,24 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         setState(() {
           // يُدمج مع سطر موجود فقط إن كان بنفس السعر الصافي ونفس الخصم
           // (الهدية أو الصنف المخصوم يبقى سطراً مستقلاً)
+          // (وبالخصم نفسه قيمةً وسعراً قبل الخصم — وإلا ضاع أحدهما عند الدمج)
           final existingIndex = invoiceItems.indexWhere((item) =>
               item.productName == newItem.productName &&
               item.saleType == newItem.saleType &&
               item.unit == newItem.unit &&
               item.appliedPriceCents == newItem.appliedPriceCents &&
-              item.discountType == newItem.discountType);
+              item.discountType == newItem.discountType &&
+              item.discountValue == newItem.discountValue &&
+              item.priceBeforeDiscount == newItem.priceBeforeDiscount);
           if (existingIndex != -1) {
             final existingItem = invoiceItems[existingIndex];
+            final mergedQty = existingItem.soldQuantity + newItem.soldQuantity;
+            final large = (newItem.quantityLargeUnit ?? 0) > 0;
             invoiceItems[existingIndex] = existingItem.copyWith(
-              quantityIndividual: (existingItem.quantityIndividual ?? 0) +
-                  (newItem.quantityIndividual ?? 0),
-              quantityLargeUnit: (existingItem.quantityLargeUnit ?? 0) +
-                  (newItem.quantityLargeUnit ?? 0),
-              itemTotal: (existingItem.itemTotal) + (newItem.itemTotal),
+              quantityIndividual: large ? null : mergedQty,
+              quantityLargeUnit: large ? mergedQty : null,
+              // المبلغ = الكمية كلها × السعر (مجموع مبلغين مقرَّبين قد يختلف بدينار)
+              itemTotal: mergedQty * existingItem.appliedPrice,
               costPrice:
                   (existingItem.costPrice ?? 0) + (newItem.costPrice ?? 0),
               unitsInLargeUnit: newItem.unitsInLargeUnit,
@@ -3168,12 +3197,11 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           _updatePaidAmountIfCash();
           _calculateProfit(); // Update profit on item addition
           
-          // للفواتير النقدية المعدلة: تحديث المبلغ المدفوع تلقائياً
+          // للفواتير النقدية المعدلة: المبلغ المدفوع = الصافي مع أجور النقل
           if (invoiceToManage != null && paymentType == 'نقد' && !isViewOnly) {
-            final newTotal = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal) - discount;
-            paidAmountController.text = formatNumber(newTotal);
+            paidAmountController.text = formatNumber(_netDue);
           }
-          
+
           _autoSave();
           // --- معالجة الصفوف الفارغة ---
           // احذف جميع الصفوف الفارغة (غير المكتملة) مع عقد تركيزها، لتبقى القائمتان
@@ -3259,10 +3287,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         _guardDiscount();
         _updatePaidAmountIfCash();
         
-        // للفواتير النقدية المعدلة: تحديث المبلغ المدفوع تلقائياً
+        // للفواتير النقدية المعدلة: المبلغ المدفوع = الصافي مع أجور النقل
         if (invoiceToManage != null && paymentType == 'نقد' && !isViewOnly) {
-          final newTotal = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal) - discount;
-          paidAmountController.text = formatNumber(newTotal);
+          paidAmountController.text = formatNumber(_netDue);
         }
         
         _recalculateTotals();
@@ -3422,6 +3449,21 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     // 🔒 تثبيت الإدخالات: لا تعديل لفاتورة داخل فترة مثبّتة
     if (!await PeriodLock.guard(context, invoiceToManage?.invoiceDate)) return;
     if (!mounted) return;
+    // 🔒 فُتحت للعرض ثم ضُغط «تعديل»: تُحجز الفاتورة كما لو فُتحت للتعديل مباشرة
+    //    (كان التعديل يبدأ بلا حجز فيعدّلها جهازان معاً)
+    final invId = invoiceToManage?.id;
+    if (invId != null) {
+      final lock = await db.lockingService.acquireLock(resourceType: 'invoice', resourceId: invId);
+      if (!mounted) return;
+      if (!lock.success) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('الفاتورة قيد التعديل الآن من ${lock.lockedBy ?? 'جهاز آخر'} — لا يمكن تعديلها معاً'),
+          backgroundColor: Colors.red,
+        ));
+        return;
+      }
+      _startInvoiceLockHeartbeat();
+    }
     await _showCurrentCustomerName();
     if (!mounted) return;
     setState(() {
@@ -3440,11 +3482,14 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
   // دالة إلغاء التعديل - تستعيد جميع البيانات الأصلية
   Future<void> _cancelEdit() async {
-    if (invoiceToManage == null) return;
-    
+    if (invoiceToManage?.id == null) return;
+
     // جلب الفاتورة الأصلية من قاعدة البيانات
     final originalInvoice = await db.getInvoiceById(invoiceToManage!.id!);
-    if (originalInvoice == null) return;
+    if (originalInvoice == null || !mounted) return;
+    // 🔒 انتهى التعديل ⇒ يُحرَّر حجز الفاتورة لبقية الأجهزة
+    _invoiceLockHeartbeat?.cancel();
+    db.lockingService.releaseLock(resourceType: 'invoice', resourceId: originalInvoice.id!);
     
     setState(() {
       // استعادة بيانات العميل
@@ -3469,10 +3514,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       // استعادة المبلغ المدفوع
       paidAmountController.text = formatNumber(originalInvoice.amountPaidOnInvoice);
       
-      // استعادة أجور التحميل
-      final itemsTotal = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal);
-      final loadingFee = originalInvoice.totalAmount - itemsTotal;
-      loadingFeeController.text = loadingFee > 0 ? formatNumber(loadingFee) : '';
+      // استعادة أجور التحميل كما حُفظت (كانت تُحسب من أسطر الشاشة المعدَّلة لا الأصلية)
+      loadingFeeController.text = originalInvoice.loadingFee > 0 ? formatNumber(originalInvoice.loadingFee) : '';
       
 
       
@@ -3486,7 +3529,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     
     // إعادة تحميل الأصناف من قاعدة البيانات
     await _loadInvoiceItems();
-    
+    if (!mounted) return;
+
     // تحديث الإجمالي
     _recalculateTotals();
     
@@ -3557,6 +3601,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         createdByUserId: AuthService().currentUser?.id,
         createdByUsername: AuthService().currentUser?.username,
       );
+      if (!mounted) return true;
       setState(() {
         invoiceToManage = null;
         hasUnsavedChanges = false;
@@ -3758,7 +3803,36 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
   Future<void> _performReset() async {
     try {
+      // 🧾 «فاتورة جديدة» من فاتورة محفوظة: الشاشة تصير فاتورة جديدة فعلاً — كانت تبقى
+      //    مربوطة بالمحفوظة فيكتب «حفظ» البيانات الجديدة فوقها. ويُحرَّر حجزها.
+      // (وضع التسوية يبقى مربوطاً بفاتورته الأصلية — ذلك معناه)
+      final settlement = widget.settlementForInvoice != null;
+      final prev = settlement ? null : invoiceToManage;
+      if (prev?.id != null) {
+        _invoiceLockHeartbeat?.cancel();
+        db.lockingService.releaseLock(resourceType: 'invoice', resourceId: prev!.id!);
+      }
+      final custLock = _heldCustomerLock;
+      if (custLock != null) {
+        _heldCustomerLock = null;
+        db.lockingService.releaseLock(resourceType: 'customer', resourceId: custLock);
+      }
+      DebtReminders.pendingForNewInvoice = null;
       setState(() {
+        if (!settlement) {
+          invoiceToManage = null;
+          _invoiceAdjustments = [];
+          _totalSettlementAmount = 0.0;
+        }
+        isViewOnly = false;
+        hasUnsavedChanges = false;
+        loadingFeeController.clear();
+        preparerController.clear();
+        accountantController.clear();
+        _entryDiscountController.clear();
+        _entryGift = false;
+        _priceController.clear();
+        _autoFilledPhone = null;
         customerNameController.clear();
         customerPhoneController.clear();
         customerAddressController.clear();
@@ -3787,9 +3861,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       
       await storage.delete(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot));
 
-      // بعد ثانية واحدة أضف عنصر فارغ جديد
+      // بعد ثانية واحدة أضف عنصر فارغ جديد (إن لم يُضَف سطر فارغ أثناءها)
       Future.delayed(const Duration(seconds: 1), () {
-        if (mounted) {
+        if (mounted && (invoiceItems.isEmpty || invoiceItems.last.productName.trim().isNotEmpty)) {
           setState(() {
             invoiceItems.add(InvoiceItem(
               invoiceId: 0,
@@ -4224,6 +4298,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                       icon: Icons.local_shipping_outlined,
                       enabled: !isViewOnly && !(invoiceToManage?.isLocked ?? false),
                       onChanged: (_) {
+                        if (invoiceToManage != null && !isViewOnly) hasUnsavedChanges = true;
+                        _autoSave();
                         setState(() {
                           _guardDiscount();
                           _updatePaidAmountIfCash();
@@ -5238,6 +5314,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         } catch (_) {}
       }
       
+      // اختار المستخدم مادة أخرى أثناء انتظار التسعير ⇒ لا يُكتب سعر المادة السابقة
+      if (!mounted || (_selectedProduct != null && _selectedProduct!.id != product.id)) return;
+
       if (basePrice == null || basePrice <= 0) {
           _priceController.clear();
           debugPrint('🔍 [تشخيص-تحديث-سعر] لا سعر أساسي — تم تفريغ الحقل (basePrice=$basePrice)');
@@ -5296,6 +5375,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       } else {
           debugPrint('    ↪ الوحدة المختارة هي الأساسية — السعر بلا تحويل: $finalPrice');
       }
+
+      // 📐 المعامل التراكمي من مصدر واحد لأي وحدة أساس (كالموزونات بهرم وحدات)
+      final double? unitFactor = InvoicePriceTools.unitFactor(product, selectedUnitForItem);
+      if (unitFactor != null) finalPrice = basePrice * unitFactor;
 
       _priceController.text = formatNumber(finalPrice);
       debugPrint('    ✅ السعر النهائي المكتوب في الحقل: $finalPrice');
@@ -5547,6 +5630,14 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                                    }
                                    return; 
                                 }
+                                // العميل السابق الذي حجزناه يُحرَّر (كان يبقى محجوزاً حتى انتهاء مدته)
+                                final prevLock = _heldCustomerLock;
+                                if (prevLock != null &&
+                                    prevLock != selectedCustomer.id &&
+                                    prevLock != invoiceToManage?.customerId) {
+                                  db.lockingService.releaseLock(resourceType: 'customer', resourceId: prevLock);
+                                }
+                                _heldCustomerLock = selectedCustomer.id;
                              }
                           }
 
@@ -5954,6 +6045,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                             // Enter على آخر خانة: اسم المادة في السطر التالي
                             onRowFinished: () => _focusRowAfter(item.uniqueId),
                             listType: _selectedListType,
+                            usedElsewhere: (pid, uid) =>
+                                StockReservations.baseByProduct(invoiceItems
+                                    .where((it) => it.uniqueId != uid && _isInvoiceItemComplete(it)))[pid] ??
+                                0.0,
                           );
                         },
                       ),
@@ -6111,6 +6206,9 @@ class EditableInvoiceItemRow extends StatefulWidget {
   /// 🧩 «نوع الفاتورة» (مفرد/جملة/…): غير «مفرد» ⇒ سعر المادة في ذلك المستوى يسبق التسعير الذكي
   final String listType;
 
+  /// 📦 كمية المادة (بوحدة الأساس) في أسطر هذه الفاتورة الأخرى — تُطرح من المتاح عند فحص الرصيد
+  final double Function(int productId, String exceptUid)? usedElsewhere;
+
   const EditableInvoiceItemRow({
     Key? key,
     required this.item,
@@ -6140,6 +6238,7 @@ class EditableInvoiceItemRow extends StatefulWidget {
     this.rowRegistry,
     this.invoiceDate,
     this.listType = InvoicePriceTools.defaultLevel,
+    this.usedElsewhere,
   }) : super(key: key);
 
   @override
@@ -6374,12 +6473,8 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     _currentItem = widget.item;
     widget.rowRegistry?[widget.item.uniqueId] = this; // 🔫
     // استخدم المتحكمات الجاهزة من كائن الصنف مباشرة
-    _quantityController = TextEditingController(
-      text: (widget.item.quantityIndividual ??
-              widget.item.quantityLargeUnit ??
-              '')
-          .toString(),
-    );
+    final q0 = widget.item.quantityIndividual ?? widget.item.quantityLargeUnit;
+    _quantityController = TextEditingController(text: q0 == null ? '' : _qtyText(q0));
     _priceController = widget.item.appliedPriceController;
     _ownsDetailsNode = widget.detailsFocusNode == null;
     _ownsQuantityNode = widget.quantityFocusNode == null;
@@ -6419,7 +6514,45 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
   
   // دالة للتعامل مع تغيير التركيز على حقل التفاصيل
   void _onDetailsFocusChanged() {
-    // يمكن إضافة منطق هنا إذا لزم الأمر
+    if (_detailsFocusNode.hasFocus) return;
+    // مهلة قصيرة: اختيار مادة من القائمة بالفأرة قد يأتي بعد خروج المؤشر
+    final seq = _pickSeq;
+    Future.delayed(const Duration(milliseconds: 200), () {
+      if (mounted && !_detailsFocusNode.hasFocus && seq == _pickSeq) _revertNameIfMismatch();
+    });
+  }
+
+  /// 🛡️ سطر مرتبط بمادة كُتب في اسمه نص آخر ولم تُختر مادة: يعود اسم مادته.
+  /// (كان يبقى الاسم الجديد مع معرّف المادة القديمة وسعرها ⇒ يُطبع اسم ويُخصم مخزون مادة أخرى)
+  bool _revertNameIfMismatch() {
+    final pid = _currentItem.productId;
+    if (pid == null || widget.isViewOnly) return false;
+    Product? p;
+    for (final x in widget.allProducts) {
+      if (x.id == pid) {
+        p = x;
+        break;
+      }
+    }
+    if (p == null) return false;
+    final typed = (_detailsController?.text ?? _currentItem.productName).trim();
+    if (typed == p.name.trim()) return false;
+    final name = p.name;
+    if (_currentItem.productName != name) _currentItem = _currentItem.copyWith(productName: name);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_detailsController != null && _detailsController!.text != name) _detailsController!.text = name;
+      // تعديل آخر في السطر (الكمية مثلاً) ربما أرسل الاسم المكتوب للشاشة ⇒ يُعاد الصحيح
+      if (widget.item.productName != name) widget.onItemUpdated(_currentItem);
+    });
+    if (typed.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('لتغيير مادة السطر اخترها من القائمة — بقي «$name»'),
+        backgroundColor: Colors.orange.shade800,
+        duration: const Duration(seconds: 2),
+      ));
+    }
+    return true;
   }
 
   // 🎯 دالة لتظليل كامل السعر عند استقبال التركيز
@@ -6456,6 +6589,8 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     if (_ownsPriceNode) _priceFocusNode.dispose();
     _saleTypeFocusNode.dispose();
     _rowIdDebounce?.cancel();
+    _quantityController.dispose();
+    _idController.dispose();
     super.dispose();
   }
 
@@ -6966,10 +7101,14 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
         if (cumulative != null) conversionFactor = cumulative;
 
         final double totalBaseUnits = newQuantity * conversionFactor;
-        if (product.stockQuantity < totalBaseUnits) {
+        // المادة نفسها في أسطر أخرى من الفاتورة تُطرح من المتاح
+        final double others = widget.usedElsewhere?.call(product.id!, _currentItem.uniqueId) ?? 0.0;
+        final double avail = product.stockQuantity - others;
+        if (avail < totalBaseUnits) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('⚠️ الرصيد غير كافٍ! المتاح: ${NumberFormat('#,##0.###', 'en_US').format(product.stockQuantity)}'),
+              content: Text('⚠️ الرصيد غير كافٍ! المتاح: ${NumberFormat('#,##0.###', 'en_US').format(avail < 0 ? 0 : avail)}'
+                  '${others > 0 ? ' (بعد ${NumberFormat('#,##0.###', 'en_US').format(others)} في أسطر أخرى)' : ''}'),
               backgroundColor: Colors.red,
             ),
           );
@@ -7511,9 +7650,11 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
                                   }
                                 }
                               }
-                              widget.onItemUpdated(_currentItem);
                               // اختيار من القائمة ينقل المؤشر بنفسه؛ والسطر الفارغ يبقى مكانه
-                              if (_pickSeq != seqBefore || sanitizedInput.isEmpty) return;
+                              if (_pickSeq != seqBefore) return;
+                              _revertNameIfMismatch();
+                              widget.onItemUpdated(_currentItem);
+                              if (sanitizedInput.isEmpty) return;
                               _goNext('details');
                             },
                           );
@@ -7546,10 +7687,10 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
                 alignment: Alignment.center,
                 child: widget.isViewOnly
                     ? Text(
-                        ((widget.item.quantityIndividual ??
-                                    widget.item.quantityLargeUnit) ??
-                                '')
-                            .toString(),
+                        () {
+                          final q = widget.item.quantityIndividual ?? widget.item.quantityLargeUnit;
+                          return q == null ? '' : _qtyText(q);
+                        }(),
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodyMedium,
                       )
