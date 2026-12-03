@@ -304,7 +304,11 @@ class _QuotationEditorScreenState extends State<QuotationEditorScreen> {
 
   Future<void> _print({bool wa = false}) async {
     if (wa && !await WaDocSender.precheck(context)) return;
-    if (!mounted || !await _save() || !mounted) return;
+    // العرض المحوَّل/الملغى يُطبع كما حُفظ (لا يُعاد حفظه)
+    if (!mounted) return;
+    if (_id == null || _status == 'open') {
+      if (!await _save() || !mounted) return;
+    }
     await printLines(context,
         wa: wa,
         customerId: _customer?.id,
@@ -385,7 +389,8 @@ class _QuotationEditorScreenState extends State<QuotationEditorScreen> {
               child: Text('الصافي: ${fmtMoney(total - disc)}',
                   style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ErpColors.navy)),
             ),
-            OutlinedButton.icon(onPressed: _saving ? null : _save, icon: const Icon(Icons.save), label: const Text('حفظ')),
+            if (_status == 'open')
+              OutlinedButton.icon(onPressed: _saving ? null : _save, icon: const Icon(Icons.save), label: const Text('حفظ')),
             const SizedBox(width: 8),
             if (_status == 'open')
               PrimaryButton(

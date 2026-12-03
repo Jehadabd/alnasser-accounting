@@ -8,6 +8,7 @@
 // دفع العمولة للبائع = سند صرف على حساب «عمولات مستحقة للبائعين».
 
 import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../../accounting/ledger.dart';
 import '../../accounting/screens/acc_ui.dart';
@@ -94,12 +95,92 @@ class InvoiceExtrasService {
     ]);
   }
 
+  /// 🏷️ مندوب الفاتورة من «المزيد» في شاشة الفاتورة (يُستدعى بعد كل حفظ). يحفظ بقية
+  /// الحقول الإضافية كما هي، والعمولة = نسبة المندوب × صافي الفاتورة بعد مرتجعاتها.
+  /// المندوب نفسه ⇒ تبقى نسبته المسجّلة على الفاتورة (تغيير نسبة المندوب لاحقاً لا يمس القديم).
+  Future<void> setSeller(int invoiceId, int? sellerId) async {
+    final db = await erpDb();
+    final cur = await get(invoiceId);
+    if (sellerId == null && (cur == null || cur['seller_id'] == null)) return;
+    if (cur != null && cur['seller_id'] == sellerId) {
+      await refreshCommissions(db, invoiceId: invoiceId);
+      return;
+    }
+    Seller? s;
+    if (sellerId != null) {
+      final r = await db.query('sellers', where: 'id = ?', whereArgs: [sellerId], limit: 1);
+      if (r.isNotEmpty) s = Seller.fromMap(r.first);
+    }
+    final pct = s?.commissionPercent ?? 0;
+    final net = await _netOf(db, invoiceId);
+    await db.rawInsert('''
+      INSERT OR REPLACE INTO invoice_extras(invoice_id, seller_id, seller_name, commission_percent, commission_amount,
+        delivery_method, shipping_company, shipping_no, order_ref, quote_ref, notes2, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', [
+      invoiceId,
+      s?.id,
+      s?.name,
+      pct,
+      s == null ? 0 : roundMoney(net * pct / 100),
+      cur?['delivery_method'],
+      cur?['shipping_company'],
+      cur?['shipping_no'],
+      cur?['order_ref'],
+      cur?['quote_ref'],
+      cur?['notes2'],
+      DateTime.now().toIso8601String(),
+    ]);
+  }
+
+  /// صافي الفاتورة للعمولة: الإجمالي − مرتجعاتها المرحّلة (لا يقل عن صفر).
+  static Future<double> _netOf(DatabaseExecutor db, int invoiceId) async {
+    final i = await db.query('invoices', columns: ['total_amount'], where: 'id = ?', whereArgs: [invoiceId], limit: 1);
+    var ret = 0.0;
+    try {
+      final r = await db.rawQuery(
+          "SELECT COALESCE(SUM(total), 0) AS t FROM sales_returns WHERE original_invoice_id = ? AND status = 'posted'",
+          [invoiceId]);
+      ret = d0(r.first['t']);
+    } catch (_) {}
+    return commissionBase(total: i.isEmpty ? 0 : d0(i.first['total_amount']), returns: ret);
+  }
+
+  static double commissionBase({required double total, required double returns}) {
+    final n = total - returns;
+    return n > 0 ? n : 0;
+  }
+
+  /// 💰 يعيد حساب عمولات الفواتير على صافيها الحالي (بعد تعديل الفاتورة أو مرتجع منها أو إلغائه)
+  /// — كانت تُحسب مرة عند الربط فتبقى عمولة فاتورة خُفِّضت أو أُرجعت كاملة. الفترات المثبّتة لا تُمس.
+  static Future<int> refreshCommissions(DatabaseExecutor db, {int? invoiceId}) async {
+    final lock = await PeriodLock.lockDate(db);
+    final rows = await db.rawQuery('''
+      SELECT x.invoice_id, x.commission_percent AS pct, x.commission_amount AS amt, i.invoice_date AS d
+      FROM invoice_extras x JOIN invoices i ON i.id = x.invoice_id
+      WHERE x.seller_id IS NOT NULL AND COALESCE(x.commission_percent, 0) > 0
+        ${invoiceId == null ? '' : 'AND x.invoice_id = $invoiceId'}''');
+    var changed = 0;
+    for (final r in rows) {
+      final day = parseDate(r['d']);
+      if (lock != null && DateTime(day.year, day.month, day.day).isBefore(lock)) continue;
+      final id = r['invoice_id'] as int;
+      final want = roundMoney(await _netOf(db, id) * d0(r['pct']) / 100);
+      if ((want - d0(r['amt'])).abs() < 0.005) continue;
+      await db.update('invoice_extras', {'commission_amount': want, 'updated_at': DateTime.now().toIso8601String()},
+          where: 'invoice_id = ?', whereArgs: [id]);
+      changed++;
+    }
+    return changed;
+  }
+
   /// مبيعات وعمولات البائعين لفترة.
   Future<List<Map<String, Object?>>> sellerReport(DateTime? from, DateTime to) async {
     final db = await erpDb();
     return db.rawQuery('''
       SELECT x.seller_name, COUNT(*) AS n,
-             COALESCE(SUM(i.total_amount), 0) AS sales,
+             COALESCE(SUM(i.total_amount - COALESCE((SELECT SUM(r.total) FROM sales_returns r
+                 WHERE r.original_invoice_id = i.id AND r.status = 'posted'), 0)), 0) AS sales,
              COALESCE(SUM(x.commission_amount), 0) AS commission
       FROM invoice_extras x JOIN invoices i ON i.id = x.invoice_id
       WHERE x.seller_name IS NOT NULL AND i.status = 'محفوظة' AND COALESCE(i.is_deleted, 0) = 0
@@ -125,8 +206,10 @@ class InvoiceExtrasService {
 /// نافذة «حقول إضافية» لفاتورة محفوظة.
 Future<void> showInvoiceExtrasDialog(BuildContext context, int invoiceId) async {
   final svc = InvoiceExtrasService();
-  final sellers = await svc.sellers();
   final cur = await svc.get(invoiceId);
+  final sellers = (await svc.sellers(activeOnly: false))
+      .where((s) => s.isActive || s.id == cur?['seller_id'])
+      .toList();
   if (!context.mounted) return;
   int? sellerId = cur?['seller_id'] as int?;
   final pct = TextEditingController(text: cur?['commission_percent'] == null ? '' : fmtQty(d0(cur!['commission_percent'])));
@@ -219,6 +302,10 @@ class _SellersScreenState extends State<SellersScreen> {
   }
 
   Future<void> _load() async {
+    // 💰 العمولات على صافي الفواتير الحالي قبل العرض
+    try {
+      await InvoiceExtrasService.refreshCommissions(await erpDb());
+    } catch (_) {}
     final s = await _svc.sellers(activeOnly: false);
     final r = await _svc.sellerReport(_from, _to);
     final p = await _svc.commissionsPayable();
@@ -277,7 +364,7 @@ class _SellersScreenState extends State<SellersScreen> {
       icon: Icons.badge,
       actions: exportActions(context,
           title: 'عمولات المندوبين',
-          headers: () => ['المندوب', 'عدد الفواتير', 'المبيعات', 'العمولة'],
+          headers: () => ['المندوب', 'عدد الفواتير', 'صافي المبيعات', 'العمولة'],
           rows: () => [
                 for (final r in _report)
                   ['${r['seller_name']}', fmtQty(d0(r['n'])), fmtMoney(d0(r['sales'])), fmtMoney(d0(r['commission']))],
@@ -303,9 +390,9 @@ class _SellersScreenState extends State<SellersScreen> {
           icon: Icons.leaderboard,
           color: ErpColors.green,
           child: _report.isEmpty
-              ? const EmptyState('لا توجد فواتير مرتبطة بمندوب في الفترة')
+              ? const EmptyState('لا توجد فواتير مرتبطة بمندوب في الفترة — اختر المندوب من «المزيد» في شاشة الفاتورة')
               : SimpleTable(
-                  headers: const ['المندوب', 'عدد الفواتير', 'المبيعات', 'العمولة'],
+                  headers: const ['المندوب', 'عدد الفواتير', 'صافي المبيعات', 'العمولة'],
                   numericColumns: const {1, 2, 3},
                   rows: [
                     for (final r in _report)

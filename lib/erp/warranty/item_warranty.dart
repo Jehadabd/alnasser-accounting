@@ -24,6 +24,7 @@
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import '../../services/database_service.dart' show DatabaseService;
 
 import '../inventory/product_batches.dart';
 
@@ -137,7 +138,10 @@ class ItemWarranty {
 
   // ───────── الحساب عند الحفظ ─────────
 
-  static bool _colsReady = false;
+  // مرتبط بالقاعدة المفتوحة: نسخة مستعادة ⇒ يُعاد الفحص
+  static int _colsGen = -1;
+  static bool get _colsReady => _colsGen == DatabaseService.openGeneration;
+  static set _colsReady(bool v) => _colsGen = v ? DatabaseService.openGeneration : -1;
 
   /// الأعمدة موجودة؟ (تضيفها ErpSchema.ensure عند التشغيل)
   static Future<bool> _ready(DatabaseExecutor d) async {

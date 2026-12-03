@@ -127,6 +127,8 @@ class _SalesReturnScreenState extends State<SalesReturnScreen> {
       return;
     }
     final allowed = await _svc.returnableFromInvoice(id);
+    // 🧾 السعر بعد خصم الفاتورة الكلي بنسبته (ما دفعه العميل فعلاً)
+    final share = await _svc.invoiceDiscountShare(id);
     final db = await erpDb();
     final items = await db.rawQuery('''
       SELECT ii.product_name, ii.sale_type, ii.applied_price, ii.units_in_large_unit, p.id AS pid,
@@ -154,7 +156,7 @@ class _SalesReturnScreenState extends State<SalesReturnScreen> {
       final u = p.unitNamed(it['sale_type'] as String?);
       seen[key] = lines.length;
       soldBase.add(base);
-      lines.add(DocLine(product: p, unit: u, quantity: 0, price: d0(it['applied_price'])));
+      lines.add(DocLine(product: p, unit: u, quantity: 0, price: roundMoney(d0(it['applied_price']) * share)));
     }
     // ↩️ يبدأ المرتجع كلياً: كل سطر بالمتبقي منه؛ للجزئي أنقِص الكمية أو احذف السطر
     final full = fullReturnQuantities([

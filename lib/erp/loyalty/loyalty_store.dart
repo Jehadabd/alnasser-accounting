@@ -135,11 +135,27 @@ class LoyaltyStore {
     final returns = <int, int>{};
     final joined = {for (final m in members) m.customerId: m.joinedAt};
     bool after(int? c, DateTime d) => c != null && joined[c] != null && !d.isBefore(joined[c]!);
-    for (final i in facts.invoices) {
-      if (after(i.customerId, i.date)) (invoices[i.customerId!] ??= []).add((i.netSales * 100).round());
-    }
+    // ↩️ مرتجع مربوط بفاتورة يُخصم من صافي تلك الفاتورة نفسها (فاتورة أُرجعت كلها لا تعطي ختماً)؛
+    //    غير المربوط يُخصم من مجموع النقاط. كان كل مرتجع يُخصم من النقاط فقط فيبقى ختم فاتورة مُرجعة.
+    final memberInvoices = <int>{
+      for (final i in facts.invoices)
+        if (after(i.customerId, i.date)) i.id,
+    };
+    final byInvoice = <int, int>{};
     for (final r in facts.returns) {
-      if (after(r.customerId, r.date)) returns[r.customerId!] = (returns[r.customerId!] ?? 0) + (r.total * 100).round();
+      if (!after(r.customerId, r.date)) continue;
+      final f = (r.total * 100).round();
+      final inv = r.originalInvoiceId;
+      if (inv != null && memberInvoices.contains(inv)) {
+        byInvoice[inv] = (byInvoice[inv] ?? 0) + f;
+      } else {
+        returns[r.customerId!] = (returns[r.customerId!] ?? 0) + f;
+      }
+    }
+    for (final i in facts.invoices) {
+      if (after(i.customerId, i.date)) {
+        (invoices[i.customerId!] ??= []).add((i.netSales * 100).round() - (byInvoice[i.id] ?? 0));
+      }
     }
     return [
       for (final m in members)

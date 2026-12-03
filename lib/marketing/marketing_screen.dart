@@ -382,7 +382,12 @@ class _PostDialogState extends State<_PostDialog> {
       setState(() => _err = problem);
       return;
     }
-    await widget.store.savePost(p);
+    try {
+      await widget.store.savePost(p);
+    } catch (e) {
+      if (mounted) setState(() => _err = '$e'.replaceFirst('Bad state: ', ''));
+      return;
+    }
     if (mounted) Navigator.pop(context, true);
   }
 

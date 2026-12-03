@@ -63,6 +63,12 @@ class QuoteOrderService {
         });
       } else {
         qid = id;
+        // 🛡️ العرض المحوَّل أو الملغى سجلٌّ تاريخي: لا تتغير مواده بعد ذلك
+        final st = await txn.query('quotations', columns: ['status'], where: 'id = ?', whereArgs: [id], limit: 1);
+        final status = st.isEmpty ? 'open' : '${st.first['status'] ?? 'open'}';
+        if (status != 'open') {
+          throw ErpException(status == 'converted' ? 'حُوِّل هذا العرض إلى فاتورة — لا يُعدَّل' : 'هذا العرض ملغى — لا يُعدَّل');
+        }
         await txn.update('quotations', row, where: 'id = ?', whereArgs: [id]);
         await txn.delete('quotation_items', where: 'quotation_id = ?', whereArgs: [id]);
       }
@@ -194,6 +200,12 @@ class QuoteOrderService {
         final d = await txn.rawQuery(
             'SELECT COALESCE(SUM(delivered_base_qty), 0) AS d FROM order_items WHERE order_id = ?', [id]);
         if (d0(d.first['d']) > 0) throw ErpException('سُلّم جزء من هذا الطلب — لا يمكن تعديل مواده');
+        // 🛡️ الطلب المغلق أو الملغى لا يُعدَّل (شاشة قديمة مفتوحة قبل إغلاقه)
+        final st = await txn.query('orders', columns: ['status'], where: 'id = ?', whereArgs: [id], limit: 1);
+        final status = st.isEmpty ? 'open' : '${st.first['status'] ?? 'open'}';
+        if (status == 'closed' || status == 'cancelled') {
+          throw ErpException(status == 'closed' ? 'هذا الطلب مغلق — لا يُعدَّل' : 'هذا الطلب ملغى — لا يُعدَّل');
+        }
         await txn.update('orders', row, where: 'id = ?', whereArgs: [id]);
         await txn.delete('order_items', where: 'order_id = ?', whereArgs: [id]);
       }

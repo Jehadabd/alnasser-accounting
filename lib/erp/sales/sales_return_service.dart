@@ -14,6 +14,7 @@
 // منه ما أُرجع سابقاً منها).
 
 import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../../accounting/ledger.dart';
 import '../../accounting/screens/acc_ui.dart' show fmtMoney;
@@ -24,6 +25,7 @@ import '../erp_common.dart';
 import '../../utils/iqd.dart'; // 💵
 import '../stock_helpers.dart';
 import '../../services/auth_service.dart';
+import '../../services/avco_cost_adjust.dart'; // 💰 المتوسط بكلفة يوم البيع
 
 class ReturnLine {
   ReturnLine({
@@ -93,6 +95,34 @@ class SalesReturnService {
     final db = await erpDb();
     final r = await db.query('invoices', where: 'id = ? AND COALESCE(is_deleted, 0) = 0', whereArgs: [invoiceId], limit: 1);
     return r.isEmpty ? null : r.first;
+  }
+
+  /// سند شطب مكتب الضمان القائم لهذا المرتجع (رقمه) أو null. السبب يكتبه WarrantyDesk.recordRefund.
+  static Future<String?> warrantyScrapOf(DatabaseExecutor db, String returnNo) async {
+    try {
+      final r = await db.rawQuery(
+          "SELECT doc_no FROM stock_docs WHERE doc_type = 'out' AND COALESCE(status, '') != 'void' AND reason LIKE ? LIMIT 1",
+          ['شطب قطعة معيبة مرتجعة بالضمان — مرتجع مبيعات رقم $returnNo — %']);
+      return r.isEmpty ? null : '${r.first['doc_no']}';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 🧾 نسبة ما دُفع فعلاً من سعر السطر بعد خصم الفاتورة الكلي (1 = بلا خصم):
+  /// خصم 10,000 على مواد بـ 100,000 ⇒ 0.9. سعر المرتجع = سعر السطر × هذه النسبة، فلا يُردّ
+  /// للعميل أكثر مما دفع (كان يُردّ بسعر السطر كاملاً رغم الخصم).
+  static double discountShare({required double discount, required double itemsTotal}) {
+    if (discount <= 0 || itemsTotal <= 0) return 1;
+    final s = 1 - discount / itemsTotal;
+    return s < 0 ? 0 : (s > 1 ? 1 : s);
+  }
+
+  Future<double> invoiceDiscountShare(int invoiceId) async {
+    final db = await erpDb();
+    final h = await db.query('invoices', columns: ['discount'], where: 'id = ?', whereArgs: [invoiceId], limit: 1);
+    final t = await db.rawQuery('SELECT COALESCE(SUM(item_total), 0) AS t FROM invoice_items WHERE invoice_id = ?', [invoiceId]);
+    return discountShare(discount: h.isEmpty ? 0 : d0(h.first['discount']), itemsTotal: d0(t.first['t']));
   }
 
   /// كلفة الوحدة الأساسية لكل مادة كما بيعت في الفاتورة الأصلية (لتعود بالكلفة نفسها).
@@ -297,6 +327,11 @@ class SalesReturnService {
           final unitCost = origCosts[l.product.id] ?? p?.cost ?? l.product.cost;
           final lineCost = roundMoney(unitCost * l.baseQty);
           costTotal += lineCost;
+          // 💰 البضاعة تعود بكلفتها يوم البيع، وهي ما يُضاف لحساب المخزون في القيد؛ فالمتوسط
+          //    يُحسب بها كي تبقى قيمة المخزون = حساب المخزون (كانت تعود بلا أثر على المتوسط)
+          if (p == null || !p.isService) {
+            await AvcoCostAdjust.addAt(txn, l.product.id, qty: l.baseQty, unitCost: unitCost);
+          }
           final mv = p != null && p.isService
               ? null
               : await ErpStock.move(txn,
@@ -364,7 +399,15 @@ class SalesReturnService {
     if (h['status'] != 'posted') throw ErpException('المرتجع ملغى مسبقاً');
     await PeriodLock.assertOpen(parseDate(h['return_date']));
     await PeriodLock.assertOpen(DateTime.now());
+    final scrap = await warrantyScrapOf(db, '${h['return_no'] ?? id}');
+    if (scrap != null) {
+      // 🛡️ مكتب الضمان شطب القطعة المعيبة بعد هذا المرتجع: إلغاء المرتجع وحده يُخرجها من
+      //    المخزون مرة ثانية (رصيد ناقص قطعة وكلفة مكررة). يُلغى سند الشطب أولاً.
+      throw ErpException('القطعة المعيبة من هذا المرتجع شُطبت بسند إخراج رقم $scrap (مكتب الضمان) — '
+          'ألغِ سند الإخراج من المخزون أولاً، ثم ألغِ المرتجع');
+    }
     final creditPart = returnCreditPart(h);
+    var debtPosted = false;
     if (creditPart > kMoneyEpsilon && h['customer_id'] != null) {
       if (context != null && !context.mounted) throw ErpException('أُغلقت الشاشة');
       await CustomerMoney.post(
@@ -377,11 +420,44 @@ class SalesReturnService {
         refType: 'sales_return_void',
         refId: id,
       );
+      debtPosted = true;
     }
+    try {
+      await _voidDocument(h, id, reason);
+    } catch (e) {
+      // 🛡️ تعويض: فشل إلغاء المستند بعد أن عاد الدين على العميل ⇒ يُنزل الدين ثانية،
+      //    وإلا بقي المرتجع «مرحّلاً» والدين عاد مرتين عند إعادة المحاولة.
+      if (debtPosted) {
+        try {
+          final ctx = context;
+          if ((ctx != null && ctx.mounted) || provider != null) {
+            await CustomerMoney.post(
+              ctx != null && ctx.mounted ? ctx : null,
+              provider: provider,
+              customerId: h['customer_id'] as int,
+              amount: -creditPart,
+              kind: CustomerTxKind.salesReturn,
+              note: 'تراجع عن إلغاء مرتجع مبيعات رقم ${h['return_no']} (فشل الإلغاء)',
+              refType: 'sales_return',
+              refId: id,
+            );
+          }
+        } catch (_) {}
+      }
+      rethrow;
+    }
+    ActivityLog.log('إلغاء', 'مرتجع المبيعات', 'إلغاء مرتجع رقم ${h['return_no']} — ${reason ?? ''}');
+  }
+
+  /// المستند والمخزون في معاملة واحدة (كلها أو لا شيء).
+  Future<void> _voidDocument(Map<String, Object?> h, int id, String? reason) async {
+    final db = await erpDb();
     await db.transaction((txn) async {
       final items = await txn.query('sales_return_items', where: 'return_id = ?', whereArgs: [id]);
       for (final it in items) {
         if (it['movement_uuid'] == null) continue;
+        // 💰 تخرج ثانية بالكلفة التي عادت بها
+        await AvcoCostAdjust.removeAt(txn, it['product_id'] as int, qty: d0(it['base_qty']), unitCost: d0(it['unit_cost']));
         await ErpStock.move(txn,
             productId: it['product_id'] as int,
             baseDelta: -d0(it['base_qty']),
@@ -392,7 +468,6 @@ class SalesReturnService {
       await txn.update('sales_returns', {'status': 'void', 'notes': '${h['notes'] ?? ''} [ملغى: ${reason ?? ''}]'},
           where: 'id = ?', whereArgs: [id]);
     });
-    ActivityLog.log('إلغاء', 'مرتجع المبيعات', 'إلغاء مرتجع رقم ${h['return_no']} — ${reason ?? ''}');
   }
 
   Future<List<Map<String, Object?>>> list({DateTime? from, DateTime? to}) async {

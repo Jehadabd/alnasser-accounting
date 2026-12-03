@@ -832,7 +832,7 @@ class _WarrantyClaimScreenState extends State<WarrantyClaimScreen> {
     final ok = await confirmDialog(
       context,
       'حذف الطلب',
-      'حذف طلب #${_c!.claimNo} وخطه الزمني نهائياً؟ (يُستعمل لطلب سُجّل خطأً — لا أثر مالي له)',
+      'حذف طلب #${_c!.claimNo} وخطه الزمني نهائياً؟ (يُستعمل لطلب سُجّل خطأً — الطلب المربوط بسند استبدال أو مرتجع لا يُحذف قبل إلغاء سنده)',
       ok: 'حذف',
       color: ErpColors.red,
     );

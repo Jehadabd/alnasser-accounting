@@ -8,6 +8,7 @@
 //
 // الضمان: مجموع فترات كل عميل = رصيده بالضبط (يُفحص في الكود).
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../../accounting/ledger.dart';
 import '../erp_common.dart';
 
@@ -135,6 +136,63 @@ class DebtAnalytics {
     return _FifoResult(queue, pool);
   }
 
+  /// 🧾 مثل [_fifo] لكن الحركة السالبة المربوطة بفاتورة (تعديل فاتورة بالتخفيض، مرتجع منها…)
+  /// تُطبَّق على تلك الفاتورة نفسها أولاً، وما زاد يذهب للأقدم — كمطابقة الفواتير في أنظمة ERP.
+  /// كانت تُخصم من أقدم فاتورة فيظهر المتبقي على فاتورة غير التي خُفِّضت. المجموع لا يتغير.
+  static _FifoResult _fifoByInvoice(List<Map<String, Object?>> txs) {
+    final queue = <_OpenDebit>[];
+    var pool = 0.0;
+    for (final t in txs) {
+      var amt = d0(t['amount_changed']);
+      final inv = t['invoice_id'] as int?;
+      if (amt > 0) {
+        if (pool > 0) {
+          final use = amt < pool ? amt : pool;
+          pool -= use;
+          amt -= use;
+        }
+        if (amt > kMoneyEpsilon) queue.add(_OpenDebit(parseDate(t['transaction_date']), amt, inv));
+        continue;
+      }
+      if (amt >= 0) continue;
+      var pay = -amt;
+      if (inv != null) {
+        for (final d in queue.where((d) => d.invoiceId == inv).toList()) {
+          if (pay <= kMoneyEpsilon) break;
+          if (d.amount <= pay + 1e-9) {
+            pay -= d.amount;
+            queue.remove(d);
+          } else {
+            d.amount -= pay;
+            pay = 0;
+          }
+        }
+      }
+      while (pay > kMoneyEpsilon && queue.isNotEmpty) {
+        final head = queue.first;
+        if (head.amount <= pay + 1e-9) {
+          pay -= head.amount;
+          queue.removeAt(0);
+        } else {
+          head.amount -= pay;
+          pay = 0;
+        }
+      }
+      if (pay > kMoneyEpsilon) pool += pay;
+    }
+    return _FifoResult(queue, pool);
+  }
+
+  /// للاختبار: المتبقي لكل فاتورة بعد المطابقة.
+  @visibleForTesting
+  static Map<int, double> openByInvoiceForTest(List<Map<String, Object?>> txs) {
+    final out = <int, double>{};
+    for (final d in _fifoByInvoice(txs).open) {
+      if (d.invoiceId != null) out[d.invoiceId!] = (out[d.invoiceId!] ?? 0) + d.amount;
+    }
+    return out;
+  }
+
   /// أعمار ديون العملاء. [periodDays] طول الفترة، [periods] عددها (الأخيرة مفتوحة).
   Future<List<AgingRow>> customerAging({
     DateTime? asOf,
@@ -249,7 +307,7 @@ class DebtAnalytics {
     }
     final out = <OpenInvoice>[];
     byParty.forEach((pid, txs) {
-      final res = _fifo(txs);
+      final res = _fifoByInvoice(txs);
       final remainingByInvoice = <int, double>{};
       final dateByInvoice = <int, DateTime>{};
       for (final d in res.open) {

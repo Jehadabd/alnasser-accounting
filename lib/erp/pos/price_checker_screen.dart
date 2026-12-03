@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import '../../accounting/screens/acc_ui.dart';
 import '../../models/product.dart';
 import '../../services/database_service.dart';
+import '../../services/barcode/scan_lookup.dart'; // 🔎 بحث الكاشير نفسه
+import '../erp_common.dart' show fmtQty;
 import 'scale_barcode.dart';
 import '../../widgets/global_side_nav.dart';
 
@@ -60,15 +62,28 @@ class _PriceCheckerScreenState extends State<PriceCheckerScreen> {
     Product? p;
     double? price;
     double? scaleQty;
+    String? err;
+    // 🔎 بحث الكاشير نفسه (ScanLookup): المحذوفة والمخفية عن الموظفين مستبعدة، ورمز المادة
+    //    وصيغ EAN/UPC مقبولة، وسعر الباركود الخاص فقط إن كان > 0 — كي لا يرى الزبون سعراً
+    //    غير الذي يُحاسَب به (كان: أي باركود ولو لمادة محذوفة، وسعر 0 يظهر «0 د.ع»).
     try {
-      p = await dbs.findProductByBarcode(c);
-      if (p != null) price = (await dbs.getBarcodePrice(c))['sell_price'];
-      if (p == null) {
-        final hit = await ScaleBarcode.parse(c);
-        if (hit != null) {
-          p = await dbs.getProductById(hit.productId);
-          scaleQty = hit.quantityKg;
-        }
+      final db = await dbs.database;
+      switch (await ScanLookup.find(db, c)) {
+        case ScanFound(product: final x):
+          p = x;
+          price = await ScanLookup.barcodePrice(db, x.id, c);
+        case ScanAmbiguous():
+          err = 'الرمز مسجّل لأكثر من مادة — راجع الكاشير';
+        case ScanNotFound():
+          final hit = await ScaleBarcode.parse(c);
+          if (hit != null) {
+            final x = await dbs.getProductById(hit.productId);
+            if (x != null && !x.isDeleted) {
+              p = x;
+              // ⚖️ بالوحدة الأساسية (مادة بالغرام: الكيلو × 1000) — السعر لكل وحدة أساسية
+              scaleQty = ScaleBarcode.baseQty(hit);
+            }
+          }
       }
     } catch (_) {}
     final units = <Map<String, Object?>>[];
@@ -86,7 +101,7 @@ class _PriceCheckerScreenState extends State<PriceCheckerScreen> {
       _price = price ?? p?.unitPrice;
       _units = units;
       _scaleQty = scaleQty;
-      _error = p == null ? 'المادة غير معرّفة — راجع الكاشير' : null;
+      _error = p == null ? (err ?? 'المادة غير معرّفة — راجع الكاشير') : null;
     });
     _reset?.cancel();
     _reset = Timer(const Duration(seconds: 10), () {
@@ -210,7 +225,7 @@ class _PriceCheckerScreenState extends State<PriceCheckerScreen> {
         Text('لكل $base', style: const TextStyle(fontSize: 20, color: Colors.grey)),
         if (_scaleQty != null) ...[
           const SizedBox(height: 12),
-          Text('الوزن ${_scaleQty!.toStringAsFixed(3)} • المبلغ ${fmtMoney(price * _scaleQty!)} د.ع',
+          Text('الكمية ${fmtQty(_scaleQty!)} $base • المبلغ ${fmtMoney(price * _scaleQty!)} د.ع',
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
         ],
         if (_units.isNotEmpty) ...[

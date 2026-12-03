@@ -25,6 +25,8 @@ const Map<String, String> sourceTypeLabels = {
   'asset_acq': 'شراء أصل ثابت',
   'depreciation': 'إهلاك الأصول',
   'asset_disp': 'استبعاد أصل ثابت',
+  'hr_payslip': 'خصم سلف من راتب',
+  'invoice_commission': 'عمولة مندوب',
 };
 
 class JournalScreen extends StatefulWidget {

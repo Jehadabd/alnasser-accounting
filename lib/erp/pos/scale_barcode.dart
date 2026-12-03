@@ -75,6 +75,13 @@ class ScaleBarcode {
     return ScaleHit(r.first['product_id'] as int, value, q, '${r.first['unit'] ?? ''}');
   }
 
+  /// الكمية بالوحدة الأساسية للمادة (مادة بالغرام ⇒ الكيلو × 1000) — بلا تقريب.
+  static double baseQty(ScaleHit h) {
+    final u = h.unitName.trim().toLowerCase();
+    final gram = u.contains('غرام') || u.contains('gram') || u == 'g' || u == 'غ';
+    return gram ? h.quantityKg * 1000 : h.quantityKg;
+  }
+
   /// الكمية الصحيحة بالوحدة الأساسية للمادة، أو null إن لم تكن عدداً صحيحاً.
   static int? integralBaseQty(ScaleHit h) {
     final u = h.unitName.trim().toLowerCase();

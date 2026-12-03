@@ -11,6 +11,7 @@ import 'package:flutter/material.dart' show Color, IconData, Icons;
 import 'package:sqflite/sqflite.dart';
 
 import '../activity/activity_log.dart';
+import '../../services/database_service.dart' show DatabaseService;
 import '../erp_common.dart';
 import 'item_warranty.dart';
 import 'warranty_schema.dart';
@@ -233,7 +234,10 @@ class SupplierClaimStat {
 class WarrantyService {
   WarrantyService._();
 
-  static bool _ready = false;
+  // مرتبط بالقاعدة المفتوحة: نسخة مستعادة أو شركة أخرى ⇒ تُجهَّز الجداول من جديد
+  static int _readyGen = -1;
+  static bool get _ready => _readyGen == DatabaseService.openGeneration;
+  static set _ready(bool v) => _readyGen = v ? DatabaseService.openGeneration : -1;
 
   static Future<Database> db() async {
     final d = await erpDb();
@@ -303,6 +307,7 @@ class WarrantyService {
         SELECT i.id, i.invoice_date, it.id AS item_id FROM invoices i
         JOIN invoice_items it ON it.invoice_id = i.id
         WHERE $who AND $what
+          AND COALESCE(i.is_deleted, 0) = 0 AND COALESCE(i.status, '') != 'معلقة'
         ORDER BY i.invoice_date DESC, i.id DESC LIMIT 1''', args);
       if (r.isEmpty) return null;
       final dt = DateTime.tryParse('${r.first['invoice_date']}');
@@ -499,8 +504,13 @@ class WarrantyService {
   }
 
   /// حذف طلب سُجّل خطأً (لا أثر مالي له أصلاً).
+  /// 🛡️ طلب «استبدال» أو «استرجاع» من مكتب الاستلام مربوط بسند إخراج / مرتجع مبيعات قائم:
+  /// حذفه كان يُبقي السند ويمحو ما استُبدل من الفاتورة ⇒ يُسمح باستبدال الكمية مرة ثانية.
+  /// يُرفض حتى يُلغى السند المرتبط.
   static Future<void> delete(int id) async {
     final d = await db();
+    final block = await _linkedDocBlock(d, id);
+    if (block != null) throw ErpException(block);
     final c = await get(id);
     await d.transaction((t) async {
       await t.delete('warranty_claim_events', where: 'claim_id = ?', whereArgs: [id]);
@@ -510,6 +520,27 @@ class WarrantyService {
       ActivityLog.log('ضمان: حذف طلب', 'الضمان والصيانة', 'طلب ${c.claimNo} — ${c.productName} — ${c.customerName}')
           .catchError((_) {});
     }
+  }
+
+  static Future<String?> _linkedDocBlock(DatabaseExecutor d, int id) async {
+    try {
+      final r = await d.query('warranty_claims', columns: ['desk_action', 'desk_ref'], where: 'id = ?', whereArgs: [id], limit: 1);
+      if (r.isEmpty || r.first['desk_ref'] == null) return null;
+      final ref = (r.first['desk_ref'] as num).toInt();
+      switch ('${r.first['desk_action']}') {
+        case 'replace':
+          final x = await d.query('stock_docs', columns: ['doc_no', 'status'], where: 'id = ?', whereArgs: [ref], limit: 1);
+          if (x.isNotEmpty && '${x.first['status']}' != 'void') {
+            return 'الطلب مرتبط بسند إخراج الاستبدال رقم ${x.first['doc_no'] ?? ref} — ألغِ السند من المخزون أولاً ثم احذف الطلب';
+          }
+        case 'refund':
+          final x = await d.query('sales_returns', columns: ['return_no', 'status'], where: 'id = ?', whereArgs: [ref], limit: 1);
+          if (x.isNotEmpty && '${x.first['status']}' == 'posted') {
+            return 'الطلب مرتبط بمرتجع المبيعات رقم ${x.first['return_no'] ?? ref} — ألغِ المرتجع أولاً ثم احذف الطلب';
+          }
+      }
+    } catch (_) {} // قاعدة قديمة بلا أعمدة المكتب ⇒ لا ربط
+    return null;
   }
 
   // ───────── التقرير ─────────

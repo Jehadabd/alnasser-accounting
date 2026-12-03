@@ -74,6 +74,7 @@ import '../services/unit_cost_math.dart'; // 📐 كلفة الوحدة من ا�
 import '../services/invoice_price_tools.dart'; // 🧮 رفع الأسعار ومستوى السعر ومعامل الوحدة
 import '../services/invoice_clipboard.dart'; // 📋 نسخ/لصق عناصر الفاتورة
 import '../erp/control/discount_limit.dart'; // 🏷️ أقصى خصم للموظف (من الإعدادات)
+import '../erp/sales/invoice_extras.dart' show InvoiceExtrasService, Seller; // 🏷️ المندوب
 import '../erp/stock_reservations.dart'; // 📦 حجز المسودّات المفتوحة (متاح = الرصيد − المحجوز)
 
 // Helper: format product ID - show raw value without zero-padding
@@ -267,6 +268,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   final preparerController = TextEditingController();
   @override
   final accountantController = TextEditingController();
+  // 🏷️ مندوب المبيعات (من «المزيد»)
+  @override
+  int? invoiceSellerId;
   @override
   final installerNameController = TextEditingController();
 
@@ -1278,6 +1282,13 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     }
     final staffList = await InvoiceStaff.staff();
     _staffCache = staffList;
+    // 🏷️ المندوبون الفعّالون + مندوب هذه الفاتورة وإن أُوقف (كي لا يسقط عند الحفظ)
+    var sellers = <Seller>[];
+    try {
+      sellers = (await InvoiceExtrasService().sellers(activeOnly: false))
+          .where((s) => s.isActive || s.id == invoiceSellerId)
+          .toList();
+    } catch (_) {}
     if (!mounted) return;
     // أجور النقل في لوحة المجاميع، وعرض الجدول من زر الأعمدة فوق الجدول — لا تكرار هنا
     final editable = !isViewOnly;
@@ -1387,6 +1398,29 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                       _staffField(ctx, setD, accountantController, 'المحاسب', Icons.calculate_outlined, 'محاسب',
                           enabled: editable, dec: dec),
                     ]),
+                    if (sellers.isNotEmpty)
+                      section('المندوب', 'عمولته = نسبته × صافي الفاتورة (بعد المرتجعات)، وتُرحَّل تلقائياً',
+                          Icons.badge_outlined, const Color(0xFFB45309), [
+                        DropdownButtonFormField<int?>(
+                          key: ValueKey('seller_$invoiceSellerId'),
+                          initialValue: sellers.any((s) => s.id == invoiceSellerId) ? invoiceSellerId : null,
+                          isExpanded: true,
+                          decoration: dec('المندوب', Icons.badge_outlined),
+                          items: [
+                            const DropdownMenuItem<int?>(value: null, child: Text('— بلا مندوب —')),
+                            for (final s in sellers)
+                              DropdownMenuItem<int?>(
+                                  value: s.id,
+                                  child: Text('${s.name} (${formatNumber(s.commissionPercent)}%)${s.isActive ? '' : ' — موقوف'}')),
+                          ],
+                          onChanged: !editable
+                              ? null
+                              : (v) => setD(() {
+                                    invoiceSellerId = v;
+                                    if (invoiceToManage != null) hasUnsavedChanges = true;
+                                  }),
+                        ),
+                      ]),
                     // 📅 موعد المطالبة — لفواتير الدين فقط
                     if (paymentType == 'دين')
                       section('موعد المطالبة بالسداد', 'تنبيه بالمطالبة بهذا الدين عند تشغيل البرنامج في أيام محددة',
@@ -2335,6 +2369,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
             preparerController.text = s.preparer;
             accountantController.text = s.accountant;
           });
+          // 🏷️ مندوب الفاتورة
+          InvoiceExtrasService().get(staffId).then((x) {
+            if (mounted) invoiceSellerId = x?['seller_id'] as int?;
+          }).catchError((_) {});
         }
         _totalAmountController.text = formatNumber(invoiceToManage!.totalAmount);
         paidAmountController.text =
@@ -3821,6 +3859,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         loadingFeeController.clear();
         preparerController.clear();
         accountantController.clear();
+        invoiceSellerId = null;
         _entryDiscountController.clear();
         _entryGift = false;
         _priceController.clear();

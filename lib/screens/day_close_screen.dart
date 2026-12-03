@@ -58,14 +58,19 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
     if (_day.isAfter(_today)) _day = _today;
     _opening.addListener(_redraw);
     _counted.addListener(_redraw);
+    // 🗃️ المتوقع لصندوق هذا الجهاز وحده (كان لكل الصناديق معاً بينما العدّ يُحفظ لصندوق واحد)
     DeviceDefaults.cashBoxId().then((b) {
       if (!mounted) return;
       setState(() {
         _boxId = b;
         _boxReady = true;
       });
+      _load();
+    }, onError: (Object _) {
+      if (!mounted) return;
+      setState(() => _boxReady = true);
+      _load();
     });
-    _load();
   }
 
   @override
@@ -95,7 +100,7 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
       _svc.reportSourceFilter = _source;
       final facts = await _svc.loadFacts(from: _day, to: _day);
       final summary = await _svc.getPeriodSummary(startDate: _day, endDate: _day);
-      final cash = await _svc.cashFlow(facts, from: _day, to: _day);
+      final cash = await _svc.cashFlow(facts, from: _day, to: _day, boxId: _boxId);
       List<CashCount> saved = const [];
       try {
         saved = await CashCountService.list(from: _day, to: _day);
@@ -206,7 +211,11 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
           hint: _num(_opening) > 0 ? 'رصيد البداية ${repMoney(_num(_opening))} + صافي اليوم' : 'صافي حركة اليوم',
         ),
         KpiTile(label: 'المقبوض نقداً', value: c.salesCashIn + c.voucherIn, icon: Icons.south_west_rounded, color: kSetGreen),
-        KpiTile(label: 'المدفوع نقداً', value: c.salesCashOut + c.voucherOut, icon: Icons.north_east_rounded, color: kSetRed),
+        KpiTile(
+            label: 'المدفوع نقداً',
+            value: c.salesCashOut + c.voucherOut + c.suppliersOut,
+            icon: Icons.north_east_rounded,
+            color: kSetRed),
         if (_hasCount)
           KpiTile(
             label: _diff.abs() < 1 ? 'مطابق' : (_diff > 0 ? 'زيادة في الدرج' : 'نقص في الدرج'),
@@ -252,8 +261,10 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
           _line('مرتجعات مبيعات نقداً', c.cashRefunds, c.cashRefundsCount),
           _line('سندات صرف لتعديل فواتير سابقة', c.editRefunds, c.editRefundsCount),
           if (c.vouchersIncluded) _line('سندات الصناديق (مصروف، صرف، تحويل للبنك)', c.voucherOut, c.voucherOutCount),
+          _line('دفعات للموردين نقداً', c.supplierCashOut, c.supplierCashOutCount),
+          _line('مدفوع نقداً عند الشراء (فواتير مشتريات)', c.purchaseCashOut, c.purchaseCashOutCount),
           const Divider(height: 18),
-          ReportLine('= المدفوع', c.salesCashOut + c.voucherOut, bold: true, color: kSetRed),
+          ReportLine('= المدفوع', c.salesCashOut + c.voucherOut + c.suppliersOut, bold: true, color: kSetRed),
         ]),
       ),
       SetCard(
@@ -277,8 +288,10 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
         [
           'كيف يُحسب: الفاتورة النقدية في يومها، والآجلة بما دُفع عند البيع، والآجلة التي حُوّلت إلى نقد لاحقاً في يوم التحويل.',
           'تسديد الدين يُعدّ نقداً إلا إذا سُجّل خصماً أو صكاً أو تسوية أو على صندوق بنك.',
-          if (!c.vouchersIncluded) 'سندات الصناديق (مصاريف، قبض، صرف) تُحسب مع «كل الأجهزة» فقط لأنها لا تحمل اسم الجهاز.',
-          'مدفوعات الموردين والمشتريات غير محسوبة هنا.',
+          if (!c.vouchersIncluded)
+            'سندات الصناديق ودفعات الموردين والمشتريات النقدية تُحسب مع «كل الأجهزة» فقط لأنها لا تحمل اسم الجهاز.',
+          if (c.boxId != null)
+            'المحسوب حركة الصندوق المعدود وحده: كل حركة على صندوقها، وما سُجّل بلا صندوق يُنسب إلى الصندوق الافتراضي.',
         ].join('\n'),
       ),
     ];
@@ -330,7 +343,10 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
               value: _boxId,
               width: 260,
               label: 'الصندوق المعدود',
-              onChanged: (CashBox? b) => setState(() => _boxId = b?.id),
+              onChanged: (CashBox? b) {
+                setState(() => _boxId = b?.id);
+                _load(); // المتوقع يتبع الصندوق المعدود
+              },
             ),
           SizedBox(
             width: 260,
@@ -457,6 +473,8 @@ class _DayCloseScreenState extends State<DayCloseScreen> {
     add('مرتجعات مبيعات نقداً', c.cashRefunds, c.cashRefundsCount, out: true);
     add('سندات صرف لتعديل فواتير', c.editRefunds, c.editRefundsCount, out: true);
     if (c.vouchersIncluded) add('سندات الصناديق (خارج)', c.voucherOut, c.voucherOutCount, out: true);
+    add('دفعات للموردين نقداً', c.supplierCashOut, c.supplierCashOutCount, out: true);
+    add('مدفوع نقداً عند الشراء', c.purchaseCashOut, c.purchaseCashOutCount, out: true);
 
     try {
       final bytes = await DocPdf.build(

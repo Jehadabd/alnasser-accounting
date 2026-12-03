@@ -114,9 +114,13 @@ class DeliveryStore {
     if (o.codFils < 0 || o.feeFils < 0) throw ErpException('المبالغ لا تكون سالبة');
     final db = await _db();
     if (o.id == null) return db.insert('delivery_orders', o.toMap());
-    final cur = await db.query('delivery_orders', columns: ['settlement_id'], where: 'id = ?', whereArgs: [o.id]);
-    if (cur.isNotEmpty && cur.first['settlement_id'] != null) throw ErpException('طلب مُسوّى — لا يُعدَّل');
-    await db.update('delivery_orders', o.toMap(), where: 'id = ?', whereArgs: [o.id]);
+    final cur = await db.query('delivery_orders', columns: ['settlement_id', 'status'], where: 'id = ?', whereArgs: [o.id]);
+    if (cur.isEmpty) throw ErpException('الطلب غير موجود');
+    if (cur.first['settlement_id'] != null) throw ErpException('طلب مُسوّى — لا يُعدَّل');
+    // الحالة لا تتغير من نموذج التعديل (لها زرها وانتقالاتها) — والطلب يبقى غير مُسوّى لحظة الحفظ
+    final n = await db.update('delivery_orders', {...o.toMap(), 'status': cur.first['status'], 'settlement_id': null},
+        where: 'id = ? AND settlement_id IS NULL', whereArgs: [o.id]);
+    if (n != 1) throw ErpException('سُوّي الطلب من مكان آخر — حدّث القائمة');
     return o.id!;
   }
 

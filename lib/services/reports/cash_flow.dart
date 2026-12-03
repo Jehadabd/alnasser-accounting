@@ -23,6 +23,7 @@
 
 import 'package:sqflite/sqflite.dart';
 
+import '../../erp/currency_service.dart' show CurrencyService;
 import 'sales_facts.dart';
 
 /// مجموعة حركات في دفتر الديون (زيادة وتنقيص).
@@ -64,6 +65,18 @@ class CashFlow {
   double voucherOut = 0;
   int voucherOutCount = 0;
 
+  // ─── 🏭 ما دُفع للموردين من صندوق نقدي (كما يرحّله محرك القيود) ───
+  /// دفعات الموردين النقدية (سند دفع، أو «ما خرج من الدرج»).
+  double supplierCashOut = 0;
+  int supplierCashOutCount = 0;
+
+  /// المدفوع نقداً عند الشراء من فواتير مشتريات مؤكدة.
+  double purchaseCashOut = 0;
+  int purchaseCashOutCount = 0;
+
+  /// [boxId] الصندوق المحسوب وحده (null = كل الصناديق النقدية).
+  int? boxId;
+
   // ─── للعلم ───
   /// تسديدات لا تدخل الدرج: خصم مسموح، صك، تسوية، أو على صندوق بنك.
   double nonCashPayments = 0;
@@ -93,8 +106,13 @@ class CashFlow {
   /// المقبوض الصافي من البيع والديون.
   double get netCollected => salesCashIn - salesCashOut;
 
-  /// صافي حركة الدرج = المقبوض الصافي ± سندات الصناديق.
-  double get drawerNet => netCollected + voucherIn - voucherOut;
+  /// المدفوع للموردين نقداً (دفعات + المدفوع عند الشراء).
+  double get suppliersOut => supplierCashOut + purchaseCashOut;
+
+  /// صافي حركة الدرج = المقبوض الصافي ± سندات الصناديق − ما دُفع للموردين نقداً.
+  /// (كانت دفعات الموردين والمشتريات النقدية خارجه بينما الدفتر يُنقصها من الصندوق ⇒
+  ///  عدّ الدرج يُظهر «نقصاً» بقدرها، وترحيل هذا الفرق يُنقص الصندوق مرة ثانية.)
+  double get drawerNet => netCollected + voucherIn - voucherOut - suppliersOut;
 
   static const _groupLabels = <String, String>{
     'invoices': 'فواتير آجلة وتعديلاتها',
@@ -124,9 +142,31 @@ class CashFlow {
     required DateTime from,
     required DateTime to,
     String source = ReportSource.all,
+    int? boxId,
   }) async {
-    final f = CashFlow._();
+    final f = CashFlow._()..boxId = boxId;
     final a = SalesFacts.day(from), b = SalesFacts.day(to);
+    // 🗃️ صندوق واحد: كل حركة تُنسب إلى صندوقها، وبلا صندوق ⇒ الصندوق الافتراضي (كمحرك القيود)
+    int? defBox;
+    if (boxId != null) {
+      try {
+        final r = await db.rawQuery('SELECT id FROM cash_boxes WHERE is_default = 1 AND is_active = 1 ORDER BY id LIMIT 1');
+        defBox = r.isEmpty ? null : (r.first['id'] as num).toInt();
+      } catch (_) {}
+    }
+    bool inBox(Object? recordBox) => boxId == null || ((recordBox as num?)?.toInt() ?? defBox) == boxId;
+    final invBox = <int, int?>{};
+    if (boxId != null && await _hasCol(db, 'invoices', 'cash_box_id')) {
+      final ids = {for (final i in facts.invoices) i.id}.toList();
+      for (var i = 0; i < ids.length; i += 500) {
+        final chunk = ids.sublist(i, i + 500 > ids.length ? ids.length : i + 500);
+        for (final x in await db.rawQuery(
+            'SELECT id, cash_box_id FROM invoices WHERE id IN (${List.filled(chunk.length, '?').join(',')})', chunk)) {
+          invBox[(x['id'] as num).toInt()] = (x['cash_box_id'] as num?)?.toInt();
+        }
+      }
+    }
+    final iBoxCol = boxId != null && await _hasCol(db, 'invoices', 'cash_box_id') ? 'i.cash_box_id' : 'NULL';
     // فلتر الجهاز للمعاملات بنفس صيغة الديون اليدوية في التقارير
     final txDev = source == ReportSource.thisDevice
         ? ' AND t.is_created_by_me = 1 '
@@ -143,6 +183,9 @@ class CashFlow {
         ? "EXISTS (SELECT 1 FROM customer_tx_ext x JOIN cash_boxes bx ON bx.id = x.cash_box_id "
             "WHERE x.transaction_uuid = t.transaction_uuid AND bx.kind <> 'cash')"
         : '0';
+    final extBox = hasExt
+        ? '(SELECT x.cash_box_id FROM customer_tx_ext x WHERE x.transaction_uuid = t.transaction_uuid LIMIT 1)'
+        : 'NULL';
 
     // 1) فواتير نقدية حُوّلت من آجل في يوم لاحق: ما أُلغي من دينها (كل التحويلات اللاحقة)
     final laterConv = <int, double>{};
@@ -163,12 +206,14 @@ class CashFlow {
     if (await _has(db, 'invoice_edit_vouchers')) {
       const day = 'substr(COALESCE(v.edited_at, v.created_at), 1, 10)';
       final vr = await db.rawQuery('''
-        SELECT v.kind AS k, v.amount AS amt, $day AS d, substr(i.invoice_date, 1, 10) AS idate, i.id AS iid
+        SELECT v.kind AS k, v.amount AS amt, $day AS d, substr(i.invoice_date, 1, 10) AS idate, i.id AS iid,
+               $iBoxCol AS ibox
         FROM invoice_edit_vouchers v JOIN invoices i ON i.id = v.invoice_id
         WHERE $_validInv
           AND ((substr(i.invoice_date, 1, 10) >= ? AND substr(i.invoice_date, 1, 10) <= ? AND $day > ?)
             OR (substr(i.invoice_date, 1, 10) < ? AND $day >= ? AND $day <= ?))''', [a, b, b, a, a, b]);
       for (final r in vr) {
+        if (!inBox(r['ibox'])) continue;
         final amt = _d(r['amt']);
         final refund = r['k'] == 'refund';
         if ('${r['idate']}'.compareTo(a) >= 0) {
@@ -186,6 +231,7 @@ class CashFlow {
 
     // 3) الفواتير
     for (final inv in facts.invoices) {
+      if (!inBox(invBox[inv.id])) continue;
       if (inv.isCash) {
         final conv = laterConv[inv.id];
         if (conv == null) {
@@ -213,7 +259,7 @@ class CashFlow {
 
     // 4) آجلة حُوّلت إلى نقد في الفترة (فاتورة يوم سابق لها)
     final cv = await db.rawQuery('''
-      SELECT COUNT(*) AS n, COALESCE(SUM(-t.amount_changed), 0) AS s
+      SELECT -t.amount_changed AS s, $iBoxCol AS ibox
       FROM transactions t JOIN invoices i ON i.id = t.invoice_id
       WHERE $_validInv AND i.payment_type = 'نقد'
         AND t.transaction_type = 'invoice_payment_type_change' AND t.amount_changed < 0
@@ -221,12 +267,15 @@ class CashFlow {
         AND substr(t.transaction_date, 1, 10) > substr(i.invoice_date, 1, 10)
         AND substr(t.transaction_date, 1, 10) >= ? AND substr(t.transaction_date, 1, 10) <= ?
         $txDev''', [a, b]);
-    f.conversions = _d(cv.first['s']);
-    f.conversionsCount = _d(cv.first['n']).toInt();
+    for (final r in cv) {
+      if (!inBox(r['ibox'])) continue;
+      f.conversions += _d(r['s']);
+      f.conversionsCount++;
+    }
 
     // 5) التسديدات اليدوية: نقدية أو لا
     final pr = await db.rawQuery('''
-      SELECT t.amount_changed AS amt, $isDbRet AS r, $extKind AS k, $extBank AS bank
+      SELECT t.amount_changed AS amt, $isDbRet AS r, $extKind AS k, $extBank AS bank, $extBox AS xbox
       FROM transactions t
       WHERE t.transaction_type = 'manual_payment' AND t.invoice_id IS NULL AND COALESCE(t.is_deleted, 0) = 0
         AND substr(t.transaction_date, 1, 10) >= ? AND substr(t.transaction_date, 1, 10) <= ?
@@ -237,6 +286,7 @@ class CashFlow {
       if (k == 'sales_return') continue; // مرتجع مبيعات على الحساب
       final amt = -_d(r['amt']);
       if ((k == null || k == 'cash') && _d(r['bank']) == 0) {
+        if (!inBox(r['xbox'])) continue;
         f.debtPayments += amt;
         f.debtPaymentsCount++;
       } else {
@@ -246,7 +296,19 @@ class CashFlow {
     }
 
     // 6) مرتجعات المبيعات النقدية
+    final retBox = <int, int?>{};
+    if (boxId != null && facts.returns.isNotEmpty && await _hasCol(db, 'sales_returns', 'cash_box_id')) {
+      final ids = [for (final r in facts.returns) r.id];
+      for (var i = 0; i < ids.length; i += 500) {
+        final chunk = ids.sublist(i, i + 500 > ids.length ? ids.length : i + 500);
+        for (final x in await db.rawQuery(
+            'SELECT id, cash_box_id FROM sales_returns WHERE id IN (${List.filled(chunk.length, '?').join(',')})', chunk)) {
+          retBox[(x['id'] as num).toInt()] = (x['cash_box_id'] as num?)?.toInt();
+        }
+      }
+    }
     for (final r in facts.returns) {
+      if (!inBox(retBox[r.id])) continue;
       if (r.cashPart > 0.004) {
         f.cashRefunds += r.cashPart;
         f.cashRefundsCount++;
@@ -256,7 +318,8 @@ class CashFlow {
     // 7) سندات الصناديق النقدية — بلا علَم جهاز، فتُحسب مع «كل الأجهزة» فقط
     if (source == ReportSource.all && hasBoxes && await _has(db, 'vouchers')) {
       final vs = await db.rawQuery('''
-        SELECT v.voucher_type AS ty, v.amount AS amt, b1.kind AS k1, b2.kind AS k2
+        SELECT v.voucher_type AS ty, v.amount AS amt, b1.kind AS k1, b2.kind AS k2,
+               v.cash_box_id AS bx1, v.to_cash_box_id AS bx2
         FROM vouchers v
         LEFT JOIN cash_boxes b1 ON b1.id = v.cash_box_id
         LEFT JOIN cash_boxes b2 ON b2.id = v.to_cash_box_id
@@ -265,8 +328,9 @@ class CashFlow {
       f.vouchersIncluded = true;
       for (final r in vs) {
         final amt = _d(r['amt']);
-        final cash1 = r['k1'] == 'cash';
-        final cash2 = r['k2'] == 'cash';
+        // صندوق واحد: «نقدي» = هذا الصندوق نفسه (التحويل بين صندوقين نقديين يحرّك كلاً منهما)
+        final cash1 = boxId == null ? r['k1'] == 'cash' : (r['bx1'] as num?)?.toInt() == boxId;
+        final cash2 = boxId == null ? r['k2'] == 'cash' : (r['bx2'] as num?)?.toInt() == boxId;
         switch ('${r['ty']}') {
           case 'income':
           case 'receipt':
@@ -295,6 +359,11 @@ class CashFlow {
             break;
         }
       }
+    }
+
+    // 7ب) 🏭 ما دُفع للموردين من صندوق نقدي — كما يرحّله محرك القيود (بلا علَم جهاز ⇒ مع «كل الأجهزة»)
+    if (source == ReportSource.all) {
+      await _suppliersOut(db, f, a, b, inBox);
     }
 
     // 8) دفتر الديون
@@ -327,6 +396,60 @@ class CashFlow {
       f.debtStart = _d(s.first['s']);
     }
     return f;
+  }
+
+  /// دفعات الموردين النقدية والمدفوع نقداً عند الشراء، بالدينار (الدولار بسعر الدفعة أو سعر يومها).
+  /// نقدي = صندوق من نوع cash، أو بلا صندوق (الافتراضي) وطريقته ليست بنكاً/شيكاً/خصماً.
+  static Future<void> _suppliersOut(
+      DatabaseExecutor db, CashFlow f, String a, String b, bool Function(Object?) inBox) async {
+    if (await _has(db, 'supplier_transactions') &&
+        await _has(db, 'supplier_payments') &&
+        await _hasCol(db, 'supplier_transactions', 'payment_id')) {
+      final hasExt = await _has(db, 'supplier_payment_ext') && await _has(db, 'cash_boxes');
+      final rows = await db.rawQuery('''
+        SELECT t.amount_changed AS amt, t.currency AS cur, t.transaction_date AS d, sp.payment_method AS m,
+               ${hasExt ? 'pe.cash_box_id' : 'NULL'} AS box, ${hasExt ? 'pe.fx_rate' : 'NULL'} AS fx,
+               ${hasExt ? 'bx.kind' : 'NULL'} AS k
+        FROM supplier_transactions t
+        JOIN supplier_payments sp ON sp.id = t.payment_id
+        ${hasExt ? 'LEFT JOIN supplier_payment_ext pe ON pe.payment_id = t.payment_id LEFT JOIN cash_boxes bx ON bx.id = pe.cash_box_id' : ''}
+        WHERE t.transaction_type = 'supplier_payment' AND COALESCE(t.is_deleted, 0) = 0
+          AND substr(t.transaction_date, 1, 10) >= ? AND substr(t.transaction_date, 1, 10) <= ?''', [a, b]);
+      for (final r in rows) {
+        final m = '${r['m'] ?? ''}';
+        if (m == 'discount' || m == 'cheque') continue;
+        final cash = r['box'] != null ? r['k'] == 'cash' : m != 'bank';
+        if (!cash || !inBox(r['box'])) continue;
+        var amt = -_d(r['amt']);
+        if (amt <= 0.004) continue;
+        if (r['cur'] == 'USD') {
+          final fx = _d(r['fx']);
+          amt *= fx > 0 ? fx : await CurrencyService.rateAt(db, 'USD', DateTime.tryParse('${r['d']}') ?? DateTime.now());
+        }
+        f.supplierCashOut += amt;
+        f.supplierCashOutCount++;
+      }
+    }
+    if (await _has(db, 'purchase_invoices')) {
+      final hasExt = await _has(db, 'purchase_invoice_ext') && await _has(db, 'cash_boxes');
+      final rows = await db.rawQuery('''
+        SELECT p.paid_amount AS paid, p.currency AS cur, p.date AS d,
+               ${hasExt ? 'px.cash_box_id' : 'NULL'} AS box, ${hasExt ? 'bx.kind' : 'NULL'} AS k
+        FROM purchase_invoices p
+        ${hasExt ? 'LEFT JOIN purchase_invoice_ext px ON px.invoice_id = p.id LEFT JOIN cash_boxes bx ON bx.id = px.cash_box_id' : ''}
+        WHERE p.status = 'confirmed' AND COALESCE(p.paid_amount, 0) > 0
+          AND substr(p.date, 1, 10) >= ? AND substr(p.date, 1, 10) <= ?''', [a, b]);
+      for (final r in rows) {
+        if (r['box'] != null && r['k'] != 'cash') continue;
+        if (!inBox(r['box'])) continue;
+        var amt = _d(r['paid']);
+        if (r['cur'] == 'USD') {
+          amt *= await CurrencyService.rateAt(db, 'USD', DateTime.tryParse('${r['d']}') ?? DateTime.now());
+        }
+        f.purchaseCashOut += amt;
+        f.purchaseCashOutCount++;
+      }
+    }
   }
 
   static String _groupOf(String type, String? kind, bool debtBookReturn) {

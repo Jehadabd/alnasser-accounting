@@ -3,9 +3,15 @@
 // 🗄️ جداول الموارد البشرية (محلية): الموظفون، الحضور، السلف، قسائم الرواتب، المسابقات،
 // وإعداد التفعيل (مطفأ حتى يفعّله المدير). صرف المال (سلفة أو راتب) يمر عبر سندات المحاسبة
 // المعتمدة (VouchersService) داخل الحفظ نفسه — لا يكتب هذا الملف في الصناديق مباشرة.
+//
+// 💰 السلفة ذمة على الموظف لا مصروف (كأنظمة ERP): سند صرف على «سلف الموظفين» (أصل)،
+//    وعند صرف الراتب: سند مصروف بالصافي + قيد تسوية «مدين الرواتب / دائن سلف الموظفين»
+//    بالسلف المخصومة — فمصروف الشهر = الأساسي + المكافأة − الخصم في شهره، والموظف الذي
+//    يغادر وعليه سلفة تبقى ذمته ظاهرة. (السلف القديمة المسجّلة مصروفاً تُخصم بلا قيد كما كانت.)
 
 import 'package:sqflite/sqflite.dart';
 
+import '../../accounting/ledger.dart' show JournalLineInput, Ledger;
 import '../../accounting/vouchers_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/database_service.dart';
@@ -187,16 +193,18 @@ class HrStore {
     String note = '',
   }) async {
     if (amountFils <= 0) throw ErpException('أدخل مبلغ السلفة');
+    final db = await _db();
+    // ذمة على الموظف («سلف الموظفين») — وفي شجرة قديمة بلا هذا الحساب: مصروف كما كان
+    final adv = await _advancesAccount(db);
     final voucherId = await VouchersService().create(
-      type: VoucherType.expense,
+      type: adv == null ? VoucherType.expense : VoucherType.payment,
       amount: amountFils / 100.0,
       date: DateTime.now(),
       cashBoxId: cashBoxId,
-      accountId: accountId,
+      accountId: adv ?? accountId,
       description: 'سلفة: ${e.name}${note.trim().isEmpty ? '' : ' — ${note.trim()}'}',
       userId: AuthService().currentUser?.id,
     );
-    final db = await _db();
     await db.insert('hr_advances', {
       'employee_id': e.id,
       'date': DateTime.now().toIso8601String(),
@@ -204,6 +212,14 @@ class HrStore {
       'note': note.trim(),
       'voucher_id': voucherId,
     });
+  }
+
+  static Future<int?> _advancesAccount(DatabaseExecutor db) async {
+    try {
+      return await Ledger.systemAccountId(db, 'employee_advances');
+    } catch (_) {
+      return null;
+    }
   }
 
   // ───────────── الرواتب ─────────────
@@ -228,6 +244,16 @@ class HrStore {
     // السلف من القاعدة لحظة الصرف (لا من الشاشة)
     final fresh = Payslip.openAdvances(await advances(employeeId: e.id), e.id!, p.month);
     if (fresh != p.advancesFils) throw ErpException('تغيّرت السلف — أعد فتح الشاشة');
+    // ما سُجّل منها ذمةً على «سلف الموظفين» (الجديدة) — يُقفل بقيد تسوية مع القسيمة
+    final adv = await _advancesAccount(db);
+    final monthEnd = Payslip.monthEnd(p.month).toIso8601String();
+    var asAssetFils = 0;
+    if (adv != null) {
+      final r = await db.rawQuery('''
+        SELECT COALESCE(SUM(a.amount_fils), 0) AS f FROM hr_advances a JOIN vouchers v ON v.id = a.voucher_id
+        WHERE a.employee_id = ? AND a.payslip_id IS NULL AND a.date <= ? AND v.account_id = ?''', [e.id, monthEnd, adv]);
+      asAssetFils = (r.first['f'] as num?)?.toInt() ?? 0;
+    }
     int? voucherId;
     if (p.netFils > 0) {
       voucherId = await VouchersService().create(
@@ -255,7 +281,19 @@ class HrStore {
       });
       await txn.update('hr_advances', {'payslip_id': id},
           where: 'employee_id = ? AND payslip_id IS NULL AND date <= ?',
-          whereArgs: [e.id, Payslip.monthEnd(p.month).toIso8601String()]);
+          whereArgs: [e.id, monthEnd]);
+      // 💰 مدين مصروف الرواتب / دائن سلف الموظفين — في المعاملة نفسها مع القسيمة
+      if (adv != null && asAssetFils > 0) {
+        await Ledger.writeEntry(txn,
+            sourceType: 'hr_payslip',
+            sourceId: id,
+            date: DateTime.now(),
+            description: 'خصم سلف ${e.name} من راتب ${p.month}',
+            lines: [
+              JournalLineInput(accountId: accountId, debit: asAssetFils / 100.0),
+              JournalLineInput(accountId: adv, credit: asAssetFils / 100.0),
+            ]);
+      }
     });
   }
 

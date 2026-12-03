@@ -19,6 +19,7 @@ import 'control/cash_count_service.dart' show CashCountService;
 import 'control/landed_cost_service.dart' show LandedCostService, LandedMode;
 import 'erp_common.dart';
 import 'purchases/purchase_return_service.dart' show purchaseReturnCashPart;
+import 'sales/invoice_extras.dart' show InvoiceExtrasService;
 import 'sales/sales_return_service.dart' show returnCashPart;
 
 class ErpPostingSummary {
@@ -379,6 +380,10 @@ class ErpPosting {
   // ═══════════════════════════ عمولات البائعين ═══════════════════════════
 
   Future<void> _commissions(ErpPostingSummary summary) async {
+    // 💰 العمولة على صافي الفاتورة الحالي (تعديل / مرتجع) قبل المطابقة
+    try {
+      await InvoiceExtrasService.refreshCommissions(db);
+    } catch (_) {}
     final rows = await db.rawQuery('''
       SELECT x.invoice_id, x.commission_amount, x.seller_name, i.invoice_date, i.customer_name
       FROM invoice_extras x JOIN invoices i ON i.id = x.invoice_id

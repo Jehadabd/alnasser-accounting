@@ -220,9 +220,10 @@ class ReportsService {
   }
 
   /// 💵 المقبوض والمدفوع نقداً وحركة الديون للفترة نفسها ([facts] من [loadFacts] بنفس الفترة).
-  Future<CashFlow> cashFlow(SalesFacts facts, {required DateTime from, required DateTime to}) async {
+  /// [boxId]: صندوق واحد (إقفال اليوم يعدّ درجاً واحداً)؛ null = كل الصناديق النقدية.
+  Future<CashFlow> cashFlow(SalesFacts facts, {required DateTime from, required DateTime to, int? boxId}) async {
     final db = await _db.database;
-    return CashFlow.load(db, facts, from: from, to: to, source: reportSourceFilter);
+    return CashFlow.load(db, facts, from: from, to: to, source: reportSourceFilter, boxId: boxId);
   }
 
   /// 💱 أثر سعر الدولار في فترة (الديون، ديون الموردين بالدولار، مواد الشراء بالدولار).

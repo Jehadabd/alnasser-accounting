@@ -32,6 +32,7 @@ import '../services/invoice_safety/iqd_normalize.dart';
 import '../services/invoice_safety/line_math_check.dart'; // 🚨 مبلغ السطر = الكمية × السعر
 // import '../services/drive_service.dart'; // Removed
 import '../erp/report_export.dart'; // 📤 المشاركة الموحّدة
+import '../erp/sales/invoice_extras.dart' show InvoiceExtrasService; // 🏷️ المندوب
 import '../services/printed_invoice_pdf.dart'; // 🖨️ التصميم الأصلي الموحّد (طباعة + تيليجرام)
 import '../erp/sales/roll_invoice_pdf.dart'; // 🧾 طباعة 80mm
 import '../invoice_designer/designed_rows.dart'; // 🎨 مصمم الفاتورة
@@ -81,6 +82,9 @@ abstract class InvoiceActionsInterface {
   /// 👷 المجهز والمحاسب (من «المزيد»)
   TextEditingController get preparerController;
   TextEditingController get accountantController;
+
+  /// 🏷️ مندوب المبيعات (من «المزيد») — تُحسب عمولته وتُرحَّل
+  int? get invoiceSellerId;
 
   /// 👷 نقاط المؤسس لكل 100,000 لهذه الفاتورة
   double get founderPointsRate;
@@ -517,6 +521,8 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
         InvoiceStaff.save(savedId,
                 preparer: preparerController.text, accountant: accountantController.text)
             .catchError((_) {});
+        // 🏷️ المندوب وعمولته على صافي الفاتورة بعد هذا الحفظ
+        InvoiceExtrasService().setSeller(savedId, invoiceSellerId).catchError((_) {});
       }
       if (savedId != null) FounderService.refreshInvoicePoints(savedId).catchError((_) => null);
 

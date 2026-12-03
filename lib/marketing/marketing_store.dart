@@ -150,13 +150,16 @@ class MarketingStore {
   Future<int> savePost(MkPost p) async {
     final db = await _db();
     if (p.id == null) return db.insert('mk_posts', p.toMap());
-    await db.update('mk_posts', p.toMap(), where: "id = ? AND status != 'published'", whereArgs: [p.id]);
+    // منشور يُنشر الآن (محجوز) لا يُعدَّل — كي لا يُحفظ نصه/حالته فوق نتيجة النشر
+    final n = await db.update('mk_posts', p.toMap(),
+        where: "id = ? AND status NOT IN ('published', 'publishing')", whereArgs: [p.id]);
+    if (n != 1) throw StateError('المنشور نُشر أو يُنشر الآن — لا يُعدَّل');
     return p.id!;
   }
 
   Future<void> deletePost(int id) async {
     final db = await _db();
-    await db.delete('mk_posts', where: "id = ? AND status != 'published'", whereArgs: [id]);
+    await db.delete('mk_posts', where: "id = ? AND status NOT IN ('published', 'publishing')", whereArgs: [id]);
   }
 
   /// يحجز المنشور للنشر (scheduled ⇒ publishing) — يمنع نشره مرتين من جهازين أو مؤقّتين.

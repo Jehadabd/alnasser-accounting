@@ -82,6 +82,23 @@ class ScanLookup {
     return const [];
   }
 
+  /// سعر البيع الخاص بهذا الباركود (جدول product_barcodes) إن كان أكبر من صفر — كما يبيع الكاشير.
+  static Future<double?> barcodePrice(DatabaseExecutor db, int? productId, String code) async {
+    if (productId == null) return null;
+    final codes = [code.trim(), ...variants(code)];
+    try {
+      final r = await db.rawQuery(
+        'SELECT sell_price FROM product_barcodes WHERE product_id = ? '
+        'AND TRIM(barcode) COLLATE NOCASE IN (${List.filled(codes.length, '?').join(',')}) '
+        'AND sell_price > 0 LIMIT 1',
+        [productId, ...codes],
+      );
+      return r.isEmpty ? null : (r.first['sell_price'] as num?)?.toDouble();
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<ScanMatch> find(DatabaseExecutor db, String code) async {
     final list = await ids(db, code);
     if (list.isEmpty) return const ScanNotFound();

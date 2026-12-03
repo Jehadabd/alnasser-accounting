@@ -161,7 +161,9 @@ class InvoiceReturns {
     for (final l in lines) {
       final rows = (l.syncUuid ?? '').isNotEmpty
           ? await d.query('products', columns: ['id', 'name'], where: 'sync_uuid = ?', whereArgs: [l.syncUuid], limit: 1)
-          : await d.query('products', columns: ['id', 'name'], where: 'name = ?', whereArgs: [l.name], limit: 1);
+          // بالاسم (أسطر قديمة بلا معرّف): غير المحذوفة أولاً — مادة محذوفة بالاسم نفسه ليست المباعة
+          : await d.query('products',
+              columns: ['id', 'name'], where: 'name = ?', whereArgs: [l.name], orderBy: 'COALESCE(is_deleted, 0), id', limit: 1);
       if (rows.isEmpty) continue;
       final pid = rows.first['id'] as int;
       final large = l.large ?? 0;

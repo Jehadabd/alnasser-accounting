@@ -40,6 +40,7 @@ import '../sales/sales_return_service.dart';
 import '../../services/voucher_print.dart' show VoucherPrint;
 import '../../wa_messages/wa_auto_docs.dart';
 import '../stock_helpers.dart';
+import '../../services/avco_cost_adjust.dart'; // 💰
 import 'item_warranty.dart';
 import 'warranty_screens.dart' show WarrantyClaimEditor, printWarrantyReceipt;
 import 'warranty_service.dart';
@@ -111,6 +112,8 @@ class WarrantyDesk {
       final u = p.unitNamed(it.first['sale_type'] as String?);
       final price = d0(it.first['applied_price']);
       perBase = u.factor > 0 ? price / u.factor : price;
+      // 🧾 بعد خصم الفاتورة الكلي بنسبته — كما في شاشة المرتجع
+      perBase *= await SalesReturnService().invoiceDiscountShare(inv.id);
     }
     final h = await d.query('invoices', columns: ['total_amount', 'amount_paid_on_invoice'], where: 'id = ?', whereArgs: [inv.id], limit: 1);
     final rem = h.isEmpty ? 0.0 : d0(h.first['total_amount']) - d0(h.first['amount_paid_on_invoice']);
@@ -350,7 +353,11 @@ class WarrantyDesk {
     int? scrap;
     String? scrapErr;
     if (!restock && base > 1e-9) {
+      // 💰 المرتجع أدخلها المتوسطَ بكلفتها يوم البيع؛ الشطب يُخرجها بالكلفة نفسها فيعود المتوسط
+      //    كما كان. إن فشل الشطب تُعاد الكلفة كما كانت قبله.
+      final before = await AvcoCostAdjust.current(d, l.productId);
       try {
+        await AvcoCostAdjust.removeAt(d, l.productId, qty: base, unitCost: cost / base);
         final wh = (head.isEmpty ? null : head.first['warehouse_id'] as int?) ?? await OrgService().defaultWarehouseId(d);
         scrap = await StockDocsService().create(
           docType: 'out',
@@ -366,6 +373,11 @@ class WarrantyDesk {
         );
       } catch (e) {
         scrapErr = '$e';
+        if (before != null && before.cost > 0) {
+          try {
+            await AvcoCostAdjust.setCost(d, l.productId, before.cost);
+          } catch (_) {}
+        }
       }
     }
     final id = await WarrantyService.save(_claim(inv, l, base > 0 ? base : 1, problem,

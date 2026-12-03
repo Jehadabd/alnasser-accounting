@@ -17,6 +17,7 @@ import '../pickers.dart';
 import 'loyalty_card_pdf.dart';
 import 'loyalty_models.dart';
 import 'loyalty_store.dart';
+import '../../services/save_lock.dart'; // 🔒
 
 final _n = NumberFormat('#,##0', 'en');
 
@@ -79,7 +80,12 @@ class _LoyaltyScreenState extends State<LoyaltyScreen> {
         ok: 'صرف');
     if (!ok) return;
     try {
-      await _store.redeem(r);
+      // 🔒 ضغطتان سريعتان كانتا تصرفان مكافأتين
+      final done = await SaveLock.run(() async {
+        await _store.redeem(r);
+        return true;
+      });
+      if (done != true) return;
       if (mounted) setToast(context, 'صُرفت المكافأة');
       await _load();
     } catch (e) {
