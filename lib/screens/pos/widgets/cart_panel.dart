@@ -142,6 +142,17 @@ class CartPanelState extends State<CartPanel> {
     if (mounted) widget.onFinished?.call();
   }
 
+  DateTime? _discountCapAt;
+
+  /// 🏷️ كُتب خصم أكبر من المسموح ⇒ يُطبَّق الحد ويُنبَّه الكاشير (مرة كل بضع ثوانٍ)
+  void _discountCapNotice(POSProvider pos) {
+    final now = DateTime.now();
+    if (_discountCapAt != null && now.difference(_discountCapAt!).inSeconds < 3) return;
+    _discountCapAt = now;
+    _snack('أقصى خصم مسموح ${posMoney(pos.maxDiscount)} — طُبِّق الحد (يحدده المدير من «موافقات المدير»)',
+        PosColors.warn);
+  }
+
   void _snack(String text, Color color, {SnackBarAction? action, int seconds = 4}) {
     if (!mounted) return;
     final m = ScaffoldMessenger.of(context);
@@ -438,7 +449,10 @@ class CartPanelState extends State<CartPanel> {
                   icon: Icons.local_offer_outlined,
                   controller: _discountController,
                   focusNode: _discountFocus,
-                  onChanged: (v) => pos.setDiscount(v),
+                  onChanged: (v) {
+                    final applied = pos.setDiscount(v);
+                    if (applied + 0.004 < v) _discountCapNotice(pos);
+                  },
                 ),
               ),
               const SizedBox(width: 8),

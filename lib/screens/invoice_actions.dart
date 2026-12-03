@@ -734,8 +734,10 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
       // ═══════════════════════════════════════════════════════════════════════════
       // 🔧 إصلاح: جلب الأصناف من قاعدة البيانات لضمان عرض البيانات المحدثة
       // ═══════════════════════════════════════════════════════════════════════════
+      // المحفوظ يُقرأ من القاعدة فقط في العرض؛ أثناء التعديل تُطبع أسطر الشاشة — لأن الخصم
+      // وأجور النقل والمدفوع تؤخذ من الشاشة، فخلطها بأسطر القاعدة يطبع مجاميع لا تتطابق
       List<InvoiceItem> itemsForPdf = invoiceItems;
-      if (invoiceToManage != null && invoiceToManage!.id != null) {
+      if (isViewOnly && invoiceToManage != null && invoiceToManage!.id != null) {
         try {
           final freshItems = await db.getInvoiceItems(invoiceToManage!.id!);
           if (freshItems.isNotEmpty) {
@@ -813,8 +815,9 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
                 0.0;
         final isCash = paymentType == 'نقد';
 
+      // (التسويات في adjs مرة واحدة — sameDayAddedItemAdjs جزء منها، وكانت تُضاف ثانية فتُحسب مرتين)
       final double cashSettlements = showSettlementSections
-          ? [...adjs, ...sameDayAddedItemAdjs]
+          ? adjs
               .where((a) => a.settlementPaymentType == 'نقد')
               .fold(0.0, (sum, a) {
               if (a.productId != null) {
@@ -827,7 +830,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
             })
           : 0.0;
       final double debtSettlements = showSettlementSections
-          ? [...adjs, ...sameDayAddedItemAdjs]
+          ? adjs
               .where((a) => a.settlementPaymentType == 'دين')
               .fold(0.0, (sum, a) {
               if (a.productId != null) {

@@ -212,6 +212,13 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   /// بعد الحفظ: صار المحفوظ هو الأسطر الحالية ⇒ يُعاد تحميله فيزول الحجز
   @override
   void onInvoicePersisted() {
+    // 🔒 حُفظ التعديل وتعود الشاشة للعرض ⇒ يُحرَّر حجز الفاتورة الآن (كان يبقى حتى انتهاء مدته
+    //    لأن الإغلاق لا يحرّر إلا ما كان قيد التعديل). «تعديل» مرة أخرى يحجزها من جديد.
+    final lockedId = invoiceToManage?.id;
+    if (lockedId != null && widget.settlementForInvoice == null) {
+      _invoiceLockHeartbeat?.cancel();
+      db.lockingService.releaseLock(resourceType: 'invoice', resourceId: lockedId);
+    }
     _savedBaseFor = -1;
     _queueReservationSync();
     _ownCommit = true;

@@ -17,6 +17,7 @@ import '../services/thermal_receipt_service.dart';
 import '../services/firebase_sync/invoice_sync_service.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import '../services/barcode/scan_lookup.dart'; // 🔎 نفس بحث الباركود في الفاتورة (المحذوفة والمخفية مستبعدة)
+import '../erp/control/discount_limit.dart'; // 🏷️ أقصى خصم للموظف (إعداد يحدده المدير)
 import 'pos_invoice_lines.dart'; // 🧾 سطور الفاتورة كما ستُحفظ (لموافقة المدير)
 
 class CartItem {
@@ -157,6 +158,7 @@ class POSProvider extends ChangeNotifier {
   Future<void> loadInitialData() async {
     _isLoading = true;
     notifyListeners();
+    InvoiceDiscountLimit.load().catchError((_) => InvoiceDiscountLimit.defaultPct); // 🏷️
 
     try {
       final db = await DatabaseService().database;
@@ -278,14 +280,26 @@ class POSProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDiscount(double value) {
-    // Cannot exceed subtotal
-    _discount = value.clamp(0, subtotal);
+  /// المدير (أو جهاز بلا مستخدمين) بلا حد نسبي؛ الموظف بحسب «أقصى خصم للموظف».
+  static bool get _isOwnerUser {
+    final u = AuthService().currentUser;
+    return u == null || u.isAdmin;
+  }
+
+  /// أقصى خصم مسموح الآن على هذه السلة (نفس قاعدة فاتورة البيع).
+  double get maxDiscount => InvoiceDiscountLimit.maxDiscount(
+      goodsTotal: subtotal, pct: InvoiceDiscountLimit.cachedPct, isAdmin: _isOwnerUser);
+
+  /// يضع الخصم مقصوصاً إلى المسموح، ويعيد الخصم المطبَّق فعلاً (أقل من المكتوب ⇒ قُصّ).
+  double setDiscount(double value) {
+    final cap = maxDiscount;
+    _discount = value < 0 ? 0.0 : (value > cap ? cap : value);
     // Recalculate paid if it now exceeds total
     if (_paidAmount > total) {
       _paidAmount = total;
     }
     notifyListeners();
+    return _discount;
   }
 
   void setPaidAmount(double value) {
@@ -360,7 +374,9 @@ class POSProvider extends ChangeNotifier {
   /// الخصم والمدفوع لا يتجاوزان الإجمالي بعد أي تغيير في السلة
   /// (حذف سطر بعد خصم كان يحفظ خصماً أكبر من المجموع، ومدفوعاً أكبر من الإجمالي في الآجل).
   void _reclamp() {
-    if (_discount > subtotal) _discount = subtotal;
+    // الخصم يتبع السلة: حذف سطر يُنزل المجموع فيُنزل حدّ الخصم معه
+    final cap = maxDiscount;
+    if (_discount > cap) _discount = cap;
     if (_paidAmount > total) _paidAmount = total;
   }
 
@@ -642,6 +658,15 @@ class POSProvider extends ChangeNotifier {
     _lastErrorMessage = null;
     _lastPrintFailed = false;
     if (_cartItems.isEmpty) return false;
+    // 🏷️ حارس أخير: الحد كما هو في القاعدة الآن (قد يكون المدير غيّره من جهاز آخر).
+    //    لا يُقصّ الخصم بصمت هنا — الزبون رأى المبلغ ودفع عليه — بل يُرفض البيع ليُصحَّح.
+    await InvoiceDiscountLimit.load().catchError((_) => InvoiceDiscountLimit.cachedPct);
+    if (_discount > maxDiscount + 0.5) {
+      _lastErrorMessage = 'الخصم أكبر من المسموح لك (${InvoiceDiscountLimit.cachedPct.toStringAsFixed(0)}%'
+          ' = ${maxDiscount.toStringAsFixed(0)}) — صحّح الخصم ثم احفظ';
+      notifyListeners();
+      return false;
+    }
     _reclamp();
 
     _isLoading = true;
