@@ -70,6 +70,8 @@ import '../widgets/camera_scan_button.dart'; // 📷 الكاميرا (أندر�
 import '../services/save_lock.dart'; // 🔒 قفل الحفظ
 import '../erp/warranty/item_warranty.dart'; // 🛡️ عمود الضمان في جدول الإدخال
 import '../services/unit_cost_math.dart'; // 📐 كلفة الوحدة من الأساس × المعامل
+import '../services/invoice_price_tools.dart'; // 🧮 رفع الأسعار ومستوى السعر ومعامل الوحدة
+import '../services/invoice_clipboard.dart'; // 📋 نسخ/لصق عناصر الفاتورة
 import '../erp/stock_reservations.dart'; // 📦 حجز المسودّات المفتوحة (متاح = الرصيد − المحجوز)
 
 // Helper: format product ID - show raw value without zero-padding
@@ -1101,6 +1103,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         item('extras', Icons.tune, 'تفاصيل إضافية (الجوال، العنوان)'),
         item('columns', Icons.view_column_outlined, 'أعمدة الجدول وعرضها…'),
         const PopupMenuDivider(),
+        if (!isViewOnly) item('raise', Icons.trending_up_rounded, 'رفع أسعار الفاتورة (نسبة أو مبلغ)…', enabled: hasItems),
+        item('copy', Icons.copy_all_rounded, 'نسخ عناصر الفاتورة', enabled: hasItems),
+        if (!isViewOnly) item('paste', Icons.content_paste_rounded, 'لصق عناصر فاتورة'),
+        const PopupMenuDivider(),
         item('picking', Icons.print_disabled, 'طباعة تجهيز (بدون أسعار)', enabled: hasItems),
         item('share', Icons.share, 'مشاركة الفاتورة PDF', enabled: hasItems),
         if (WaDocSender.available) // ⭐ ميزة اشتراك المزامنة
@@ -1114,6 +1120,15 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
             break;
           case 'columns':
             _openColumnsSettings();
+            break;
+          case 'raise':
+            _raiseInvoicePrices();
+            break;
+          case 'copy':
+            _copyInvoiceItems();
+            break;
+          case 'paste':
+            _pasteInvoiceItems();
             break;
           case 'picking':
             _printPickingList();
@@ -1366,6 +1381,26 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                     if (paymentType == 'دين')
                       section('موعد المطالبة بالسداد', 'تنبيه بالمطالبة بهذا الدين عند تشغيل البرنامج في أيام محددة',
                           Icons.event_repeat_rounded, const Color(0xFF4F46E5), [_reminderMoreBody(ctx, setD)]),
+                    if (editable)
+                      section('أسعار الفاتورة', 'رفع سعر كل المواد بنسبة أو بمبلغ، مع معاينة قبل التطبيق',
+                          Icons.trending_up_rounded, const Color(0xFF15803D), [
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF15803D),
+                            side: BorderSide(color: const Color(0xFF15803D).withValues(alpha: 0.4)),
+                            minimumSize: const Size(0, 44),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          onPressed: _completeItems.isEmpty
+                              ? null
+                              : () {
+                                  Navigator.pop(ctx);
+                                  _raiseInvoicePrices();
+                                },
+                          icon: const Icon(Icons.trending_up_rounded, size: 19),
+                          label: const Text('رفع الأسعار (مثلاً 10% أو 1,000)'),
+                        ),
+                      ]),
                     section('بعد الحفظ', 'يُحفظ لهذا الجهاز', Icons.print_outlined, const Color(0xFF0F766E), [
                       FutureBuilder<SharedPreferences>(
                         future: SharedPreferences.getInstance(),
@@ -1551,29 +1586,13 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
   // ═══════════════ 🧩 تغيير مستوى السعر على الأصناف الموجودة ═══════════════
 
-  double? _levelPriceOf(Product p, String level) {
-    switch (level) {
-      case 'مفرد 2':
-        return p.price2;
-      case 'منزل':
-        return p.price3;
-      case 'جملة':
-        return p.price4;
-      case 'جملة 2':
-        return p.price5;
-      case 'أخرى':
-        return p.price6;
-      default:
-        return p.price1;
-    }
-  }
-
-  /// عند تغيير «نوع الفاتورة» (مستوى السعر): يُسأل المستخدم هل يطبّق المستوى
-  /// الجديد على الأصناف المدخلة. أصناف الخصم والهدايا لا تتغيّر.
+  /// عند تغيير «نوع الفاتورة» (مستوى السعر): يُطبَّق المستوى الجديد على كل الأصناف
+  /// المدخلة بوحداتها (كرتون = سعر الأساس × معامله التراكمي). خصم السطر (نسبة/مبلغ)
+  /// يُعاد تطبيقه على السعر الجديد، والهدية تبقى هدية.
   Future<void> _maybeApplyListTypeToItems(String level) async {
     if (isViewOnly) return;
     final filled = invoiceItems.where((it) => it.productName.trim().isNotEmpty).toList();
-    final candidates = filled.where((it) => !it.isGift && !it.hasLineDiscount).toList();
+    final candidates = filled.where((it) => !it.isGift).toList();
     if (candidates.isEmpty) return;
     final skipped = filled.length - candidates.length;
     // يُطبَّق تلقائياً (بلا سؤال)؛ «تراجع» في الإشعار يعيد الأسعار السابقة،
@@ -1596,15 +1615,19 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           p = it.productId != null ? await db.getProductById(it.productId!) : await db.getProductByName(name);
         } catch (_) {}
       }
-      final base = p == null ? null : _levelPriceOf(p, level);
-      if (base == null || base <= 0) {
+      final base = p == null ? null : InvoicePriceTools.levelPrice(p, level);
+      // 📐 معامل وحدة السطر من هرم المادة (تراكمي)، وإلا المحفوظ في السطر
+      final factor = p == null
+          ? null
+          : (InvoicePriceTools.unitFactor(p, it.saleType) ??
+              (((it.quantityLargeUnit ?? 0) > 0) ? it.unitsInLargeUnit : 1.0));
+      if (base == null || factor == null || factor <= 0) {
         missing++;
         continue;
       }
-      final isLarge = (it.quantityLargeUnit ?? 0) > 0;
-      final newPrice = base * (isLarge ? (it.unitsInLargeUnit ?? 1.0) : 1.0);
-      if ((newPrice - it.appliedPrice).abs() < 0.005) continue;
-      updated[it.uniqueId] = it.copyWith(appliedPrice: newPrice, itemTotal: it.soldQuantity * newPrice);
+      final newPrice = base * factor;
+      if ((newPrice - InvoicePriceTools.listPriceOf(it)).abs() < 0.005) continue;
+      updated[it.uniqueId] = InvoicePriceTools.repriced(it, newPrice);
     }
     if (!mounted) return;
     setState(() {
@@ -1620,7 +1643,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('تغيّر سعر ${updated.length} صنف إلى «$level»'
           '${missing > 0 ? ' — $missing صنف بلا سعر في هذا المستوى بقي كما هو' : ''}'
-          '${skipped > 0 ? ' — $skipped صنف عليه خصم أو هدية لم يتغيّر' : ''}'),
+          '${skipped > 0 ? ' — $skipped هدية بقيت هدية' : ''}'),
       backgroundColor: missing > 0 ? Colors.orange : Colors.green,
       duration: const Duration(seconds: 6),
       persist: false,
@@ -1646,6 +1669,304 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
               },
             ),
     ));
+  }
+
+
+  // ═══════════════ 📈 رفع أسعار الفاتورة (نسبة أو مبلغ) ═══════════════
+
+  List<InvoiceItem> get _completeItems => invoiceItems.where(_isInvoiceItemComplete).toList();
+
+  /// يرفع سعر كل مواد الفاتورة بنسبة (10%) أو بمبلغ يُضاف لسعر الوحدة (1,000).
+  /// خصم السطر يُعاد تطبيقه على السعر الجديد، والهدايا لا تتغيّر. «تراجع» يعيد الأسعار.
+  Future<void> _raiseInvoicePrices() async {
+    if (isViewOnly) {
+      _invoiceSnack('الفاتورة للعرض فقط — اضغط «تعديل الفاتورة» أولاً');
+      return;
+    }
+    final items = _completeItems;
+    if (items.where((it) => !it.isGift).isEmpty) {
+      _invoiceSnack('لا توجد مواد بسعر في الفاتورة لرفع أسعارها');
+      return;
+    }
+    final r = await showDialog<({PriceRaiseMode mode, double value, double roundTo})>(
+      context: context,
+      builder: (_) => _RaisePricesDialog(items: items),
+    );
+    if (r == null || !mounted) return;
+    // الأسطر كما هي الآن (قد تكون تغيّرت أثناء فتح النافذة)
+    final updated = InvoicePriceTools.raiseAll(_completeItems, r.mode, r.value, roundUpTo: r.roundTo);
+    if (updated.isEmpty) {
+      _invoiceSnack('لم يتغيّر أي سعر');
+      return;
+    }
+    _replaceItemsWithUndo(
+      updated,
+      message: 'رُفع سعر ${updated.length} مادة '
+          '${r.mode == PriceRaiseMode.percent ? 'بنسبة ${formatNumber(r.value)}%' : 'بمبلغ ${formatNumber(r.value)} للوحدة'}',
+    );
+  }
+
+  /// يستبدل أسطراً (بمفتاحها) ويعيد الحساب، مع «تراجع» يعيد ما لم يُعدَّل بعدها.
+  void _replaceItemsWithUndo(Map<String, InvoiceItem> updated, {required String message}) {
+    final previous = <String, InvoiceItem>{
+      for (final it in invoiceItems)
+        if (updated.containsKey(it.uniqueId)) it.uniqueId: it,
+    };
+    setState(() {
+      for (var i = 0; i < invoiceItems.length; i++) {
+        final u = updated[invoiceItems[i].uniqueId];
+        if (u != null) invoiceItems[i] = u;
+      }
+      if (invoiceToManage != null) hasUnsavedChanges = true;
+      _guardDiscount();
+      _recalculateTotals();
+      _calculateProfit();
+    });
+    _autoSave();
+    _scheduleLiveDebtSync();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message),
+      backgroundColor: const Color(0xFF15803D),
+      duration: const Duration(seconds: 6),
+      persist: false,
+      action: SnackBarAction(
+        label: 'تراجع',
+        textColor: Colors.white,
+        onPressed: () {
+          if (!mounted) return;
+          setState(() {
+            for (var i = 0; i < invoiceItems.length; i++) {
+              final id = invoiceItems[i].uniqueId;
+              if (identical(invoiceItems[i], updated[id])) invoiceItems[i] = previous[id]!;
+            }
+            _guardDiscount();
+            _recalculateTotals();
+            _calculateProfit();
+          });
+          _autoSave();
+          _scheduleLiveDebtSync();
+        },
+      ),
+    ));
+  }
+
+  void _invoiceSnack(String text, {Color? color}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text), backgroundColor: color));
+  }
+
+  // ═══════════════ 📋 نسخ عناصر الفاتورة ولصقها ═══════════════
+
+  Future<void> _copyInvoiceItems() async {
+    final items = _completeItems;
+    if (items.isEmpty) {
+      _invoiceSnack('لا توجد مواد مكتملة لنسخها');
+      return;
+    }
+    final id = invoiceToManage?.id;
+    final n = await InvoiceClipboard.copy(items, title: id == null ? 'عناصر فاتورة' : 'عناصر الفاتورة #$id');
+    _invoiceSnack('نُسخت $n مادة (بلا اسم العميل) — الصقها في أي فاتورة بزر الفأرة الأيمن على الجدول',
+        color: const Color(0xFF0F3460));
+  }
+
+  /// يلصق المواد المنسوخة كأنها كُتبت: المادة من سجل المواد الحالي، كلفتها الحالية،
+  /// ومخزونها يُفحص كما عند الكتابة. اسم العميل وبيانات الفاتورة لا تُلصق.
+  Future<void> _pasteInvoiceItems() async {
+    if (isViewOnly) {
+      _invoiceSnack('الفاتورة للعرض فقط — اضغط «تعديل الفاتورة» أولاً');
+      return;
+    }
+    final lines = await InvoiceClipboard.read();
+    if (!mounted) return;
+    if (lines.isEmpty) {
+      _invoiceSnack('لا توجد عناصر فاتورة منسوخة — افتح فاتورة واختر «نسخ عناصر الفاتورة»');
+      return;
+    }
+    List<Product> products = _allProductsForUnits ?? const <Product>[];
+    if (products.isEmpty) {
+      try {
+        products = await db.getAllProducts();
+      } catch (_) {}
+      if (!mounted) return;
+    }
+    final byId = {for (final p in products) if (p.id != null) p.id!: p};
+    final byName = {for (final p in products) p.name.trim(): p};
+    final used = Map<int, double>.of(StockReservations.baseByProduct(_completeItems));
+    final added = <InvoiceItem>[];
+    final skipped = <String>[];
+    var negative = 0;
+    for (final l in lines) {
+      final p = (l.productId != null ? byId[l.productId] : null) ?? byName[l.productName];
+      if (p == null || p.id == null) {
+        skipped.add('${l.productName}: غير موجودة في المواد');
+        continue;
+      }
+      final factor = InvoicePriceTools.unitFactor(p, l.saleType);
+      if (factor == null || factor <= 0) {
+        skipped.add('${p.name}: الوحدة «${l.saleType}» لم تعد من وحدات المادة');
+        continue;
+      }
+      final need = l.quantity * factor;
+      final avail = _availableOf(p) - (used[p.id!] ?? 0);
+      if (need > avail + 1e-9) {
+        if (!_allowNegativeStock) {
+          skipped.add('${p.name}: الرصيد غير كافٍ (المتاح ${formatNumber(avail < 0 ? 0 : avail)})');
+          continue;
+        }
+        negative++;
+      }
+      used[p.id!] = (used[p.id!] ?? 0) + need;
+      final isBase = l.saleType == p.translatedUnit || l.saleType == 'قطعة' || l.saleType == 'متر';
+      final disc = l.discountType;
+      added.add(InvoiceItem(
+        invoiceId: 0,
+        productId: p.id,
+        productName: p.name,
+        unit: p.unit,
+        unitPrice: p.unitPrice,
+        // الكلفة الحالية للمادة (لا كلفة الفاتورة المنسوخة)
+        costPrice: (p.costPrice ?? 0) * need,
+        actualCostPrice: _calculateActualCostPrice(p, l.saleType, l.quantity, unitsInLargeUnit: factor),
+        quantityIndividual: isBase ? l.quantity : null,
+        quantityLargeUnit: isBase ? null : l.quantity,
+        appliedPrice: disc == 'gift' ? 0.0 : l.price,
+        itemTotal: disc == 'gift' ? 0.0 : l.quantity * l.price,
+        saleType: l.saleType,
+        unitsInLargeUnit: factor != 1.0 ? factor : null,
+        priceBeforeDiscount: disc != null ? l.listPrice : null,
+        discountType: disc,
+        discountValue: (disc == 'percent' || disc == 'amount') ? l.discountValue : null,
+        uniqueId: InvoiceItem.newUid('paste'),
+      ));
+    }
+    if (added.isNotEmpty) {
+      final pastedIds = {for (final it in added) it.uniqueId};
+      setState(() {
+        // الأسطر الفارغة/الناقصة تُزال مع عقد تركيزها (القائمتان متوازيتان)
+        for (var r = invoiceItems.length - 1; r >= 0; r--) {
+          if (_isInvoiceItemComplete(invoiceItems[r])) continue;
+          invoiceItems.removeAt(r);
+          if (r < focusNodesList.length) {
+            final dead = focusNodesList.removeAt(r);
+            WidgetsBinding.instance.addPostFrameCallback((_) => dead.dispose());
+          }
+        }
+        invoiceItems.addAll(added);
+        invoiceItems.add(InvoiceItem(
+          invoiceId: 0,
+          productName: '',
+          unit: '',
+          unitPrice: 0.0,
+          appliedPrice: 0.0,
+          itemTotal: 0.0,
+          uniqueId: InvoiceItem.newUid('placeholder'),
+        ));
+        if (invoiceToManage != null) hasUnsavedChanges = true;
+        _guardDiscount();
+        _updatePaidAmountIfCash();
+        _recalculateTotals();
+        _calculateProfit();
+      });
+      _autoSave();
+      _scheduleLiveDebtSync();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('لُصقت ${added.length} مادة'
+            '${negative > 0 ? ' — $negative منها أكثر من المتاح (سيصبح المخزون سالباً)' : ''}'
+            '${skipped.isNotEmpty ? ' — لم تُلصق ${skipped.length}' : ''}'),
+        backgroundColor: negative > 0 || skipped.isNotEmpty ? Colors.orange.shade800 : const Color(0xFF15803D),
+        duration: const Duration(seconds: 7),
+        persist: false,
+        action: SnackBarAction(
+          label: 'تراجع',
+          textColor: Colors.white,
+          onPressed: () {
+            if (!mounted) return;
+            setState(() {
+              for (var r = invoiceItems.length - 1; r >= 0; r--) {
+                if (!pastedIds.contains(invoiceItems[r].uniqueId)) continue;
+                invoiceItems.removeAt(r);
+                if (r < focusNodesList.length) {
+                  final dead = focusNodesList.removeAt(r);
+                  WidgetsBinding.instance.addPostFrameCallback((_) => dead.dispose());
+                }
+              }
+              _guardDiscount();
+              _updatePaidAmountIfCash();
+              _recalculateTotals();
+              _calculateProfit();
+            });
+            _autoSave();
+            _scheduleLiveDebtSync();
+          },
+        ),
+      ));
+    }
+    if (skipped.isNotEmpty && mounted) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          icon: const Icon(Icons.info_outline_rounded, color: Color(0xFFB45309)),
+          title: Text(added.isEmpty ? 'لم تُلصق أي مادة' : 'مواد لم تُلصق'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460, maxHeight: 320),
+            child: SingleChildScrollView(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                for (final s in skipped)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Text('•  ', style: TextStyle(color: Color(0xFFB45309))),
+                      Expanded(child: Text(s)),
+                    ]),
+                  ),
+              ]),
+            ),
+          ),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('حسناً'))],
+        ),
+      );
+    }
+  }
+
+  /// 🖱️ زر الفأرة الأيمن على جدول المواد
+  Future<void> _showItemsContextMenu(Offset globalPos) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final hasItems = _completeItems.isNotEmpty;
+    PopupMenuItem<String> entry(String v, IconData icon, String label, {bool enabled = true}) => PopupMenuItem<String>(
+          value: v,
+          enabled: enabled,
+          height: 42,
+          child: Row(children: [
+            Icon(icon, size: 19, color: enabled ? const Color(0xFF0F3460) : Colors.grey),
+            const SizedBox(width: 12),
+            Text(label, style: TextStyle(fontSize: 14, color: enabled ? const Color(0xFF1E293B) : Colors.grey)),
+          ]),
+        );
+    final v = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(globalPos & const Size(1, 1), Offset.zero & overlay.size),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      items: [
+        entry('paste', Icons.content_paste_rounded, 'لصق عناصر فاتورة', enabled: !isViewOnly),
+        entry('copy', Icons.copy_all_rounded, 'نسخ عناصر الفاتورة', enabled: hasItems),
+        if (!isViewOnly) const PopupMenuDivider(),
+        if (!isViewOnly) entry('raise', Icons.trending_up_rounded, 'رفع أسعار الفاتورة…', enabled: hasItems),
+      ],
+    );
+    if (!mounted || v == null) return;
+    switch (v) {
+      case 'paste':
+        await _pasteInvoiceItems();
+        break;
+      case 'copy':
+        await _copyInvoiceItems();
+        break;
+      case 'raise':
+        await _raiseInvoicePrices();
+        break;
+    }
   }
 
   double _currentInvoiceProfit = 0.0;
@@ -4886,8 +5207,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
               basePrice = product.price1;
       }
       
-      // 🧠 استشارة محرك التسعير الذكي عند إدخال صنف من جدول الفاتورة
-      if (product.id != null) {
+      // 🧠 استشارة محرك التسعير الذكي عند إدخال صنف من جدول الفاتورة —
+      //    إلا إن اختار المستخدم صراحةً «نوع فاتورة» غير المفرد وللمادة سعر فيه (جملة تبقى جملة)
+      final explicitLevel = _selectedListType != InvoicePriceTools.defaultLevel && (basePrice ?? 0) > 0;
+      if (product.id != null && !explicitLevel) {
         try {
           int? custId;
           final custName = customerNameController.text.trim();
@@ -5564,6 +5887,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                             Expanded(
                               child: Form(
                       key: formKey,
+                      // 🖱️ زر الفأرة الأيمن على الجدول: لصق/نسخ عناصر فاتورة ورفع الأسعار
+                      child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onSecondaryTapUp: (d) => _showItemsContextMenu(d.globalPosition),
                       child: Stack(children: [
                       ListView.builder(
                         controller: _scrollController,
@@ -5626,6 +5953,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                             discountTypedAsPercent: layout.discountTypedAsPercent,
                             // Enter على آخر خانة: اسم المادة في السطر التالي
                             onRowFinished: () => _focusRowAfter(item.uniqueId),
+                            listType: _selectedListType,
                           );
                         },
                       ),
@@ -5638,10 +5966,14 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                               const SizedBox(height: 10),
                               Text('ابدأ بكتابة اسم المادة أو رقمها أو امسح الباركود',
                                   style: TextStyle(color: Colors.blueGrey.shade300, fontSize: 14)),
+                              const SizedBox(height: 4),
+                              Text('أو الصق عناصر فاتورة منسوخة بزر الفأرة الأيمن',
+                                  style: TextStyle(color: Colors.blueGrey.shade200, fontSize: 12.5)),
                             ]),
                           ),
                         ),
                       ]),
+                      ),
                     ),
                             ),
                           ]),
@@ -5776,6 +6108,9 @@ class EditableInvoiceItemRow extends StatefulWidget {
   /// 🛡️ تاريخ الفاتورة: لمعاينة نهاية ضمان السطر قبل الحفظ
   final DateTime? invoiceDate;
 
+  /// 🧩 «نوع الفاتورة» (مفرد/جملة/…): غير «مفرد» ⇒ سعر المادة في ذلك المستوى يسبق التسعير الذكي
+  final String listType;
+
   const EditableInvoiceItemRow({
     Key? key,
     required this.item,
@@ -5804,6 +6139,7 @@ class EditableInvoiceItemRow extends StatefulWidget {
     this.paymentType = 'نقد',
     this.rowRegistry,
     this.invoiceDate,
+    this.listType = InvoicePriceTools.defaultLevel,
   }) : super(key: key);
 
   @override
@@ -6625,7 +6961,10 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
         } else if (product.unit == 'meter' && _currentItem.saleType == 'لفة') {
            conversionFactor = product.lengthPerUnit ?? 1.0;
         }
-        
+        // 📐 المعامل التراكمي (كرتون = علب × قطع) — كما يخصمه المخزون عند الحفظ
+        final cumulative = InvoicePriceTools.unitFactor(product, _currentItem.saleType);
+        if (cumulative != null) conversionFactor = cumulative;
+
         final double totalBaseUnits = newQuantity * conversionFactor;
         if (product.stockQuantity < totalBaseUnits) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -6697,12 +7036,24 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     } else if (newType != 'قطعة') {
       debugPrint('    ⚠️ [تشخيص-صف] لا فرع تحويل: unit="${product.unit}" ليست piece/mتر → معامل=1 (سبب خطأ الموزونات)');
     }
+    // 📐 المعامل التراكمي من مصدر واحد (UnitCostMath): كرتون فيه 10 علب × 12 قطعة = 120
+    //    (كان يُؤخذ مستوى الكرتون وحده = 10، فيُخصم المخزون ويُسعَّر خطأً للهرم المتعدد)
+    final double? cumulative = product.id == null ? null : InvoicePriceTools.unitFactor(product, newType);
+    if (cumulative != null) conversionFactor = cumulative;
     debugPrint('    معامل التحويل المحسوب: $conversionFactor');
+
+    // 🧩 «نوع الفاتورة» مختار صراحةً وللمادة سعر فيه ⇒ سعر المستوى × معامل الوحدة
+    final double? levelP = (product.id == null || widget.listType == InvoicePriceTools.defaultLevel)
+        ? null
+        : InvoicePriceTools.levelPrice(product, widget.listType);
 
     // 🧠 استشارة محرك التسعير الذكي لنوع البيع المحدد
     double newAppliedPrice = 0.0;
     bool smartPriceFound = false;
-    if (product.id != null) {
+    if (levelP != null) {
+      newAppliedPrice = levelP * conversionFactor;
+      smartPriceFound = true;
+    } else if (product.id != null) {
       try {
         final db = widget.databaseService ?? DatabaseService();
         int? custId;
@@ -6728,7 +7079,16 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
       } catch (_) {}
     }
 
-    if (!smartPriceFound) {
+    if (!smartPriceFound && product.id != null && cumulative != null) {
+      // سعر الوحدة الأساس من السعر الحالي ÷ معامل الوحدة الحالية، ثم × معامل الجديدة
+      // (باكيت ← كرتون كان يضرب سعر الباكيت بمعامل الكرتون كله)
+      final double oldFactor = InvoicePriceTools.unitFactor(product, _currentItem.saleType) ??
+          (((_currentItem.quantityLargeUnit ?? 0) > 0) ? (_currentItem.unitsInLargeUnit ?? 1.0) : 1.0);
+      final double perBase = _currentItem.appliedPrice > 0
+          ? _currentItem.appliedPrice / (oldFactor > 0 ? oldFactor : 1.0)
+          : product.unitPrice;
+      newAppliedPrice = perBase * conversionFactor;
+    } else if (!smartPriceFound) {
       if ((product.unit == 'piece' && newType != 'قطعة') ||
           (product.unit == 'meter' && newType == 'لفة')) {
         // عند التحويل من قطعة إلى باكيت أو من متر إلى لفة: السعر للوحدة الكبيرة = السعر الحالي × عامل التحويل
@@ -6888,45 +7248,51 @@ class _EditableInvoiceItemRowState extends State<EditableInvoiceItemRow> {
     //   21–23 الأكثر تكراراً • 99 ذكي • 101/102/103 شخصي (تكلفة/نسبة/هايبرد)
     // بلا نتيجة ⇒ سعر المادة نفسه.
     final double defaultPrice = prod.unitPrice > 0 ? prod.unitPrice : prod.price1;
-    double suggestedPrice = defaultPrice;
-    try {
-      final db = widget.databaseService ?? DatabaseService();
-      int mode = 99;
+    // 🧩 «نوع الفاتورة» مختار صراحةً (جملة…) وللمادة سعر فيه ⇒ هو السعر (السطر بوحدة الأساس)
+    final double? levelP = widget.listType == InvoicePriceTools.defaultLevel
+        ? null
+        : InvoicePriceTools.levelPrice(prod, widget.listType);
+    double suggestedPrice = levelP ?? defaultPrice;
+    if (levelP == null) {
       try {
-        mode = (await SettingsManager.getAppSettings()).pricingMode;
-      } catch (_) {}
-      int? custId;
-      final custName = widget.currentCustomerName.trim();
-      if (custName.isNotEmpty && mode != 0) {
-        final c = await db.findCustomerByNormalizedName(custName);
-        if (c != null) custId = c.id;
-      }
-      double? picked;
-      if (mode == 0) {
-        picked = null;
-      } else if (mode == 101 || mode == 102 || mode == 103) {
-        picked = await PersonalPricingService().getPersonalizedPriceForProduct(
-          prod.name,
-          saleType,
-          custId,
-          mode: mode,
-          paymentType: widget.paymentType,
-          preloadedProduct: prod,
-        );
-      } else if (mode == 99) {
-        if (prod.id != null) {
-          final smartResult = await SmartPricingService().getSmartPriceEnhanced(
-            productId: prod.id!,
-            customerId: custId,
-            saleType: saleType,
-          );
-          picked = smartResult?.price;
+        final db = widget.databaseService ?? DatabaseService();
+        int mode = 99;
+        try {
+          mode = (await SettingsManager.getAppSettings()).pricingMode;
+        } catch (_) {}
+        int? custId;
+        final custName = widget.currentCustomerName.trim();
+        if (custName.isNotEmpty && mode != 0) {
+          final c = await db.findCustomerByNormalizedName(custName);
+          if (c != null) custId = c.id;
         }
-      } else {
-        picked = await db.getHistoricalPriceForProduct(prod.name, saleType, mode);
-      }
-      if (picked != null && picked > 0) suggestedPrice = picked;
-    } catch (_) {}
+        double? picked;
+        if (mode == 0) {
+          picked = null;
+        } else if (mode == 101 || mode == 102 || mode == 103) {
+          picked = await PersonalPricingService().getPersonalizedPriceForProduct(
+            prod.name,
+            saleType,
+            custId,
+            mode: mode,
+            paymentType: widget.paymentType,
+            preloadedProduct: prod,
+          );
+        } else if (mode == 99) {
+          if (prod.id != null) {
+            final smartResult = await SmartPricingService().getSmartPriceEnhanced(
+              productId: prod.id!,
+              customerId: custId,
+              saleType: saleType,
+            );
+            picked = smartResult?.price;
+          }
+        } else {
+          picked = await db.getHistoricalPriceForProduct(prod.name, saleType, mode);
+        }
+        if (picked != null && picked > 0) suggestedPrice = picked;
+      } catch (_) {}
+    }
 
     final quantity = _currentItem.quantityIndividual ?? _currentItem.quantityLargeUnit ?? 1.0;
     if (!mounted) return;
@@ -8174,4 +8540,216 @@ double? safeParseDouble(String value) {
   } catch (e) {
      return null;
   }
+}
+
+// ═══════════════════════════ 📈 نافذة رفع أسعار الفاتورة ═══════════════════════════
+
+class _RaisePricesDialog extends StatefulWidget {
+  const _RaisePricesDialog({required this.items});
+  final List<InvoiceItem> items;
+
+  @override
+  State<_RaisePricesDialog> createState() => _RaisePricesDialogState();
+}
+
+class _RaisePricesDialogState extends State<_RaisePricesDialog> {
+  static const _navy = Color(0xFF0F3460);
+  static const _border = Color(0xFFE2E8F0);
+  static const _green = Color(0xFF15803D);
+  static const _rounds = <double, String>{1: 'لأقرب دينار', 250: '250', 500: '500', 1000: '1,000'};
+
+  static final _nf = NumberFormat('#,##0.##', 'en_US');
+  static String _fmt(num v) => _nf.format(v);
+
+  PriceRaiseMode _mode = PriceRaiseMode.percent;
+  double _roundTo = 1;
+  final _value = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+  }
+
+  @override
+  void dispose() {
+    _value.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  double get _v => safeParseDouble(_value.text) ?? 0;
+
+  String? get _error {
+    if (_value.text.trim().isEmpty) return null;
+    final v = _v;
+    if (v <= 0) return 'أدخل رقماً أكبر من صفر';
+    if (_mode == PriceRaiseMode.percent && v > 500) return 'نسبة كبيرة جداً — تأكد من الرقم';
+    return null;
+  }
+
+  bool get _valid => _value.text.trim().isNotEmpty && _error == null;
+
+  void _submit() {
+    if (!_valid) return;
+    Navigator.pop(context, (mode: _mode, value: _v, roundTo: _roundTo));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final before = widget.items.fold<double>(0, (s, it) => s + it.itemTotal);
+    final changed =
+        _valid ? InvoicePriceTools.raiseAll(widget.items, _mode, _v, roundUpTo: _roundTo) : const <String, InvoiceItem>{};
+    final after = widget.items.fold<double>(0, (s, it) => s + (changed[it.uniqueId] ?? it).itemTotal);
+    final gifts = widget.items.where((it) => it.isGift).length;
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: const Color(0xFFF7F9FC),
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(color: _green.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
+                child: const Icon(Icons.trending_up_rounded, color: _green),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('رفع أسعار الفاتورة', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                  Text('على كل مواد الفاتورة — خصم السطر يبقى، والهدية تبقى هدية',
+                      style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                ]),
+              ),
+            ]),
+            const SizedBox(height: 18),
+            Semantics(
+              label: 'طريقة الرفع',
+              child: SegmentedButton<PriceRaiseMode>(
+                segments: const [
+                  ButtonSegment(value: PriceRaiseMode.percent, icon: Icon(Icons.percent_rounded), label: Text('بنسبة %')),
+                  ButtonSegment(
+                      value: PriceRaiseMode.amount, icon: Icon(Icons.add_circle_outline_rounded), label: Text('بمبلغ للوحدة')),
+                ],
+                selected: {_mode},
+                onSelectionChanged: (s) => setState(() => _mode = s.first),
+                style: SegmentedButton.styleFrom(
+                  selectedBackgroundColor: _navy,
+                  selectedForegroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _value,
+              focusNode: _focus,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              textInputAction: TextInputAction.done,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _submit(),
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              decoration: InputDecoration(
+                labelText: _mode == PriceRaiseMode.percent ? 'النسبة' : 'المبلغ المضاف لسعر كل وحدة',
+                hintText: _mode == PriceRaiseMode.percent ? 'مثلاً 10' : 'مثلاً 1,000',
+                suffixText: _mode == PriceRaiseMode.percent ? '%' : 'د.ع',
+                errorText: _error,
+                filled: true,
+                fillColor: Colors.white,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                enabledBorder:
+                    OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: _border)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: _navy, width: 1.6)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text('تقريب السعر الجديد للأعلى', style: TextStyle(fontSize: 12.5, color: Colors.blueGrey.shade600)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final e in _rounds.entries)
+                ChoiceChip(
+                  label: Text(e.value),
+                  selected: _roundTo == e.key,
+                  onSelected: (_) => setState(() => _roundTo = e.key),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                ),
+            ]),
+            const SizedBox(height: 16),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: _valid ? _green.withValues(alpha: 0.07) : Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: _valid ? _green.withValues(alpha: 0.3) : _border),
+                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 10, offset: const Offset(0, 3))],
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                _row('مجموع المواد الآن', _fmt(before)),
+                const SizedBox(height: 6),
+                _row('بعد الرفع', _valid ? _fmt(after) : '—', bold: true, color: _green),
+                const SizedBox(height: 6),
+                _row('الزيادة', _valid ? '+${_fmt(after - before)}' : '—'),
+                const Divider(height: 18),
+                Text(
+                  _valid
+                      ? 'سيتغيّر سعر ${changed.length} من ${widget.items.length} مادة'
+                          '${gifts > 0 ? ' — $gifts هدية لا تتغيّر' : ''}. خصم الفاتورة الكلي لا يتغيّر.'
+                      : 'اكتب النسبة أو المبلغ لترى النتيجة قبل التطبيق',
+                  style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600, height: 1.5),
+                ),
+              ]),
+            ),
+            const SizedBox(height: 18),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 48),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  child: const Text('إلغاء'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: FilledButton.icon(
+                  onPressed: _valid && changed.isNotEmpty ? _submit : null,
+                  icon: const Icon(Icons.check_rounded),
+                  label: const Text('تطبيق على الفاتورة'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _navy,
+                    minimumSize: const Size(0, 48),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _row(String label, String value, {bool bold = false, Color? color}) => Row(children: [
+        Expanded(child: Text(label, style: TextStyle(color: Colors.blueGrey.shade700))),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          child: Text(value,
+              key: ValueKey(value),
+              style: TextStyle(
+                  fontWeight: bold ? FontWeight.w800 : FontWeight.w600, fontSize: bold ? 16 : 14, color: color)),
+        ),
+      ]);
 }
