@@ -45,6 +45,9 @@ const _worldEvery = int.fromEnvironment('WORLD_EVERY', defaultValue: 10);
 const _checkEvery = int.fromEnvironment('CHECK_EVERY', defaultValue: 1000);
 const _checkpointEvery = int.fromEnvironment('CHECKPOINT_EVERY', defaultValue: 2000);
 const _resume = bool.fromEnvironment('RESUME');
+/// نسخة من قاعدة البرنامج يبدأ منها التشغيل الجديد (يضعها claude_test_marathon.bat والبرنامج مغلق).
+/// فارغ = يبدأ من قاعدة جديدة فارغة.
+const _sourceDb = String.fromEnvironment('SOURCE_DB');
 const _hours = int.fromEnvironment('HOURS', defaultValue: 240);
 const _keepProblems = 400;
 
@@ -59,17 +62,32 @@ const _family = [
   'الخزرجي', 'الربيعي', 'الساعدي', 'الكعبي', 'الشمري',
 ];
 
-/// أسماء فريدة (حتى بعد حذف المسافات، كما يطابق التطبيق الأسماء).
-List<String> _customerNames(int n) {
+/// مفتاح مطابقة الاسم كما في التطبيق: بلا مسافات وبلا فرق حالة الأحرف.
+String _nameKey(Object? n) => '$n'.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+
+/// أسماء فريدة (حتى بعد حذف المسافات)، تتخطى ما في القاعدة أصلاً [taken].
+List<String> _customerNames(int n, Set<String> taken) {
   final out = <String>[];
   final per = _first.length * _family.length;
   for (var i = 0; out.length < n; i++) {
     final f = _first[i % _first.length];
     final g = _family[(i ~/ _first.length) % _family.length];
     final k = i ~/ per;
-    out.add(k == 0 ? '$f $g' : '$f $g $k');
+    final name = k == 0 ? '$f $g' : '$f $g $k';
+    if (taken.contains(_nameKey(name)) || taken.contains(_nameKey('$name (معدّل)'))) continue;
+    out.add(name);
   }
   return out;
+}
+
+/// اسم لا يطابق شيئاً في [taken]: الأصل، وإلا «الأصل (2)»، «الأصل (3)»…
+String _freeName(String base, Set<String> taken) {
+  var name = base;
+  for (var k = 2; taken.contains(_nameKey(name)); k++) {
+    name = '$base ($k)';
+  }
+  taken.add(_nameKey(name));
+  return name;
 }
 
 int _mix(int seed, int n) => (seed * 1000003 + n * 7919 + 17) & 0x7fffffff;
@@ -404,6 +422,20 @@ void main() {
         if (devDir.existsSync()) devDir.deleteSync(recursive: true);
         for (final d in out.listSync().whereType<Directory>().where((x) => x.path.contains('device_r'))) {
           d.deleteSync(recursive: true);
+        }
+        if (_sourceDb.isNotEmpty) {
+          // 📥 البداية من قاعدة البرنامج: النسخة (ومعها ملفا WAL/SHM إن وُجدا) تُنقل إلى مجلد
+          // الجهاز الوهمي ثم تُحذف النسخة الوسيطة — قاعدة البرنامج نفسها لا تُفتح ولا تُلمس.
+          final src = File(_sourceDb);
+          if (!src.existsSync()) throw StateError('SOURCE_DB غير موجودة: $_sourceDb');
+          devDir.createSync(recursive: true);
+          for (final ext in const ['', '-wal', '-shm']) {
+            final f = File('$_sourceDb$ext');
+            if (!f.existsSync()) continue;
+            f.copySync('${devDir.path}${sep}debt_book.db$ext');
+            f.deleteSync();
+          }
+          m.notes.add('بدأ التشغيل من نسخة من قاعدة البرنامج (أُخذت والبرنامج مغلق)');
         }
         await h.spawn(dev, dir: devDir.path, prefs: const {}, online: false);
       }
@@ -1288,19 +1320,20 @@ void main() {
             m.exp[c] = _dd(x['debt']);
           }
         }
-        String key(Object? n) => '$n'.replaceAll(RegExp(r'\s+'), '').toLowerCase();
-        final ours = {for (final c in m.custs) key(m.names[c]), for (final c in m.custs) key(m.baseNames[c])};
+        final ours = {for (final c in m.custs) _nameKey(m.names[c]), for (final c in m.custs) _nameKey(m.baseNames[c])};
         final mine = m.custs.toSet();
+        var others = 0;
         for (final e in ca.entries) {
           if (mine.contains(e.key)) continue;
           final x = (e.value as Map).cast<String, Object?>();
           if (x['del'] == 1) continue;
-          if (ours.contains(key(x['name']))) {
+          if (ours.contains(_nameKey(x['name']))) {
             bad('$lbl: عميل مكرر وُلد بالخطأ «${x['name']}» (دينه ${x['debt']})');
           } else {
-            m.notes.add('عميل آخر في القاعدة لم ينشئه الاختبار: «${x['name']}»');
+            others++;
           }
         }
+        if (others > 0) m.notes.add('عملاء في القاعدة لم ينشئهم الاختبار (كانوا فيها قبله أو أنشأها الكاشير): $others');
         final cc = await call('scen', 'chainCheck', {'custs': m.custs}, 60);
         for (final p in ((cc['problems'] as List?) ?? const []).take(10)) {
           bad('$lbl كشف الحساب: $p');
@@ -1390,22 +1423,31 @@ void main() {
           throw StateError('فشل التجهيز: صناديق ${m.boxes} رأس مال ${m.capital} مسحوبات ${m.drawings} إيرادات ${m.otherIncome} مصاريف ${m.expenseAccs}');
         }
 
+        // المواد: أسماء لا تتكرر مع ما في القاعدة (إن بدأ من قاعدة البرنامج)
+        final before = ((await scen('prodIds'))['rows'] as List).cast<Map>();
+        final takenP = {for (final r in before) _nameKey(r['name'])};
+        final made = <String, int>{}; // uuid ← رقم المادة
         for (var i = 0; i < _cartons.length; i++) {
-          await h.d(dev).call('addProduct', {'name': 'مادة الماراثون ${i + 1}', 'stock': 1000000, 'carton': _cartons[i]});
+          final name = _freeName('مادة الماراثون ${i + 1}', takenP);
+          final u = await h.d(dev).call('addProduct', {'name': name, 'stock': 1000000, 'carton': _cartons[i]});
+          if (u is String) made[u] = i;
         }
         final rows = ((await scen('prodIds'))['rows'] as List).cast<Map>();
         for (final r in rows) {
-          final mm = RegExp(r'^مادة الماراثون (\d+)$').firstMatch('${r['name']}');
-          if (mm == null) continue;
+          final i = made[r['uuid']];
+          if (i == null) continue;
           final id = (r['id'] as num).toInt();
           m.prods.add(id);
-          m.carton[id] = _cartons[int.parse(mm.group(1)!) - 1];
+          m.carton[id] = _cartons[i];
           m.prodUuid[id] = r['uuid'] as String;
           m.stock[id] = _dd(r['stock']);
         }
         if (m.prods.length != _cartons.length) throw StateError('فشل التجهيز: ${m.prods.length} مادة');
 
-        for (final name in _customerNames(_customers)) {
+        final existing = await mara('custAll');
+        final takenC = {for (final v in existing.values) if (v is Map) _nameKey(v['name'])};
+        if (existing.isNotEmpty) m.notes.add('في القاعدة قبل التشغيل ${existing.length} عميل — لم يُلمس أي منهم');
+        for (final name in _customerNames(_customers, takenC)) {
           final u = await h.addCustomer(dev, name);
           if (u == null) throw StateError('فشل إنشاء العميل $name');
           m.custs.add(u);
@@ -1414,11 +1456,11 @@ void main() {
           m.exp[u] = 0;
         }
         for (var i = 1; i <= 3; i++) {
-          final r = await rest('supAdd', {'name': 'مورد الماراثون $i', 'currency': 'IQD'});
+          final r = await rest('supAdd', {'name': 'مورد الماراثون $i — $seed', 'currency': 'IQD'});
           if (r['ok'] != true) throw StateError('فشل إنشاء مورد: ${r['err']}');
           m.sups.add({'id': r['id'], 'cur': 'IQD'});
         }
-        final usd = await rest('supAdd', {'name': 'مورد الماراثون بالدولار', 'currency': 'USD'});
+        final usd = await rest('supAdd', {'name': 'مورد الماراثون بالدولار — $seed', 'currency': 'USD'});
         if (usd['ok'] != true) throw StateError('فشل إنشاء مورد الدولار: ${usd['err']}');
         m.sups.add({'id': usd['id'], 'cur': 'USD'});
         // رأس مال في كل صندوق ليعمل الصرف والتحويل من البداية
