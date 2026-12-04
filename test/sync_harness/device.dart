@@ -38,6 +38,7 @@ import 'features_ops.dart'; // 🧩 الميزات المتبقية
 import 'scenario_ops.dart'; // 🧾 سيناريوهات الفاتورة
 import 'gap_ops.dart'; // 🕳️ مسارات المال غير المغطاة
 import 'marathon_ops.dart'; // 🏃 الماراثون
+import 'seats_ops.dart'; // 🖥️ الشاشات المتعددة
 import 'package:alnaser/services/license_service.dart';
 import 'package:alnaser/models/transaction.dart';
 import 'package:alnaser/providers/app_provider.dart';
@@ -1437,6 +1438,10 @@ Future<Object?> _exec(DeviceCommand c, FakeConnectivity connectivity, List<Strin
     case 'feat':
       // 🧩 أفعال الميزات المتبقية (features_ops.dart)
       return await featOp(a['op'] as String, ((a['args'] as Map?) ?? const {}).cast<String, Object?>());
+
+    case 'seat':
+      // 🖥️ أفعال الشاشات المتعددة (seats_ops.dart)
+      return await seatOp(a['op'] as String, ((a['args'] as Map?) ?? const {}).cast<String, Object?>());
 
     case 'mara':
       // 🏃 أفعال الماراثون (marathon_ops.dart)
