@@ -357,6 +357,33 @@ class _Run {
   final holds = <String, _Hold>{};
   final slotKey = <String, String>{};
   int ev = 0;
+
+  /// حجوزات/تحريرات في الطريق (أُرسلت ولم تعد) لكل اسم، وعدّاد كل حركة عليه. الحكم على
+  /// حجز «لا أحد يحجز الاسم» يصح فقط إن لم تتحرك أي شاشة أخرى على الاسم طوال انتظاره:
+  /// حجز شاشة أخرى أُرسل قبله وعاد بعده يكون قد نفذ في القاعدة أولاً.
+  final pend = <String, Map<String, int>>{};
+  final touch = <String, int>{};
+  void _begin(String key, String me) {
+    final p = pend.putIfAbsent(key, () => <String, int>{});
+    p[me] = (p[me] ?? 0) + 1;
+    touch[key] = (touch[key] ?? 0) + 1;
+  }
+
+  void _end(String key, String me) {
+    final p = pend[key];
+    if (p != null) {
+      final n = (p[me] ?? 1) - 1;
+      if (n <= 0) {
+        p.remove(me);
+      } else {
+        p[me] = n;
+      }
+      if (p.isEmpty) pend.remove(key);
+    }
+    touch[key] = (touch[key] ?? 0) + 1;
+  }
+
+  bool _othersPending(String key, String me) => pend[key]?.keys.any((w) => w != me) ?? false;
   final custReady = Completer<void>();
   int readyCount = 0;
   int invoiceLeft = _invoiceSeats;
@@ -424,8 +451,16 @@ class _Run {
     final atSend = holds[key];
     final oldHold = (old != null && old != key && holds[old]?.who == me) ? holds[old] : null;
     oldHold?.releasing ??= sent;
+    final swap = old != null && old != key ? old : null;
+    _begin(key, me);
+    if (swap != null) _begin(swap, me);
+    final othersAtSend = _othersPending(key, me);
+    final t0 = touch[key];
     final r = await call(seat, 'seat', 'claim', {'slot': slot, 'name': name});
     ++ev;
+    final quiet = !othersAtSend && touch[key] == t0;
+    _end(key, me);
+    if (swap != null) _end(swap, me);
     final now = holds[key];
     if (r['ok'] != true) {
       oldHold?.releasing = null;
@@ -435,7 +470,7 @@ class _Run {
     final msg = r['msg'] as String?;
     final otherAtSend = atSend != null && atSend.who != me;
     final heldThrough = otherAtSend && identical(now, atSend) && atSend?.releasing == null;
-    final freeThrough = !otherAtSend && (now == null || now.who == me);
+    final freeThrough = quiet && !otherAtSend && (now == null || now.who == me);
     if (msg == null) {
       if (heldThrough) {
         bad('$lbl: حُجز اسم «$name» وهو محجوز في ${atSend?.who} — القفل لم يمنع شاشتين من العميل نفسه');
@@ -463,7 +498,9 @@ class _Run {
     final key = slotKey[me];
     final hold = key == null ? null : holds[key];
     if (hold != null && hold.who == me) hold.releasing ??= ++ev;
+    if (key != null) _begin(key, me);
     final r = await call(seat, 'seat', 'release', {'slot': slot});
+    if (key != null) _end(key, me);
     if (r['ok'] != true) bad('$seat: تعذّر تحرير اسم: ${r['err']}');
     if (key != null && identical(holds[key], hold) && hold?.who == me) holds.remove(key);
     slotKey.remove(me);
@@ -487,7 +524,15 @@ class _Run {
     final prev = s.inv == null ? null : m.invs[s.inv];
     final wantOwner = ownerOf(s.name);
     if (wantOwner == null) {
-      bad('$lbl: اسم الشاشة «${s.name}» لا يطابق أي عميل (خطأ في الاختبار)');
+      // الاسم قُرئ قبل أن تعدّله شاشة عملاء في بطاقته: صار اسماً لا عميل له (المستخدم في
+      // الواقع إما يكتب الاسم الجديد أو يُنشئ عميلاً جديداً عن قصد). لا حفظ.
+      final k = _nameKey(s.name);
+      final known = m.baseNames.values.any((b) => _nameKey(b) == k || _nameKey('$b (معدّل)') == k);
+      if (known) {
+        count('لم يُحفظ: الاسم عُدّل في شاشة أخرى قبل الحفظ');
+      } else {
+        bad('$lbl: اسم الشاشة «${s.name}» لا يطابق أي عميل (خطأ في الاختبار)');
+      }
       return 'refused';
     }
     Map<String, Object?> r = const {};
@@ -1635,8 +1680,15 @@ class _Run {
           bad('$lbl: رُفض جرد الصندوق (${res['err']})');
           return;
         }
+        // مراجعة الجرد للمدير فقط في البرنامج — مستخدم الشاشة ليس مديراً ⇒ الرفض هو الصحيح
         final rv = await call(seat, 'acct', 'cashReview', {'id': res['id']});
-        if (rv['ok'] != true) bad('$lbl: رُفضت مراجعة الجرد (${rv['err']})');
+        if (rv['ok'] == true) {
+          count('مراجعة جرد صندوق');
+        } else if ('${rv['err']}'.contains('للمدير')) {
+          count('رفض صحيح: مراجعة الجرد للمدير فقط');
+        } else {
+          bad('$lbl: رُفضت مراجعة الجرد (${rv['err']})');
+        }
         count('جرد صندوق');
         await checkOwnBoxes(seat, st, lbl);
     }
