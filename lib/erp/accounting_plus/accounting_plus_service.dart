@@ -268,6 +268,19 @@ class FiscalCloseService {
     final db = await erpDb();
     final done = await db.query('fiscal_closings', where: 'year = ?', whereArgs: [year], limit: 1);
     if (done.isNotEmpty) throw ErpException('السنة $year مقفلة مسبقاً — أعد فتحها أولاً لإعادة الإقفال');
+    // 📅 الإقفال بالتسلسل (كما في أنظمة ERP): سنة بعدها سنة مقفلة تُقفل بعد فتح اللاحقة،
+    // وسنة قبلها سنة فيها إيرادات/مصاريف غير مقفلة تنتظرها — وإلا انتقلت أرباح سنتين
+    // بقيد واحد ثم تكررت عند إقفال الأقدم.
+    final later = await db.query('fiscal_closings', where: 'year > ?', whereArgs: [year], limit: 1);
+    if (later.isNotEmpty) throw ErpException('السنة ${later.first['year']} مقفلة — أعد فتحها أولاً ثم أقفل بالترتيب');
+    final earlier = await db.rawQuery('''
+      SELECT CAST(substr(e.entry_date, 1, 4) AS INTEGER) AS y
+      FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
+      WHERE a.type IN ('revenue', 'expense') AND e.source_type != ? AND e.entry_date < ?
+        AND CAST(substr(e.entry_date, 1, 4) AS INTEGER) NOT IN (SELECT year FROM fiscal_closings)
+      GROUP BY y HAVING ABS(SUM(l.debit) - SUM(l.credit)) > 0.005 OR SUM(l.debit) > 0.005
+      ORDER BY y LIMIT 1''', [source, DateTime(year, 1, 1).toIso8601String()]);
+    if (earlier.isNotEmpty) throw ErpException('أقفل السنة ${earlier.first['y']} أولاً — الإقفال بالترتيب');
     final lines = await preview(year);
     final net = netProfit(lines);
     final closeDate = DateTime(year, 12, 31, 23, 59);

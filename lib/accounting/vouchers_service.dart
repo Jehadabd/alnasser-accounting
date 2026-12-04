@@ -94,8 +94,11 @@ class VouchersService {
 
   /// صندوق جديد = حساب جديد تحت «النقدية».
   Future<int> createCashBox(String name, {String kind = 'cash', int branchId = 1}) async {
+    if (name.trim().isEmpty) throw LedgerException('اكتب اسم الصندوق');
     final db = await _getDb();
     return db.transaction((txn) async {
+      final dup = await txn.query('cash_boxes', columns: ['id'], where: 'name = ?', whereArgs: [name.trim()], limit: 1);
+      if (dup.isNotEmpty) throw LedgerException('يوجد صندوق بهذا الاسم');
       final groupId = await Ledger.systemAccountId(txn, 'cash_group');
       final g = await txn.query('accounts', where: 'id = ?', whereArgs: [groupId]);
       final groupCode = g.first['code'] as String;
@@ -133,9 +136,51 @@ class VouchersService {
   Future<void> setDefaultCashBox(int id) async {
     final db = await _getDb();
     await db.transaction((txn) async {
+      final b = await txn.query('cash_boxes', columns: ['is_active'], where: 'id = ?', whereArgs: [id], limit: 1);
+      if (b.isEmpty) throw LedgerException('الصندوق غير موجود');
+      if ((b.first['is_active'] as int? ?? 1) != 1) throw LedgerException('صندوق موقوف لا يكون افتراضياً — فعّله أولاً');
       await txn.update('cash_boxes', {'is_default': 0});
       await txn.update('cash_boxes', {'is_default': 1}, where: 'id = ?', whereArgs: [id]);
     });
+  }
+
+  /// ✏️ تغيير اسم صندوق (واسم حسابه في الشجرة معه).
+  Future<void> renameCashBox(int id, String name) async {
+    final n = name.trim();
+    if (n.isEmpty) throw LedgerException('اكتب اسم الصندوق');
+    final db = await _getDb();
+    await db.transaction((txn) async {
+      final b = await txn.query('cash_boxes', where: 'id = ?', whereArgs: [id], limit: 1);
+      if (b.isEmpty) throw LedgerException('الصندوق غير موجود');
+      final dup = await txn.query('cash_boxes', columns: ['id'], where: 'name = ? AND id != ?', whereArgs: [n, id], limit: 1);
+      if (dup.isNotEmpty) throw LedgerException('يوجد صندوق بهذا الاسم');
+      await txn.update('cash_boxes', {'name': n}, where: 'id = ?', whereArgs: [id]);
+      await txn.update('accounts', {'name': n}, where: 'id = ?', whereArgs: [b.first['account_id']]);
+    });
+  }
+
+  /// ⏸️ إيقاف/تفعيل صندوق: لا يُوقف الافتراضي، ولا صندوق رصيده ليس صفراً (يُحوَّل رصيده أولاً).
+  Future<void> setCashBoxActive(int id, bool active) async {
+    final db = await _getDb();
+    await db.transaction((txn) async {
+      final b = await txn.query('cash_boxes', where: 'id = ?', whereArgs: [id], limit: 1);
+      if (b.isEmpty) throw LedgerException('الصندوق غير موجود');
+      final acc = b.first['account_id'] as int;
+      if (!active) {
+        if ((b.first['is_default'] as int? ?? 0) == 1) {
+          throw LedgerException('لا يُوقف الصندوق الافتراضي — اجعل صندوقاً آخر افتراضياً أولاً');
+        }
+        final r = await txn.rawQuery(
+            'SELECT COALESCE(SUM(debit - credit), 0) AS b FROM journal_lines WHERE account_id = ?', [acc]);
+        final bal = (r.first['b'] as num?)?.toDouble() ?? 0;
+        if (bal.abs() > kMoneyEpsilon) {
+          throw LedgerException('رصيد الصندوق ليس صفراً — حوّل رصيده إلى صندوق آخر أولاً');
+        }
+      }
+      await txn.update('cash_boxes', {'is_active': active ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
+      await txn.update('accounts', {'is_active': active ? 1 : 0}, where: 'id = ?', whereArgs: [acc]);
+    });
+    if (_logActivity) ActivityLog.log('تعديل', 'الصناديق', '${active ? 'تفعيل' : 'إيقاف'} صندوق #$id');
   }
 
   // ───────────────────────── السندات ─────────────────────────
@@ -169,6 +214,7 @@ class VouchersService {
     final newId = await db.transaction((txn) async {
       final box = await txn.query('cash_boxes', where: 'id = ?', whereArgs: [cashBoxId]);
       if (box.isEmpty) throw LedgerException('الصندوق غير موجود');
+      if ((box.first['is_active'] as int? ?? 1) != 1) throw LedgerException('الصندوق «${box.first['name']}» موقوف');
       final boxAcc = box.first['account_id'] as int;
 
       final int counterAcc;
@@ -178,8 +224,20 @@ class VouchersService {
         }
         final to = await txn.query('cash_boxes', where: 'id = ?', whereArgs: [toCashBoxId]);
         if (to.isEmpty) throw LedgerException('الصندوق المحوَّل إليه غير موجود');
+        if ((to.first['is_active'] as int? ?? 1) != 1) throw LedgerException('الصندوق «${to.first['name']}» موقوف');
         counterAcc = to.first['account_id'] as int;
+        if (counterAcc == boxAcc) throw LedgerException('الصندوقان على الحساب نفسه — اختر صندوقاً آخر');
       } else if (type == VoucherType.opening) {
+        // 🏁 رصيد افتتاحي واحد لكل صندوق (التصحيح بحذف السابق أو بسند قبض/صرف)
+        final prev = await txn.query('vouchers',
+            columns: ['voucher_number'],
+            where: "voucher_type = 'opening' AND cash_box_id = ? AND COALESCE(is_deleted, 0) = 0",
+            whereArgs: [cashBoxId],
+            limit: 1);
+        if (prev.isNotEmpty) {
+          throw LedgerException('لهذا الصندوق رصيد افتتاحي سابق (رقم ${prev.first['voucher_number']}) — '
+              'احذفه أولاً إن كان خطأً، أو استعمل سند قبض/صرف للتصحيح');
+        }
         counterAcc = await Ledger.systemAccountId(txn, 'opening_equity');
       } else {
         if (accountId == null) throw LedgerException('اختر الحساب');
@@ -192,6 +250,8 @@ class VouchersService {
           throw LedgerException(
               'ديون العملاء والموردين تُسجَّل من سجل الديون وشاشة الموردين، لا من السندات');
         }
+        if ((a.first['is_active'] as int? ?? 1) != 1) throw LedgerException('الحساب «${a.first['name']}» موقوف');
+        if (accountId == boxAcc) throw LedgerException('الحساب المقابل هو حساب الصندوق نفسه — اختر حساباً آخر');
         if (type == VoucherType.expense && a.first['type'] != 'expense') {
           throw LedgerException('سند المصروف يجب أن يكون على حساب مصروف');
         }

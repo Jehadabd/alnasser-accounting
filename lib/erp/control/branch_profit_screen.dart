@@ -92,6 +92,7 @@ class _BranchProfitScreenState extends State<BranchProfitScreen> {
         JOIN journal_entries e ON e.id = l.entry_id
         JOIN accounts a ON a.id = l.account_id
         WHERE a.type = 'expense' AND COALESCE(a.system_key, '') <> 'cogs'
+          AND e.source_type != 'year_close' -- قيد إقفال السنة يصفّر المصاريف في 31/12 وليس مصروفاً
           AND e.entry_date >= ? AND e.entry_date < ?
         GROUP BY e.branch_id''', [isoDay(from), isoDayAfter(_to)]);
       for (final r in exp) {

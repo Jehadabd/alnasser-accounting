@@ -725,7 +725,17 @@ class _CalculatorDialogState extends State<_CalculatorDialog> {
 
   void _setOp(String op) => setState(() {
         if (_acc != null && _op != null && !_fresh) {
-          _acc = _apply(_acc!, _op!, _cur);
+          final r = _apply(_acc!, _op!, _cur);
+          if (r.isNaN || r.isInfinite) {
+            // قسمة على صفر في عملية متسلسلة: تُسجَّل «خطأ» ويبدأ الحساب من جديد
+            _tape.insert(0, '${_grp(_fmt(_acc!))} $_op ${_grp(_fmt(_cur))} = خطأ');
+            _display = '0';
+            _acc = null;
+            _op = null;
+            _fresh = true;
+            return;
+          }
+          _acc = r;
           _display = _fmt(_acc!);
         } else {
           _acc = _cur;

@@ -548,6 +548,7 @@ class _CompoundVoucherEditorScreenState extends State<CompoundVoucherEditorScree
               final code = v ?? CurrencyService.base;
               final db = await erpDb();
               final rate = await CurrencyService.rateAt(db, code, _date);
+              if (!mounted) return;
               setState(() {
                 l.currency = code;
                 l.fxRate = code == CurrencyService.base ? null : rate;

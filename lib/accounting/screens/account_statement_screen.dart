@@ -31,7 +31,9 @@ class _AccountStatementScreenState extends State<AccountStatementScreen> {
   @override
   void initState() {
     super.initState();
-    _ledger.postableAccounts().then((a) {
+    // كل الحسابات الفرعية بما فيها الموقوفة: كشف حساب موقوف (قديم) يبقى متاحاً للمراجعة
+    _ledger.allAccounts().then((all) {
+      final a = all.where((x) => !x.isGroup).toList();
       if (!mounted) return;
       setState(() {
         _accounts = a;

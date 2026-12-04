@@ -290,6 +290,28 @@ class FixedAssetsService {
     final runId = await db.transaction((txn) async {
       await PeriodLock.assertOpen(end, txn);
       if (await periodPosted(txn, period)) throw ErpException('إهلاك $period مرحّل سابقاً');
+      // 📅 بعد أول تشغيل: الأشهر بالتسلسل — شهر فيه قسط مستحق لا يُتخطّى (وإلا نقص الإهلاك بلا أثر)
+      final last = await txn.rawQuery(
+          "SELECT MAX(period) AS p FROM depreciation_runs WHERE status = 'posted' AND period < ?", [period]);
+      final lastP = last.first['p'] as String?;
+      final ps = periodStart(period);
+      final prev = periodOf(DateTime(ps.year, ps.month - 1, 1));
+      if (lastP != null && lastP != prev && !await periodPosted(txn, prev)) {
+        final accPrev = await accumulatedByAsset(txn, beforePeriod: prev);
+        for (final r in await txn.query('fixed_assets')) {
+          final a = FixedAsset.fromRow(r, accumulated: accPrev[r['id'] as int] ?? 0);
+          final due = depreciationFor(
+            period: prev,
+            startPeriod: a.depStart,
+            disposedPeriod: a.disposedOn == null ? null : periodOf(a.disposedOn!),
+            cost: a.cost,
+            salvage: a.salvage,
+            lifeMonths: a.lifeMonths,
+            accumulated: a.accumulated,
+          );
+          if (due > 0) throw ErpException('أهلك شهر $prev أولاً — الإهلاك بالتسلسل (آخر شهر مرحّل $lastP)');
+        }
+      }
       final acc = await accumulatedByAsset(txn);
       final rows = await txn.query('fixed_assets');
       final lines = <(int, double)>[];

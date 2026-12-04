@@ -86,19 +86,21 @@ class CurrencyService {
       throw ErpException('اكتب رمز العملة واسمها');
     }
     if (c.rate <= 0) throw ErpException('سعر التعادل يجب أن يكون أكبر من صفر');
+    // الرمز يُحفظ بحروف كبيرة: «usd» و«USD » عملة واحدة (كان يُبحث بالمكتوب ويُحفظ بالكبير)
+    final code = c.code.trim().toUpperCase();
     final db = await erpDb();
     await db.transaction((txn) async {
       final exists = await txn.query('currencies',
-          columns: ['code', 'rate'], where: 'code = ?', whereArgs: [c.code], limit: 1);
+          columns: ['code', 'rate'], where: 'code = ?', whereArgs: [code], limit: 1);
       if (isNew && exists.isNotEmpty) throw ErpException('العملة ${c.code} موجودة');
       final row = {
-        'code': c.code.trim().toUpperCase(),
+        'code': code,
         'name': c.name.trim(),
         'symbol': c.symbol,
         'fraction_name': c.fractionName,
         'decimals': c.decimals,
-        'rate': c.code == base ? 1.0 : c.rate,
-        'is_base': c.code == base ? 1 : 0,
+        'rate': code == base ? 1.0 : c.rate,
+        'is_base': code == base ? 1 : 0,
         'divide': c.divide ? 1 : 0,
         'is_active': c.isActive ? 1 : 0,
       };
@@ -107,9 +109,9 @@ class CurrencyService {
         await _addRate(txn, row['code'] as String, c.rate, DateTime.now());
       } else {
         final old = d0(exists.first['rate']);
-        await txn.update('currencies', row, where: 'code = ?', whereArgs: [c.code]);
-        if ((old - c.rate).abs() > 1e-9 && c.code != base) {
-          await _addRate(txn, c.code, c.rate, DateTime.now());
+        await txn.update('currencies', row, where: 'code = ?', whereArgs: [code]);
+        if ((old - c.rate).abs() > 1e-9 && code != base) {
+          await _addRate(txn, code, c.rate, DateTime.now());
         }
       }
     });

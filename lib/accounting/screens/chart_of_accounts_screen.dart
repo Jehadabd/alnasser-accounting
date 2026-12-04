@@ -78,7 +78,11 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
         ),
       ),
     );
-    if (ok != true || name.text.trim().isEmpty) return;
+    if (ok != true) return;
+    if (name.text.trim().isEmpty || code.text.trim().isEmpty) {
+      if (mounted) showError(context, 'اكتب رمز الحساب واسمه');
+      return;
+    }
     try {
       await _ledger.createAccount(
           code: code.text.trim(), name: name.text, parentId: parent.id, isGroup: isGroup);
@@ -111,6 +115,10 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
       ),
     );
     if (ok != true) return;
+    if (name.text.trim().isEmpty) {
+      if (mounted) showError(context, 'اسم الحساب لا يكون فارغاً');
+      return;
+    }
     try {
       await _ledger.renameAccount(a.id, name.text, notes: notes.text);
       await _load();
@@ -122,6 +130,21 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
   Future<void> _toggleActive(Account a) async {
     if (!requirePermission(context, AppPermissions.accountingPost)) return;
     try {
+      if (a.isActive) {
+        final db = await _ledger.db;
+        // حساب رئيسي فيه حسابات فعّالة يُوقف بعد إيقافها (وإلا بقيت فروعه تُستعمل تحت أب موقوف)
+        if (a.isGroup) {
+          final kids = await db.query('accounts',
+              columns: ['id'], where: 'parent_id = ? AND is_active = 1', whereArgs: [a.id], limit: 1);
+          if (kids.isNotEmpty) throw LedgerException('أوقف الحسابات الفرعية الفعّالة تحت «${a.name}» أولاً');
+        }
+        // حساب صندوق فعّال يُوقف من «الصناديق والبنوك» (حتى لا يبقى الصندوق في السندات بحساب موقوف)
+        final box = await db.query('cash_boxes',
+            columns: ['name'], where: 'account_id = ? AND is_active = 1', whereArgs: [a.id], limit: 1);
+        if (box.isNotEmpty) {
+          throw LedgerException('«${a.name}» حساب الصندوق «${box.first['name']}» — أوقفه من «الصناديق والبنوك»');
+        }
+      }
       await _ledger.setAccountActive(a.id, !a.isActive);
       await _load();
     } catch (e) {

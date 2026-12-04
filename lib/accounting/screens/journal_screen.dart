@@ -10,6 +10,7 @@ import '../ledger.dart';
 import 'acc_ui.dart';
 import '../../widgets/formatters.dart';
 import '../../services/save_lock.dart'; // 🔒 قفل الحفظ
+import '../../erp/erp_common.dart' show PeriodLock, confirmDialog;
 
 const Map<String, String> sourceTypeLabels = {
   'invoice': 'فاتورة بيع',
@@ -107,6 +108,12 @@ class _JournalScreenState extends State<JournalScreen> {
             TextButton(
               onPressed: () => SaveLock.run(() async {
                 if (!requirePermission(context, AppPermissions.accountingPost)) return;
+                // 🔒 قيد بتاريخ داخل فترة مثبّتة لا يُحذف (كما في السندات والفواتير)
+                if (!await PeriodLock.guard(context, DateTime.tryParse('${e['entry_date']}'))) return;
+                if (!ctx.mounted) return;
+                final ok = await confirmDialog(ctx, 'حذف القيد اليدوي',
+                    'حذف القيد رقم ${e['entry_number']}؟ يُحفظ نصه كاملاً في سجل القيود المحذوفة.');
+                if (!ok) return;
                 try {
                   await _ledger.deleteManualEntry(e['id'] as int, userId: AuthService().currentUser?.id);
                   if (ctx.mounted) Navigator.pop(ctx);
@@ -273,6 +280,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
           credit: l.c,
           memo: l.memo.text.trim().isEmpty ? null : l.memo.text.trim()));
     }
+    // 🔒 لا قيد بتاريخ داخل فترة مثبّتة
+    if (!await PeriodLock.guard(context, _date)) return;
+    if (!mounted) return;
     setState(() => _saving = true);
     try {
       await _ledger.postManualEntry(

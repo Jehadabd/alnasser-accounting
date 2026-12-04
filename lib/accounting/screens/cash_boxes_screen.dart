@@ -124,14 +124,56 @@ class _CashBoxesScreenState extends State<CashBoxesScreen> {
               leading: Icon(b.kind == 'bank' ? Icons.account_balance : Icons.payments,
                   color: b.isActive ? AccColors.green : Colors.grey),
               title: Text(b.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text(b.isDefault ? 'الصندوق الافتراضي — تدخله مبيعات الكاشير النقدية' : ''),
+              subtitle: Text(b.isDefault
+                  ? 'الصندوق الافتراضي — تدخله مبيعات الكاشير النقدية'
+                  : (b.isActive ? '' : 'موقوف — لا يظهر في السندات')),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 MoneyText(_bal[b.id] ?? 0, bold: true, size: 18),
                 PopupMenuButton<String>(
                   onSelected: (v) async {
-                    if (v == 'default') {
+                    if (v == 'default' || v == 'rename' || v == 'toggle') {
                       if (!requirePermission(context, AppPermissions.accountingPost)) return;
-                      await _svc.setDefaultCashBox(b.id);
+                    }
+                    if (v == 'default') {
+                      await SaveLock.run(() async {
+                        try {
+                          await _svc.setDefaultCashBox(b.id);
+                        } catch (e) {
+                          if (mounted) showError(context, e);
+                        }
+                      });
+                      _load();
+                    } else if (v == 'rename') {
+                      final name = TextEditingController(text: b.name);
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('تغيير اسم الصندوق'),
+                          content: TextField(
+                              controller: name, autofocus: true, decoration: const InputDecoration(labelText: 'الاسم')),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+                            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ')),
+                          ],
+                        ),
+                      );
+                      if (ok != true) return;
+                      await SaveLock.run(() async {
+                        try {
+                          await _svc.renameCashBox(b.id, name.text);
+                        } catch (e) {
+                          if (mounted) showError(context, e);
+                        }
+                      });
+                      _load();
+                    } else if (v == 'toggle') {
+                      await SaveLock.run(() async {
+                        try {
+                          await _svc.setCashBoxActive(b.id, !b.isActive);
+                        } catch (e) {
+                          if (mounted) showError(context, e);
+                        }
+                      });
                       _load();
                     } else if (v == 'ledger') {
                       Navigator.push(
@@ -142,8 +184,11 @@ class _CashBoxesScreenState extends State<CashBoxesScreen> {
                   },
                   itemBuilder: (_) => [
                     const PopupMenuItem(value: 'ledger', child: Text('حركة الصندوق')),
-                    if (!b.isDefault)
+                    if (!b.isDefault && b.isActive)
                       const PopupMenuItem(value: 'default', child: Text('اجعله الافتراضي')),
+                    const PopupMenuItem(value: 'rename', child: Text('تغيير الاسم')),
+                    if (!b.isDefault)
+                      PopupMenuItem(value: 'toggle', child: Text(b.isActive ? 'إيقاف الصندوق' : 'تفعيل الصندوق')),
                   ],
                 ),
               ]),

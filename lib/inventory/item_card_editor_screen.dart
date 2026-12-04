@@ -36,6 +36,8 @@ import '../erp/inventory/internal_barcode_service.dart'; // 🏷️ باركود
 import '../erp/inventory/usd_cost_service.dart' show UsdCostService;
 import '../erp/inventory/price_tools.dart' show PriceTools, priceFieldNames, roundToStep;
 import '../erp/pos/scale_barcode.dart' show ScaleSettings; // ⚖️ طول رمز الميزان
+import '../erp/control/landed_cost_dialog.dart'; // 🚢 مصاريف الشحن والجمارك
+import '../erp/control/landed_cost_service.dart';
 import '../models/app_user.dart';
 import '../models/product.dart';
 import '../org/org_service.dart';
@@ -192,6 +194,9 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
   WarrantyUnit _warrantyUnit = WarrantyUnit.year;
   WarrantyBasis _warrantyBasis = WarrantyBasis.sale;
   bool _warrantyWasSet = false; // للمادة ضمان محفوظ (ولو «بلا ضمان») ⇒ الإطفاء يُحفظ «0»
+
+  // 🚢 مصاريف الشحن والجمارك على كلفة الرصيد الافتتاحي (مادة جديدة فقط)
+  LandedPlan? _landed;
   final _warrantyTerms = TextEditingController(); // شروط الضمان (تُطبع تحت المواد)
   bool _termsWasSet = false;
 
@@ -367,6 +372,7 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
     _reserved = 0;
     _sales30 = const [0, 0];
     _lastPurchase = null;
+    _landed = null;
   }
 
   void _fill(Product p, Map<String, Object?> d) {
@@ -919,6 +925,22 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
       }
       if (!mounted) return;
     }
+    // 🚢 مصاريف الشحن حُسبت على كلفة وكمية معيّنتين: إن تغيّر أحدهما لا تُسجَّل بقيمة خاطئة
+    final landed = _landed;
+    if (isNew && landed != null) {
+      if (((_p(_cost) ?? 0) - landed.finalUnitCost).abs() > 0.01 || (_openBaseQty - landed.baseQty).abs() > 0.0001 ||
+          _itemType == 'service' || _costInUsd) {
+        final ok = await confirmDialog(
+            context,
+            'تغيّرت الكلفة أو الكمية',
+            'أُضيفت مصاريف الشحن على كلفة ${_nf.format(landed.purchaseUnitCost)} وكمية ${_nf.format(landed.baseQty)} $_baseName، '
+                'ثم تغيّر أحدهما. أعد فتح «مصاريف الشحن» ليُعاد الحساب، أو احفظ بلا مصاريف شحن (تبقى الكلفة كما هي في الحقل).',
+            ok: 'احفظ بلا مصاريف شحن',
+            color: _C.orange);
+        if (!mounted || !ok) return;
+        _landed = null;
+      }
+    }
     final v = _snapshot();
     final changed = isNew ? v.keys.toSet() : {for (final k in v.keys) if (v[k] != _baseline[k]) k};
     final hasNewBarcodes = _pendingBarcodes.any((b) => b.code.text.trim().isNotEmpty);
@@ -1101,6 +1123,49 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
     await BarcodeLabels.printForProducts(context, [id]);
   }
 
+  /// الرصيد الافتتاحي بالوحدة الأساسية.
+  double get _openBaseQty => (_p(_openQty) ?? 0) * _factorOf(_openUnit);
+
+  /// 🚢 «مصاريف الشحن والجمارك»: توزَّع على كمية الرصيد الافتتاحي فتُضاف إلى كلفة الوحدة،
+  /// ويُسجَّل قيدها بعد حفظ المادة (من صندوق، أو نقل من مصروف سابق، أو كلفة فقط).
+  Future<void> _openLanded() async {
+    final qty = _openBaseQty;
+    if (qty <= 0) {
+      _warn('اكتب الكمية الافتتاحية أولاً — المصاريف توزَّع على الكمية');
+      return;
+    }
+    if (_costInUsd) {
+      _warn('مصاريف الشحن تُضاف على الكلفة بالدينار — اجعل عملة الشراء «دينار»');
+      return;
+    }
+    final purchase = _landed?.purchaseUnitCost ?? (_p(_cost) ?? 0);
+    if (purchase <= 0) {
+      _warn('اكتب كلفة الوحدة (سعر الشراء) أولاً');
+      return;
+    }
+    final plan = await showLandedCostDialog(
+      context,
+      purchaseUnitCost: purchase,
+      baseQty: qty,
+      unitLabel: _baseName,
+      initial: _landed != null && (_landed!.baseQty - qty).abs() < 0.0001 ? _landed : null,
+    );
+    if (plan == null || !mounted) return;
+    _landed = plan;
+    _releaseCostAnchor();
+    _cost.text = _fmt(plan.finalUnitCost);
+    _onCostChanged();
+  }
+
+  void _removeLanded() {
+    final l = _landed;
+    if (l == null) return;
+    _landed = null;
+    _releaseCostAnchor();
+    _cost.text = _fmt(l.purchaseUnitCost);
+    _onCostChanged();
+  }
+
   Future<void> _insertNew(Map<String, Object?> v, List<Map<String, dynamic>> levels) async {
     final baseKey = v['unit'] as String;
     final cost = (v['cost_price'] as double?) ?? 0;
@@ -1138,6 +1203,15 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
     );
     final id = await _dbs.insertProduct(product);
     final notes = <String>[];
+    // 🚢 سجل مصاريف الشحن (وقيده حسب طريقة الدفع) — بعد نجاح حفظ المادة فقط
+    final landed = _landed;
+    if (landed != null && !service) {
+      try {
+        await LandedCostService.record(productId: id, productName: product.name, plan: landed);
+      } catch (e) {
+        notes.add('تعذّر تسجيل مصاريف الشحن: $e');
+      }
+    }
     try {
       await _svc.saveDetails(id, _detailsValues());
     } catch (e) {
@@ -2296,6 +2370,42 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
               padding: const EdgeInsets.only(top: 6),
               child: Text('= ${_nf.format(open)} $_baseName', style: const TextStyle(fontSize: 12, color: _C.stock)),
             ),
+          if (_showCost && !widget.quickForPurchase) ...[
+            const SizedBox(height: 8),
+            if (_landed == null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: _openLanded,
+                  icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                  label: const Text('مصاريف الشحن والجمارك على الكلفة'),
+                  style: TextButton.styleFrom(foregroundColor: _C.orange),
+                ),
+              )
+            else
+              Container(
+                padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                decoration: BoxDecoration(color: _C.orange.withValues(alpha: 0.07), borderRadius: BorderRadius.circular(10)),
+                child: Row(children: [
+                  const Icon(Icons.local_shipping_outlined, size: 17, color: _C.orange),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'شحن وجمارك ${_nf.format(_landed!.totalExtra)} د.ع: +${_nf.format(_landed!.perUnit)} للوحدة '
+                      '(${_nf.format(_landed!.purchaseUnitCost)} ← ${_nf.format(_landed!.finalUnitCost)}) — '
+                      '${LandedMode.label(_landed!.mode)}',
+                      style: const TextStyle(fontSize: 12, color: _C.text),
+                    ),
+                  ),
+                  IconButton(
+                      tooltip: 'تعديل', icon: const Icon(Icons.edit_outlined, size: 18), onPressed: _openLanded),
+                  IconButton(
+                      tooltip: 'إزالة مصاريف الشحن',
+                      icon: const Icon(Icons.close, size: 18, color: _C.muted),
+                      onPressed: _removeLanded),
+                ]),
+              ),
+          ],
           const SizedBox(height: 12),
           alertRow,
           const SizedBox(height: 12),

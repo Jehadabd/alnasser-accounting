@@ -122,6 +122,7 @@ class _BreakEvenScreenState extends State<BreakEvenScreen> {
       JOIN journal_entries e ON e.id = l.entry_id
       JOIN accounts a ON a.id = l.account_id
       WHERE a.type = 'expense' AND COALESCE(a.system_key, '') <> 'cogs'
+        AND e.source_type != 'year_close' -- قيد إقفال السنة ليس مصروفاً
         AND e.entry_date >= ? AND e.entry_date < ?''', [from.toIso8601String(), to.toIso8601String()]);
     return d0(r.first['s']) / 3;
   }
