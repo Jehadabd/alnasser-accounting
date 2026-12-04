@@ -160,11 +160,26 @@ class ItemCardService {
       'variant_label': (label == null || label.trim().isEmpty) ? null : label.trim(),
       'created_at': DateTime.now().toIso8601String(),
     });
+    await _touchProduct(productId);
   }
 
   Future<void> deleteBarcode(int id) async {
     final db = await _db;
+    final r = await db.query('product_barcodes', columns: ['product_id'], where: 'id = ?', whereArgs: [id], limit: 1);
     await db.delete('product_barcodes', where: 'id = ?', whereArgs: [id]);
+    if (r.isNotEmpty) await _touchProduct(r.first['product_id'] as int);
+  }
+
+  /// 🔄 الباركودات الإضافية تُرفع للأجهزة الأخرى مع المادة نفسها (وتستبدل قائمتها هناك):
+  /// تعديل القائمة يلمس المادة فتُرفع، وإلا بقيت الإضافة/الحذف على هذا الجهاز وحده.
+  Future<void> _touchProduct(int productId) async {
+    try {
+      final dbs = DatabaseService();
+      final p = await dbs.getProductById(productId);
+      if (p != null) await dbs.updateProduct(p.copyWith(lastModifiedAt: DateTime.now()));
+    } catch (e) {
+      debugPrint('⚠️ [بطاقة مادة] رفع تعديل الباركودات: $e');
+    }
   }
 
   Future<List<Map<String, Object?>>> suppliers() async {
@@ -891,6 +906,13 @@ class _ItemCardScreenState extends State<ItemCardScreen> with SingleTickerProvid
     if (!requirePermission(context, AppPermissions.itemCard)) return;
     setState(() => _saving = true);
     try {
+      // 🧾 مادة لها رصيد لا تصبح «خدمة»: رصيدها يبقى معلّقاً خارج المخزون والتقارير
+      if (_itemType == 'service') {
+        final cur = await DatabaseService().getProductById(widget.productId);
+        if (cur != null && cur.productType != 'service' && cur.stockQuantity.abs() > 1e-9) {
+          throw Exception('لهذه المادة رصيد ${cur.stockQuantity} — صفّره بمستند إخراج أو جرد قبل جعلها «خدمة»');
+        }
+      }
       await _svc.saveDetails(widget.productId, {
         for (final k in _textKeys) k: _txt(k),
         for (final k in _numKeys) k: _num(k),

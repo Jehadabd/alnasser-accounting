@@ -35,6 +35,7 @@ import '../erp/inventory/barcode_labels.dart';
 import '../erp/inventory/internal_barcode_service.dart'; // 🏷️ باركود داخلي
 import '../erp/inventory/usd_cost_service.dart' show UsdCostService;
 import '../erp/inventory/price_tools.dart' show PriceTools, priceFieldNames, roundToStep;
+import '../erp/pos/scale_barcode.dart' show ScaleSettings; // ⚖️ طول رمز الميزان
 import '../models/app_user.dart';
 import '../models/product.dart';
 import '../org/org_service.dart';
@@ -458,6 +459,36 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
           d = await _svc.details(id);
         }
       }
+      // ⏳ كل ما يُنتظر يُجلب أولاً، ثم يُملأ النموذج دفعة واحدة بلا انتظار: فتحان متتاليان
+      // سريعان (السابق/التالي) لا يخلطان بطاقة مادة برقم مادة أخرى عند الحفظ.
+      List<Map<String, Object?>> bcs = const [];
+      List<MapEntry<Warehouse, double>> bals = const [];
+      double reserved = 0;
+      List<double> sales30 = const [0, 0];
+      Map<String, Object?>? lastPurchase;
+      String? suggested;
+      if (id != null && p != null) {
+        try {
+          bcs = await _svc.barcodes(id);
+        } catch (_) {}
+        try {
+          bals = await _svc.balancesByWarehouse(id);
+        } catch (_) {}
+        try {
+          reserved = await ErpStockReserved.forProduct(await erpDb(), id);
+        } catch (_) {}
+        try {
+          sales30 = await _svc.recentSales(p.syncUuid);
+        } catch (_) {}
+        try {
+          final lp = await _svc.lastPurchases(id);
+          lastPurchase = lp.isEmpty ? null : lp.first;
+        } catch (_) {}
+      } else {
+        try {
+          suggested = await _svc.suggestCode();
+        } catch (_) {}
+      }
       if (!mounted || my != _seq) return;
       _cats = cats;
       _suppliers = sups;
@@ -466,26 +497,13 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
       _resetForm();
       if (id != null && p != null) {
         _fill(p, d);
-        try {
-          _barcodesList = await _svc.barcodes(id);
-        } catch (_) {}
-        try {
-          _balances = await _svc.balancesByWarehouse(id);
-        } catch (_) {}
-        try {
-          _reserved = await ErpStockReserved.forProduct(await erpDb(), id);
-        } catch (_) {}
-        try {
-          _sales30 = await _svc.recentSales(p.syncUuid);
-        } catch (_) {}
-        try {
-          final lp = await _svc.lastPurchases(id);
-          _lastPurchase = lp.isEmpty ? null : lp.first;
-        } catch (_) {}
+        _barcodesList = bcs;
+        _balances = bals;
+        _reserved = reserved;
+        _sales30 = sales30;
+        _lastPurchase = lastPurchase;
       } else {
-        try {
-          _code.text = await _svc.suggestCode();
-        } catch (_) {}
+        if (suggested != null) _code.text = suggested;
         if (widget.quickForPurchase && _savedCount == 0) {
           if ((widget.initialName ?? '').trim().isNotEmpty) _name.text = widget.initialName!.trim();
           if ((widget.initialBarcode ?? '').trim().isNotEmpty) _barcode.text = widget.initialBarcode!.trim();
@@ -868,6 +886,39 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
       _price1Focus.requestFocus();
       return;
     }
+    // 📐 الوحدات المختارة في «الكمية الافتتاحية» و«التنبيه» و«الوحدة الافتراضية» يجب أن تبقى
+    // ضمن وحدات المادة بعد أي حذف أو إعادة تسمية — وإلا حُسبت الكمية الافتتاحية بالقطعة بدل الكرتون.
+    final names = {for (final l in levels) l['unit_name'] as String};
+    if (isNew && _openUnit != null && !names.contains(_openUnit) && (_p(_openQty) ?? 0) > 0) {
+      _warn('وحدة «الكمية الافتتاحية» ($_openUnit) لم تعد ضمن وحدات المادة — اخترها من جديد');
+      return;
+    }
+    if (_alertUnit != null && !names.contains(_alertUnit)) {
+      _warn('وحدة «التنبيه» ($_alertUnit) لم تعد ضمن وحدات المادة — اخترها من جديد');
+      return;
+    }
+    if (_defaultUnit != null && !names.contains(_defaultUnit)) {
+      _warn('«الوحدة الافتراضية في البيع» ($_defaultUnit) لم تعد ضمن وحدات المادة — اخترها من «المزيد»');
+      return;
+    }
+    // ٪ النسب بين 0 و100
+    for (final k in const ['tax_percent', 'max_discount_percent']) {
+      if ((_p(_dc[k]!) ?? 0) > 100) {
+        _warn(k == 'tax_percent' ? 'نسبة الضريبة لا تتجاوز 100%' : 'أعلى خصم مسموح لا يتجاوز 100%');
+        return;
+      }
+    }
+    // ⚖️ مادة ميزان: رمز رقمي بطول رمز الميزان، لا يتكرر لمادة ميزان أخرى
+    if (_scale) {
+      final sc = _dc['scale_code']!.text.trim();
+      final err = await _scaleCodeError(sc);
+      if (err != null) {
+        if (!mounted) return;
+        _warn(err);
+        return;
+      }
+      if (!mounted) return;
+    }
     final v = _snapshot();
     final changed = isNew ? v.keys.toSet() : {for (final k in v.keys) if (v[k] != _baseline[k]) k};
     final hasNewBarcodes = _pendingBarcodes.any((b) => b.code.text.trim().isNotEmpty);
@@ -910,6 +961,35 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
           color: _C.orange);
       if (!ok) return;
     }
+    // 🧾 مادة لها رصيد لا تصبح «خدمة» (رصيدها يبقى معلّقاً خارج المخزون والتقارير)
+    if (!isNew && _itemType == 'service' && _orig != null && _orig!.productType != 'service') {
+      final cur = await _dbs.getProductById(_id!);
+      if (!mounted) return;
+      if (cur != null && cur.stockQuantity.abs() > 1e-9) {
+        _warn('لهذه المادة رصيد ${_nf.format(cur.stockQuantity)} $_baseName — صفّره بمستند إخراج أو جرد قبل جعلها «خدمة»');
+        return;
+      }
+    }
+    // 💰 تغيير الكلفة يدوياً لمادة لها رصيد: قيمة المخزون تتغير بلا قيد في الدفتر
+    if (!isNew && changed.contains('cost_price') && _canSeeCost) {
+      final cur = await _dbs.getProductById(_id!);
+      if (!mounted) return;
+      final qty = cur?.stockQuantity ?? 0;
+      final oldCost = cur?.costPrice ?? 0;
+      final diff = qty * (cost - oldCost);
+      if (qty.abs() > 1e-9 && diff.abs() >= 1) {
+        final ok = await confirmDialog(
+            context,
+            'تغيير كلفة مادة لها رصيد',
+            'الرصيد ${_nf.format(qty)} $_baseName: قيمة المخزون ستتغير بمقدار ${_nf.format(diff)} د.ع '
+                '(من ${_nf.format(qty * oldCost)} إلى ${_nf.format(qty * cost)}).\n'
+                'هذا التغيير لا يُقيَّد في الدفتر تلقائياً؛ لمطابقة حساب المخزون استعمل «مطابقة المخزون» من إعدادات المحاسبة. '
+                'أرباح ما بيع سابقاً لا تتغير.',
+            ok: 'حفظ الكلفة الجديدة',
+            color: _C.orange);
+        if (!ok) return;
+      }
+    }
     // باركود مستعمل لمادة أخرى؟
     final bc = v['barcode'] as String?;
     if (bc != null && (isNew || changed.contains('barcode'))) {
@@ -940,6 +1020,27 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// رمز الميزان: أرقام فقط، لا يزيد عن طول رمز المادة في إعدادات الميزان، ولا يتكرر
+  /// لمادة ميزان أخرى (وإلا قرأ الكاشير باركود الميزان لمادة غير المقصودة). null = سليم.
+  Future<String?> _scaleCodeError(String sc) async {
+    if (sc.isEmpty) return 'اكتب «رمز المادة في الميزان» (من «المزيد» ← الصلاحية والضمان والتتبع)';
+    if (!RegExp(r'^\d+$').hasMatch(sc) || (int.tryParse(sc) ?? 0) <= 0) {
+      return 'رمز الميزان أرقام فقط (أكبر من صفر)';
+    }
+    try {
+      final s = await ScaleSettings.load();
+      if (sc.length > s.pluLength) return 'رمز الميزان لا يزيد عن ${s.pluLength} أرقام (إعدادات الميزان)';
+      final db = await erpDb();
+      final r = await db.rawQuery('''
+        SELECT p.name FROM product_details d JOIN products p ON p.id = d.product_id
+        WHERE COALESCE(d.is_scale_item, 0) = 1 AND COALESCE(p.is_deleted, 0) = 0 AND p.id != ?
+          AND (d.scale_code = ? OR CAST(d.scale_code AS INTEGER) = ?)
+        LIMIT 1''', [_id ?? -1, sc, int.parse(sc)]);
+      if (r.isNotEmpty) return 'رمز الميزان $sc مستعمل للمادة «${r.first['name']}»';
+    } catch (_) {}
+    return null;
   }
 
   /// هل للمادة رصيد أو حركات (مخزون/بيع/شراء)؟ عند الشك: نعم (التنبيه أسلم).
@@ -1043,6 +1144,11 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
       notes.add('$e');
     }
     notes.addAll(await _flushBarcodes(id));
+    // 🔄 الرفع الفوري عند الإنشاء يسبق حفظ التفاصيل (الرمز، الميزان…): رفعة ثانية كاملة
+    try {
+      final fresh = await _dbs.getProductById(id);
+      if (fresh != null) await _dbs.updateProduct(fresh.copyWith(lastModifiedAt: DateTime.now()));
+    } catch (_) {}
     _savedCount++;
     if (!mounted) return;
     await _printAfterSave(id); // 🏷️ قبل الرجوع للفاتورة أو فتح بطاقة جديدة
@@ -1556,7 +1662,9 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
             icon: const Icon(Icons.auto_awesome, size: 17, color: _C.cyan),
             onPressed: () async {
               try {
-                _code.text = await _svc.suggestCode();
+                final c = await _svc.suggestCode();
+                if (!mounted) return;
+                _code.text = c;
                 _touch();
               } catch (_) {}
             },
@@ -1816,7 +1924,10 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
               itemBuilder: (_) => [
                 for (final u in {'قطعة', 'متر', 'كيلو', 'لفة', 'علبة', 'طقم', ..._allUnits}) PopupMenuItem(value: u, child: Text(u)),
               ],
-              onSelected: (u) => setState(() => _baseUnit.text = u),
+              onSelected: (u) {
+                _baseUnit.text = u;
+                _touch();
+              },
             )),
         _unitMoneyRow('base', _baseName, _baseCostU, _basePriceU),
         const SizedBox(height: 4),
@@ -1928,15 +2039,18 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
             padding: EdgeInsets.zero,
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.close, size: 17, color: _C.muted),
-            onPressed: () => setState(() {
+            onPressed: () {
               if (_units.length > 1) {
                 final gone = _units.removeAt(i);
+                if (identical(_costAnchor, gone)) _releaseCostAnchor();
+                if (identical(_priceAnchor, gone)) _releasePriceAnchor();
                 _disposeLater([gone.name, gone.qty, gone.cost, gone.price]);
               } else {
                 u.name.clear();
                 u.qty.clear();
               }
-            }),
+              _touch();
+            },
           ),
         ),
       ]),
@@ -2341,7 +2455,6 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
             const SizedBox(width: 6),
           ]),
         ),
-      // الواجهة القديمة تُختار من الإعدادات ← الواجهة ← إدخال البضاعة (لا زر هنا)
     ];
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -2812,11 +2925,15 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
                   label: Text(_expiryDate == null ? 'اختيار تاريخ الانتهاء' : _df.format(_expiryDate!)),
                   onPressed: () async {
                     final now = DateTime.now();
+                    final init = _expiryDate ?? now.add(const Duration(days: 365));
+                    // تاريخ محفوظ أقدم من سنة (مادة منتهية) لا يُسقط النافذة
+                    final first = DateTime(now.year - 1);
+                    final last = DateTime(now.year + 15);
                     final d = await showDatePicker(
                       context: context,
-                      initialDate: _expiryDate ?? now.add(const Duration(days: 365)),
-                      firstDate: DateTime(now.year - 1),
-                      lastDate: DateTime(now.year + 15),
+                      initialDate: init,
+                      firstDate: init.isBefore(first) ? DateTime(init.year, init.month, init.day) : first,
+                      lastDate: init.isAfter(last) ? DateTime(init.year, init.month, init.day) : last,
                     );
                     if (d != null) upd(() => _expiryDate = d);
                   },

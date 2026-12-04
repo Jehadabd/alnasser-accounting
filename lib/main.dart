@@ -24,7 +24,6 @@ import 'providers/app_provider.dart';
 import 'providers/pos_provider.dart';
 import 'screens/home_screen.dart';
 import 'screens/main_screen.dart';
-import 'screens/product_entry_screen.dart';
 import 'screens/edit_invoices_screen.dart';
 import 'screens/edit_products_screen.dart';
 import 'screens/custom_range_report_screen.dart';
@@ -61,7 +60,7 @@ import 'lan/network_settings_screen.dart';
 import 'accounting/screens/accounting_home_screen.dart'; // 🏛️ المحاسبة
 import 'org/screens/branches_warehouses_screen.dart'; // 🏢 الفروع والمخازن
 import 'inventory/item_card_screen.dart'; // 🗂️ بطاقات المواد
-import 'inventory/product_entry_mode.dart'; // ⚙️ الواجهة المختارة لإدخال البضاعة
+import 'inventory/item_card_editor_screen.dart'; // 📦 إدخال البضاعة (بطاقة المادة)
 import 'erp/purchases/purchase_return_screen.dart'; // ↩️ مرتجع المشتريات
 import 'widgets/global_shortcuts.dart'; // ⌨️ F1..F8
 import 'widgets/keyboard_nav.dart'; // ⌨️ التحكم الكامل بلوحة المفاتيح
@@ -640,7 +639,6 @@ class MyApp extends StatelessWidget {
           '/login': (context) => const _LicenseGuard(requireLogin: false, child: LoginScreen()), // 👤
           '/user_management': (context) => const _LicenseGuard(child: UserManagementScreen()), // 👤
           '/general_settings': (context) => const _LicenseGuard(child: GeneralSettingsScreen()),
-          '/product_entry_classic': (context) => const _LicenseGuard(child: ProductEntryScreen()),
           '/edit_products': (context) => const _LicenseGuard(child: EditProductsScreen()),
           // «التقارير الشهرية» القديمة ← التقارير (هذا الشهر)
           '/inventory': (context) => const _LicenseGuard(child: CustomRangeReportScreen()),
@@ -671,8 +669,8 @@ class MyApp extends StatelessWidget {
                         '')),
             '/debt_register': (context) => const _LicenseGuard(child: HomeScreen()),
             '/edit_invoices': (context) => const _LicenseGuard(child: EditInvoicesScreen()),
-            // 🗂️ «إدخال بضاعة» = بطاقة مادة الحديثة؛ الواجهة السابقة تبقى متاحة
-            '/product_entry': (context) => const _LicenseGuard(child: ProductEntryRouter()),
+            // 🗂️ «إدخال بضاعة» = بطاقة المادة (الواجهة الوحيدة؛ القديمة حُذفت في p281)
+            '/product_entry': (context) => const _LicenseGuard(child: ItemCardEditorScreen()),
             '/suppliers': (context) => const _LicenseGuard(child: SuppliersDashboardScreen()), // 🆕 شاشة موردين واحدة
           };
           final b = builders[settings.name];

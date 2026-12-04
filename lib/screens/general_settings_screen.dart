@@ -52,7 +52,6 @@ import 'web_hosting_guide_screen.dart'; // 🌐 استضافة الويب
 import 'package:file_picker/file_picker.dart';
 import '../services/license_service.dart';
 import '../widgets/stay_logged_in_tile.dart';
-import '../inventory/product_entry_mode.dart';
 import '../invoice_designer/invoice_designer_screen.dart';
 import '../invoice_designer/voucher_designer_screen.dart'; // 🧾 مصمم السندات
 import '../accounting/screens/acc_ui.dart' show requirePermission, accAppBar;
@@ -2399,13 +2398,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             iconColor: const Color(0xFFB45309),
             title: 'الصلاحية والدفعات عند البيع',
             child: const BatchPolicyTile(),
-          ),
-          // 📦 واجهة إدخال البضاعة
-          _buildSettingsCard(
-            icon: Icons.inventory_2_outlined,
-            iconColor: Colors.teal,
-            title: 'إدخال البضاعة',
-            child: const ProductEntryModeTile(),
           ),
           // 📱 إعدادات اتجاه الشاشة (الأندرويد والجوال)
           if (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
