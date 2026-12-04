@@ -362,15 +362,28 @@ class FiscalCloseService {
 // ═══════════════════════════ إعادة تقييم العملة ═══════════════════════════
 
 class FxRevalRow {
-  FxRevalRow(this.supplierId, this.name, this.usd, this.bookIqd, this.targetIqd);
-  final int supplierId;
+  FxRevalRow(this.supplierId, this.name, this.usd, this.bookIqd, this.targetIqd, {this.accountId, this.isAsset = false});
+
+  /// المورد (ذمم الموردين بالدولار) — null لصفوف الحسابات النقدية.
+  final int? supplierId;
   final String name;
 
-  /// رصيد الدين بالدولار (موجب = علينا للمورد).
+  /// حساب نقدي بالدولار (صندوق/بنك، أو التزام كقرض) — null لصفوف الموردين.
+  final int? accountId;
+
+  /// أصل (صندوق/بنك): زيادة قيمته بالدينار ربح. التزام: زيادته خسارة.
+  final bool isAsset;
+
+  /// الرصيد بالدولار (موجب = علينا للمورد/الالتزام، أو لنا في الصندوق).
   final double usd;
   final double bookIqd;
   final double targetIqd;
+
+  /// تغيّر الرصيد بالدينار.
   double get diff => roundMoney(targetIqd - bookIqd);
+
+  /// الخسارة (موجب) أو الربح (سالب) من إعادة التقييم.
+  double get loss => isAsset ? -diff : diff;
 }
 
 class FxRevaluationService {
@@ -404,6 +417,29 @@ class FxRevaluationService {
       if (row.diff.abs() < 1) continue;
       out.add(row);
     }
+    // 💵 البنود النقدية الأخرى بالدولار (IAS 21: النقدية تُعاد بسعر الإقفال، وغير النقدية لا):
+    //   صناديق/بنوك عليها حركات بالدولار (أصل)، والتزامات بالدولار غير ذمم الموردين (قرض…).
+    final accRows = await db.rawQuery('''
+      SELECT a.id, a.name, a.type,
+        SUM(CASE WHEN l.currency = 'USD' THEN
+          (CASE WHEN a.type = 'asset' THEN (CASE WHEN l.debit > 0 THEN COALESCE(l.fc_amount, 0) ELSE -COALESCE(l.fc_amount, 0) END)
+                ELSE (CASE WHEN l.credit > 0 THEN COALESCE(l.fc_amount, 0) ELSE -COALESCE(l.fc_amount, 0) END) END)
+          ELSE 0 END) AS usd,
+        SUM(CASE WHEN a.type = 'asset' THEN l.debit - l.credit ELSE l.credit - l.debit END) AS iqd
+      FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
+      WHERE a.id != ? AND e.entry_date < ?
+        AND NOT (e.source_type = ? AND e.source_id = ?)
+        AND ((a.type = 'asset' AND a.id IN (SELECT account_id FROM cash_boxes)) OR a.type = 'liability')
+        AND a.id IN (SELECT DISTINCT account_id FROM journal_lines WHERE currency = 'USD')
+      GROUP BY a.id''', [apUsd, isoDayAfter(date), source, dayKey(date)]);
+    for (final x in accRows) {
+      final usd = d0(x['usd']);
+      final book = roundMoney(d0(x['iqd']));
+      final row = FxRevalRow(null, '${x['name']}', usd, book, roundMoney(usd * r),
+          accountId: x['id'] as int, isAsset: x['type'] == 'asset');
+      if (row.diff.abs() < 1) continue;
+      out.add(row);
+    }
     return out;
   }
 
@@ -421,7 +457,17 @@ class FxRevaluationService {
       final lines = <JournalLineInput>[];
       for (final r in rows) {
         final d = r.diff;
-        total += d;
+        total += r.loss;
+        if (r.accountId != null) {
+          // حساب نقدي بالدولار: يتحرك بفرق قيمته بالدينار، والمقابل فروقات العملة
+          final up = d > 0; // زادت قيمته بالدينار
+          final debitAcc = r.isAsset == up; // أصل زاد أو التزام نقص ⇒ مدين
+          lines.add(JournalLineInput(
+              accountId: r.accountId!, debit: debitAcc ? d.abs() : 0, credit: debitAcc ? 0 : d.abs(), memo: 'إعادة تقييم'));
+          lines.add(JournalLineInput(
+              accountId: fx, debit: debitAcc ? 0 : d.abs(), credit: debitAcc ? d.abs() : 0, memo: r.name));
+          continue;
+        }
         if (d > 0) {
           // الدين بالدينار زاد ⇒ خسارة فروقات
           lines.add(JournalLineInput(accountId: fx, debit: d, memo: r.name));
@@ -438,7 +484,7 @@ class FxRevaluationService {
           sourceId: sid,
           sourceHash: 'r1',
           date: DateTime(date.year, date.month, date.day, 23, 59),
-          description: 'إعادة تقييم ذمم الموردين بالدولار',
+          description: 'إعادة تقييم البنود النقدية بالدولار (ذمم الموردين والصناديق والالتزامات)',
           userId: currentUserId(),
           lines: lines);
     });

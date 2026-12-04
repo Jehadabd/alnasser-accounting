@@ -787,4 +787,105 @@ class PostingEngine {
       return diff;
     });
   }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 📦 مطابقة المخزون بطريقة أنظمة ERP (p283) — تحل محل الزر القديم في الواجهة.
+  //   • قيد جديد لكل مطابقة بتاريخ اليوم (سجلّ إلحاقي): لا يُحذف قيد قديم ولا يُغيَّر
+  //     ماضٍ قد يكون في فترة مثبّتة أو سنة مقفلة.
+  //   • القيمة = تقرير «تقييم المخزون»: المواد غير المحذوفة وغير الخدمية، الكمية × الكلفة،
+  //     والرصيد السالب يُنقص القيمة (كما في الدفتر).
+  //   • الحساب المقابل: أول مطابقة على الإطلاق ⇒ «الأرصدة الافتتاحية» (بضاعة سابقة للبرنامج)،
+  //     وبعدها ⇒ «فروقات جرد المخزون» (مصروف/إيراد الفترة)، كما في Odoo/SAP.
+  //   • معاينة أولاً، والترحيل يرفض إن تغيّر الفرق بين المعاينة والتنفيذ.
+  // ═══════════════════════════════════════════════════════════════════════
+
+  static const String _alignValueSql = '''
+    SELECT COALESCE(SUM(ROUND(COALESCE(p.stock_quantity, 0) * COALESCE(p.cost_price, 0), 2)), 0) AS v,
+           COALESCE(SUM(CASE WHEN p.stock_quantity < 0 THEN ROUND(p.stock_quantity * COALESCE(p.cost_price, 0), 2) ELSE 0 END), 0) AS neg,
+           SUM(CASE WHEN ABS(COALESCE(p.stock_quantity, 0)) > 0.000001 THEN 1 ELSE 0 END) AS n
+    FROM products p
+    WHERE COALESCE(p.is_deleted, 0) = 0 AND COALESCE(p.product_type, '') != 'service'
+  ''';
+
+  Future<InventoryAlignPreview> _alignPreviewOn(DatabaseExecutor db) async {
+    final inventory = await Ledger.systemAccountId(db, 'inventory');
+    final v = await db.rawQuery(_alignValueSql);
+    final stockValue = roundMoney(_d(v.first['v']));
+    final bal = await db.rawQuery(
+        'SELECT COALESCE(SUM(debit - credit), 0) AS b FROM journal_lines WHERE account_id = ?', [inventory]);
+    final ledgerBalance = roundMoney(_d(bal.first['b']));
+    final prior = await db.rawQuery(
+        "SELECT COUNT(*) AS c, MAX(entry_date) AS d FROM journal_entries WHERE source_type = 'inventory_valuation'");
+    final count = (prior.first['c'] as num?)?.toInt() ?? 0;
+    return InventoryAlignPreview(
+      stockValue: stockValue,
+      ledgerBalance: ledgerBalance,
+      diff: roundMoney(stockValue - ledgerBalance),
+      negativeValue: roundMoney(_d(v.first['neg'])),
+      itemsWithStock: (v.first['n'] as num?)?.toInt() ?? 0,
+      firstTime: count == 0,
+      lastAlignedAt: DateTime.tryParse('${prior.first['d'] ?? ''}'),
+    );
+  }
+
+  /// معاينة المطابقة (لا تكتب شيئاً).
+  Future<InventoryAlignPreview> previewInventoryAlignment() async => _alignPreviewOn(await _getDb());
+
+  /// ترحيل المطابقة: قيد جديد بالفرق بتاريخ [date] (اليوم افتراضياً).
+  /// [expectedDiff] من المعاينة: إن تغيّر الفرق (بيع/شراء أثناء الانتظار) يُرفض لإعادة المعاينة.
+  Future<double> postInventoryAlignment({required double expectedDiff, DateTime? date}) async {
+    final db = await _getDb();
+    final when = date ?? DateTime.now();
+    return db.transaction((txn) async {
+      final pv = await _alignPreviewOn(txn);
+      if ((pv.diff - expectedDiff).abs() >= 1) {
+        throw LedgerException('تغيّرت قيمة المخزون منذ المعاينة (الفرق الآن ${pv.diff.toStringAsFixed(0)}) — أعد المعاينة');
+      }
+      if (pv.diff.abs() < kMoneyEpsilon) return 0.0;
+      final inventory = await Ledger.systemAccountId(txn, 'inventory');
+      final counter = await Ledger.systemAccountId(txn, pv.firstTime ? 'opening_equity' : 'inventory_adjust');
+      final next = await txn.rawQuery(
+          "SELECT COALESCE(MAX(source_id), 0) + 1 AS n FROM journal_entries WHERE source_type = 'inventory_valuation'");
+      final sid = (next.first['n'] as num).toInt();
+      final diff = pv.diff;
+      await Ledger.writeEntry(txn,
+          sourceType: 'inventory_valuation',
+          sourceId: sid,
+          sourceHash: pv.stockValue.toStringAsFixed(2),
+          date: when,
+          description: pv.firstTime
+              ? 'مطابقة افتتاحية للمخزون مع قيمة البضاعة (${pv.stockValue.toStringAsFixed(0)})'
+              : 'فرق مطابقة المخزون مع قيمة البضاعة (${pv.stockValue.toStringAsFixed(0)})',
+          lines: diff > 0
+              ? [
+                  JournalLineInput(accountId: inventory, debit: diff),
+                  JournalLineInput(accountId: counter, credit: diff),
+                ]
+              : [
+                  JournalLineInput(accountId: counter, debit: -diff),
+                  JournalLineInput(accountId: inventory, credit: -diff),
+                ]);
+      return diff;
+    });
+  }
+}
+
+/// نتيجة معاينة مطابقة المخزون.
+class InventoryAlignPreview {
+  final double stockValue; // قيمة البضاعة (تقرير التقييم)
+  final double ledgerBalance; // رصيد حساب المخزون في الدفتر
+  final double diff; // stockValue − ledgerBalance
+  final double negativeValue; // ما تُنقصه الأرصدة السالبة من القيمة (≤ 0)
+  final int itemsWithStock;
+  final bool firstTime; // لا مطابقة سابقة ⇒ المقابل «الأرصدة الافتتاحية»
+  final DateTime? lastAlignedAt;
+  const InventoryAlignPreview({
+    required this.stockValue,
+    required this.ledgerBalance,
+    required this.diff,
+    required this.negativeValue,
+    required this.itemsWithStock,
+    required this.firstTime,
+    this.lastAlignedAt,
+  });
 }

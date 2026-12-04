@@ -40,6 +40,8 @@ import '../invoice_designer/invoice_layout_store.dart';
 import '../invoice_designer/invoice_print_data.dart';
 import '../invoice_designer/layout_pdf_renderer.dart';
 import '../services/printing_service.dart';
+import '../services/printing/printer_route.dart'; // 🖨️ طابعة حرارية شبكية
+import '../services/receipt_paper.dart';
 import '../services/settings_manager.dart';
 import '../services/auth_service.dart'; // 👤 User authentication
 import '../org/warehouse_scope.dart'; // 🔐 نطاق الموظف
@@ -160,6 +162,17 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
       if (target != null && target.connectionType == PrinterConnectionType.system) {
         final url = target.address.trim().isNotEmpty ? target.address : target.name;
         printer = Printer(url: url, name: target.name);
+      } else if (roll &&
+          target != null &&
+          (target.connectionType == PrinterConnectionType.wifi || target.connectionType == PrinterConnectionType.network)) {
+        // 🧾 إيصال 80/58 ملم إلى طابعة حرارية شبكية (ESC/POS على 9100)
+        final ok = await PrinterRoute.sendPdf(target, bytes, name: docName, paperMm: await ReceiptPaper.get());
+        if (ok && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('أُرسل الإيصال إلى الطابعة «${target.name}»')),
+          );
+        }
+        return ok;
       } else {
         for (final pr in await Printing.listPrinters()) {
           if (pr.isDefault) {

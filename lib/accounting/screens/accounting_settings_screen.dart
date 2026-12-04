@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 
 import '../../erp/accounting_plus/currency_voucher_screens.dart' show CurrenciesScreen;
 import '../../erp/currency_service.dart';
+import '../../erp/erp_common.dart' show PeriodLock;
 import '../../erp/erp_ui.dart';
 import '../../models/app_user.dart';
 import '../../services/database_service.dart';
@@ -62,39 +63,96 @@ class _AccountingSettingsScreenState extends State<AccountingSettingsScreen> {
     _loadRate();
   }
 
+  /// 📦 مطابقة المخزون (طريقة ERP): مزامنة القيود ⇒ معاينة الأرقام ⇒ تأكيد ⇒ قيد جديد بالفرق
+  /// بتاريخ اليوم (لا يُحذف قيد قديم). المقابل: أول مرة «الأرصدة الافتتاحية»، وبعدها
+  /// «فروقات جرد المخزون».
   Future<void> _alignInventory() async {
     if (!canRunPosting) {
       showError(context, 'هذه العملية تُنفَّذ على حاسبة السيرفر');
       return;
     }
+    if (!requirePermission(context, AppPermissions.accountingPost)) return;
+    if (!await PeriodLock.guard(context, DateTime.now())) return;
+    if (!mounted) return;
+    setState(() {
+      _busy = true;
+      _busyLabel = 'جارٍ حساب قيمة المخزون…';
+    });
+    InventoryAlignPreview pv;
+    try {
+      await PostingEngine().syncAll();
+      pv = await PostingEngine().previewInventoryAlignment();
+    } catch (e) {
+      if (mounted) {
+        showError(context, e);
+        setState(() {
+          _busy = false;
+          _busyLabel = null;
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _busyLabel = null;
+    });
+    if (pv.diff.abs() < 1) {
+      setState(() => _alignResult = 'الدفتر مطابق لقيمة البضاعة (${fmtMoney(pv.stockValue)})');
+      showOk(context, 'لا فرق — حساب المخزون يساوي قيمة البضاعة');
+      return;
+    }
+    final counter = pv.firstTime ? 'الأرصدة الافتتاحية' : 'فروقات جرد المخزون';
+    Widget row(String k, String v, {Color? color, bool bold = false}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(children: [
+            Expanded(child: Text(k, style: const TextStyle(color: AccColors.muted))),
+            Text(v,
+                style: TextStyle(
+                    fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+                    color: color,
+                    fontFeatures: const [FontFeature.tabularFigures()])),
+          ]),
+        );
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => ErpDialog(
         title: 'مطابقة المخزون',
         icon: Icons.inventory_2_rounded,
         color: AccColors.orange,
-        width: 520,
-        content: const Text(
-          'سيُضبط رصيد حساب «مخزون البضاعة» ليساوي قيمة البضاعة الموجودة الآن '
-          '(الكمية × سعر الكلفة لكل مادة)، والفرق يُسجَّل في «الأرصدة الافتتاحية».\n\n'
-          'استعملها مرة عند بدء العمل بالمحاسبة، وبعد كل جرد فعلي. يمكن تكرارها بأمان: '
-          'القيد يُستبدل ولا يتكرر.',
-          style: TextStyle(height: 1.7),
-        ),
-        actions: erpDialogActions(ctx, ok: 'طابق الآن', color: AccColors.orange, icon: Icons.inventory_rounded),
+        width: 540,
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          row('قيمة البضاعة الموجودة (${pv.itemsWithStock} مادة)', fmtMoney(pv.stockValue)),
+          if (pv.negativeValue < 0) row('منها أرصدة سالبة تُنقص القيمة', fmtMoney(pv.negativeValue), color: AccColors.red),
+          row('رصيد حساب المخزون في الدفتر', fmtMoney(pv.ledgerBalance)),
+          const Divider(height: 18),
+          row(pv.diff > 0 ? 'زيادة على حساب المخزون' : 'نقص من حساب المخزون', fmtMoney(pv.diff.abs()),
+              color: pv.diff > 0 ? AccColors.green : AccColors.red, bold: true),
+          row('الحساب المقابل', counter, bold: true),
+          const SizedBox(height: 10),
+          Text(
+            pv.firstTime
+                ? 'أول مطابقة: الفرق بضاعة سابقة لبدء العمل بالبرنامج، فيُسجَّل في الأرصدة الافتتاحية.'
+                : 'الفرق بعد المطابقة السابقة (جرد، تعديل كلفة، حركات بلا قيد) يُسجَّل مصروفاً/إيراداً في «فروقات جرد المخزون» لهذه الفترة.',
+            style: const TextStyle(height: 1.6, fontSize: 12.5),
+          ),
+          const SizedBox(height: 6),
+          const Text('يُسجَّل قيد جديد بتاريخ اليوم، ولا يُحذف أو يُغيَّر أي قيد سابق.',
+              style: TextStyle(height: 1.6, fontSize: 12.5, color: AccColors.muted)),
+        ]),
+        actions: erpDialogActions(ctx, ok: 'سجّل قيد المطابقة', color: AccColors.orange, icon: Icons.inventory_rounded),
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     setState(() {
       _busy = true;
-      _busyLabel = 'جارٍ مطابقة المخزون…';
+      _busyLabel = 'جارٍ تسجيل قيد المطابقة…';
     });
     try {
-      await PostingEngine().syncAll();
-      final diff = await PostingEngine().alignInventoryToStockValue();
+      final diff = await PostingEngine().postInventoryAlignment(expectedDiff: pv.diff);
       if (mounted) {
-        setState(() => _alignResult = 'آخر مطابقة: ${TimeOfDay.now().format(context)} — التعديل ${fmtMoney(diff)}');
-        showOk(context, 'تمت المطابقة — التعديل ${fmtMoney(diff)}');
+        setState(() => _alignResult = 'آخر مطابقة: ${TimeOfDay.now().format(context)} — الفرق ${fmtMoney(diff)} على «$counter»');
+        showOk(context, 'سُجّل قيد المطابقة — الفرق ${fmtMoney(diff)}');
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -230,8 +288,9 @@ class _AccountingSettingsScreenState extends State<AccountingSettingsScreen> {
                 color: AccColors.orange,
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const Text(
-                    'المشتريات القديمة غير المسجّلة تجعل رصيد المخزون في الدفتر سالباً. '
-                    'هذه الأداة تصححه بقيد واحد.',
+                    'يجعل رصيد «مخزون البضاعة» في الدفتر مساوياً لقيمة البضاعة الموجودة (تقرير تقييم المخزون). '
+                    'تعرض الأرقام أولاً، ثم يُسجَّل قيد جديد بالفرق بتاريخ اليوم. أول مرة: الأرصدة الافتتاحية، '
+                    'وبعدها: فروقات جرد المخزون.',
                     style: TextStyle(height: 1.6),
                   ),
                   const SizedBox(height: 12),

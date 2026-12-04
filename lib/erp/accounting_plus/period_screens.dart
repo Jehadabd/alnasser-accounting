@@ -293,12 +293,12 @@ class _FxRevaluationScreenState extends State<FxRevaluationScreen> {
   Future<void> _postUnlocked() async {
     if (!await PeriodLock.guard(context, _date)) return;
     if (!mounted) return;
-    final total = _rows.fold<double>(0, (s, r) => s + r.diff);
+    final total = _rows.fold<double>(0, (s, r) => s + r.loss);
     final ok = await confirmDialog(
       context,
       'قيد فروقات العملة',
       'سيُسجَّل قيد بتاريخ ${fmtDate(_date)}: ${total >= 0 ? 'خسارة' : 'ربح'} فروقات ${fmtMoney(total.abs())} دينار.\n'
-          'أرصدة الموردين بالدولار لا تتغير — فقط قيمتها بالدينار في الدفاتر.',
+          'الأرصدة بالدولار لا تتغير — فقط قيمتها بالدينار في الدفاتر (ذمم الموردين، الصناديق والالتزامات بالدولار).',
     );
     if (!ok) return;
     setState(() => _busy = true);
@@ -315,14 +315,14 @@ class _FxRevaluationScreenState extends State<FxRevaluationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final total = _rows.fold<double>(0, (s, r) => s + r.diff);
+    final total = _rows.fold<double>(0, (s, r) => s + r.loss);
     return ErpPage(
       title: 'إعادة تقييم العملة',
-      subtitle: 'تقييم ذمم الموردين بالدولار بسعر الصرف الحالي',
+      subtitle: 'البنود النقدية بالدولار (ذمم الموردين، الصناديق، الالتزامات) بسعر الصرف الحالي',
       icon: Icons.currency_exchange_rounded,
       headerExtra: Wrap(spacing: 10, runSpacing: 10, children: [
         StatCard(label: 'سعر الدولار', value: fmtMoney(_rate), icon: Icons.attach_money, color: ErpColors.green),
-        StatCard(label: 'موردون متأثرون', value: fmtQty(_rows.length), icon: Icons.people_outline, color: ErpColors.blue),
+        StatCard(label: 'بنود متأثرة', value: fmtQty(_rows.length), icon: Icons.people_outline, color: ErpColors.blue),
         StatCard(
             label: total >= 0 ? 'خسارة فروقات' : 'ربح فروقات',
             value: fmtMoney(total.abs()),
@@ -344,16 +344,22 @@ class _FxRevaluationScreenState extends State<FxRevaluationScreen> {
           ]),
         ),
         ErpSection(
-          title: 'الموردون',
+          title: 'البنود بالدولار',
           icon: Icons.table_chart_outlined,
           child: _rows.isEmpty
               ? const Text('لا توجد فروقات — كل الأرصدة مقيّمة بالسعر الحالي', style: TextStyle(color: ErpColors.muted))
               : SimpleTable(
-                  headers: const ['المورد', 'الرصيد \$', 'القيمة الدفترية', 'القيمة بالسعر الحالي', 'الفرق'],
+                  headers: const ['البند', 'الرصيد \$', 'القيمة الدفترية', 'القيمة بالسعر الحالي', 'خسارة (+) / ربح (−)'],
                   numericColumns: const {1, 2, 3, 4},
                   rows: [
                     for (final r in _rows)
-                      [r.name, fmtMoney(r.usd), fmtMoney(r.bookIqd), fmtMoney(r.targetIqd), fmtMoney(r.diff)],
+                      [
+                        r.supplierId != null ? 'مورد: ${r.name}' : (r.isAsset ? 'صندوق: ${r.name}' : 'التزام: ${r.name}'),
+                        fmtMoney(r.usd),
+                        fmtMoney(r.bookIqd),
+                        fmtMoney(r.targetIqd),
+                        fmtMoney(r.loss),
+                      ],
                   ],
                   footer: ['الإجمالي', '', '', '', fmtMoney(total)],
                 ),

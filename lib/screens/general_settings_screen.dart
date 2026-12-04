@@ -18,9 +18,7 @@ import 'package:get_storage/get_storage.dart';
 import 'package:alnaser/models/app_settings.dart';
 import 'package:alnaser/services/settings_manager.dart';
 import 'package:alnaser/widgets/app_side_nav.dart';
-import 'package:alnaser/models/printer_device.dart';
-import 'package:alnaser/services/printing_service_factory.dart';
-import 'package:alnaser/services/thermal_receipt_service.dart';
+import '../widgets/printer_settings_card.dart'; // 🖨️ بطاقة الطابعات
 import 'package:intl/intl.dart';
 
 import 'package:path_provider/path_provider.dart';
@@ -38,7 +36,7 @@ import 'telegram_settings_screen.dart'; // 📤 إعدادات تيليغرام
 import 'simplex_settings_screen.dart'; // 🛡️ إعدادات SimpleX
 import '../services/simplex/simplex_backup_service.dart';
 import '../owner/owner_access.dart'; // 👑 ميزات حساب المالك
-import '../erp/erp_common.dart' show HubSection, HubTile;
+import '../erp/erp_common.dart' show HubSection, HubTile, confirmDialog;
 import '../services/upload_targets.dart';
 import '../owner/owner_settings_cards.dart';
 import '../widgets/database_location_card.dart'; // 📂 مكان قاعدة البيانات
@@ -70,7 +68,6 @@ import '../services/sync_perks.dart';
 import 'financial_deep_check_screen.dart'; // 🔬
 import '../services/smart_search/smart_search.dart' as smart_search; // 🧠 البحث الذكي
 import '../widgets/loading_dialog.dart';
-import '../services/receipt_paper.dart';
 import '../owner/wa_auto/wa_auto_entry_card.dart';
 import '../wa_messages/wa_access.dart';
 
@@ -164,13 +161,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   
   // 🔐 خدمة كلمة السر
   
-  // 🖨️ إعدادات الطابعات
-  List<PrinterDevice> _availablePrinters = [];
-  List<PrinterDevice> _usbPrinters = [];
-  PrinterDevice? _posThermalPrinter;
-  PrinterDevice? _invoicePrinter;
-  bool _loadingPrinters = false;
-  bool _scanningUsb = false;
   bool _showSideNav = false;
   bool _enableSmartSearchRamCache = true; // 🧠
   List<String> _uploadOrder = List.of(UploadTargets.all); // ☁️ ترتيب وجهات زر الرفع
@@ -262,20 +252,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
       _phoneNumberControllers.add(TextEditingController());
     }
     
-    // 🖨️ تحميل إعدادات الطابعات
-    _posThermalPrinter = await SettingsManager.getPosThermalPrinter();
-    _invoicePrinter = await SettingsManager.getInvoicePrinter();
-    await ReceiptPaper.get();
-    final printingService = getPlatformPrintingService();
-    final systemPrinters = await printingService.findSystemPrinters();
-    final manualPrinters = await SettingsManager.getManualPrinters();
-    
-    _availablePrinters = [...manualPrinters, ...systemPrinters];
-    
-    if (_posThermalPrinter != null && 
-        !_availablePrinters.any((p) => p.name == _posThermalPrinter!.name && p.address == _posThermalPrinter!.address)) {
-      _availablePrinters.add(_posThermalPrinter!);
-    }
+    // 🖨️ الطابعات تُدار في بطاقتها (PrinterSettingsCard) وتُحفظ فوراً
     _savedSnapshot = _snapshot();
     if (mounted) {
       setState(() {
@@ -308,6 +285,8 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
         _enableSmartSearchRamCache,
         _uploadOrder.join(','),
         (_uploadDisabled.toList()..sort()).join(','),
+        // ☎️ أرقام الهواتف: تعديلها كان لا يُعدّ «تغييراً غير محفوظ» فيضيع عند الخروج
+        _phoneNumberControllers.map((c) => c.text.trim()).join('|'),
       ].join('§');
 
   bool get _dirty => _savedSnapshot != null && _snapshot() != _savedSnapshot;
@@ -433,169 +412,17 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     );
   }
   
-  Future<void> _showAddManualPrinterDialog() async {
-    String name = '';
-    String address = '';
-    String connectionType = 'wifi';
-    
-    await showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('إضافة طابعة يدوياً'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                decoration: const InputDecoration(labelText: 'اسم الطابعة'),
-                onChanged: (v) => name = v,
-              ),
-              DropdownButtonFormField<String>(
-                initialValue: connectionType,
-                items: const [
-                  DropdownMenuItem(value: 'wifi', child: Text('Wi-Fi / الشبكة')),
-                  DropdownMenuItem(value: 'bluetooth', child: Text('Bluetooth')),
-                ],
-                onChanged: (v) => setDialogState(() => connectionType = v!),
-                decoration: const InputDecoration(labelText: 'نوع الاتصال'),
-              ),
-              TextField(
-                decoration: InputDecoration(
-                  labelText: connectionType == 'wifi' ? 'IP Address' : 'MAC Address',
-                  hintText: connectionType == 'wifi' ? '192.168.1.100' : '00:11:22:33:44:55',
-                ),
-                onChanged: (v) => address = v,
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                if (name.isNotEmpty && address.isNotEmpty) {
-                  final printer = PrinterDevice(
-                    name: name,
-                    address: address,
-                    connectionType: connectionType == 'wifi' ? PrinterConnectionType.wifi : PrinterConnectionType.bluetooth,
-                    port: connectionType == 'wifi' ? 9100 : null,
-                  );
-                  await SettingsManager.addManualPrinter(printer);
-                  if (context.mounted) Navigator.pop(context);
-                  _loadPrinters(); // إعادة التحميل لإظهارها
-                }
-              },
-              child: const Text('حفظ'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// تحميل الطابعات المتاحة من النظام
-  Future<void> _loadPrinters() async {
-    setState(() => _loadingPrinters = true);
-    try {
-      final printingService = getPlatformPrintingService();
-      final systemPrinters = await printingService.findSystemPrinters();
-      final manualPrinters = await SettingsManager.getManualPrinters();
-      _availablePrinters = [...manualPrinters, ...systemPrinters];
-      
-      _posThermalPrinter = await SettingsManager.getPosThermalPrinter();
-      _invoicePrinter = await SettingsManager.getInvoicePrinter();
-    } catch (e) {
-      debugPrint('خطأ في تحميل الطابعات: $e');
-    }
-    if (mounted) {
-      setState(() => _loadingPrinters = false);
-    }
-  }
-
-  /// البحث عن الطابعات عبر USB OTG
-  Future<void> _scanUsbPrinters() async {
-    setState(() => _scanningUsb = true);
-    try {
-      final printingService = getPlatformPrintingService();
-      final usbPrinters = await printingService.findUsbPrinters();
-      setState(() {
-        _usbPrinters = usbPrinters;
-        // دمج الطابعات USB مع القائمة الكاملة
-        _availablePrinters = [
-          ..._availablePrinters.where((p) => p.connectionType != PrinterConnectionType.usb),
-          ...usbPrinters,
-        ];
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(usbPrinters.isEmpty
-                ? '⚠️ لم يتم اكتشاف أي طابعة USB. تحقق من توصيل كابل OTG.'
-                : '✅ تم اكتشاف ${usbPrinters.length} طابعة USB'),
-            backgroundColor: usbPrinters.isEmpty ? Colors.orange : Colors.green,
-          ),
-        );
-      }
-    } catch (e) {
-      debugPrint('خطأ في البحث عن طابعات USB: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('خطأ في البحث: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
-    if (mounted) setState(() => _scanningUsb = false);
-  }
-  
-  /// اختيار طابعة الكاشير الحرارية
-  Future<void> _selectPosThermalPrinter(PrinterDevice? printer) async {
-    if (printer != null) {
-      await SettingsManager.savePosThermalPrinter(printer);
-      setState(() => _posThermalPrinter = printer);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم تحديد طابعة الكاشير: ${printer.name}')),
-        );
-      }
-    }
-  }
-  
-  /// اختيار طابعة الفواتير
-  Future<void> _selectInvoicePrinter(PrinterDevice? printer) async {
-    if (printer != null) {
-      await SettingsManager.saveInvoicePrinter(printer);
-      setState(() => _invoicePrinter = printer);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم تحديد طابعة الفواتير: ${printer.name}')),
-        );
-      }
-    }
-  }
-  
-  /// تجربة طباعة إيصال حراري
-  Future<void> _testThermalPrint() async {
-    if (_posThermalPrinter == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('يرجى اختيار طابعة الكاشير أولاً'), backgroundColor: Colors.orange),
-      );
+  Future<void> _saveSettings() async {
+    // 📱 رقم الجهاز يميّز ترقيم الفواتير والباركود الداخلي بين الأجهزة: 1..999 فقط
+    final devTxt = _invoiceDeviceController.text.trim();
+    final devId = int.tryParse(devTxt);
+    if (devTxt.isNotEmpty && (devId == null || devId < 1 || devId > 999)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        backgroundColor: Color(0xFFB91C1C),
+        content: Text('رقم الجهاز للفواتير رقم بين 1 و999 — لم تُحفظ الإعدادات'),
+      ));
       return;
     }
-    
-    final success = await ThermalReceiptService().printTestReceipt();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(success ? '✓ تم طباعة إيصال تجريبي' : '✗ فشل في الطباعة'),
-          backgroundColor: success ? Colors.green : Colors.red,
-        ),
-      );
-    }
-  }
-
-  Future<void> _saveSettings() async {
     final newPhoneNumbers = _phoneNumberControllers
         .map((controller) => controller.text)
         .where((text) => text.isNotEmpty)
@@ -625,8 +452,9 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
       noticeColor: _noticeColor.toARGB32(),
       paidAmountColor: _paidAmountColor.toARGB32(),
 
-      defaultAdHocProfitPercentage: double.tryParse(_adHocProfitController.text) ?? 10.0,
-      manualDebtProfitPercentage: double.tryParse(_manualDebtProfitController.text) ?? 15.0,
+      // نسب الربح لا تكون سالبة (ربح سالب يُنقص الأرباح دون بيع بخسارة فعلية)
+      defaultAdHocProfitPercentage: (double.tryParse(_adHocProfitController.text) ?? 10.0).clamp(0.0, 1000.0),
+      manualDebtProfitPercentage: (double.tryParse(_manualDebtProfitController.text) ?? 15.0).clamp(0.0, 1000.0),
       discountProfitPercent: (double.tryParse(_discountProfitPctController.text) ?? 10.0).clamp(0.0, 100.0),
       adjustmentVoucherMode: _voucherMode,
       autoScrollInvoice: _autoScrollInvoice,
@@ -680,6 +508,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     _adHocProfitController.dispose();
     _manualDebtProfitController.dispose();
     _discountProfitPctController.dispose();
+    _invoiceDeviceController.dispose();
     GeneralSettingsScreen._openCount--;
     GeneralSettingsScreen.requestedSection.removeListener(_onSectionRequest);
     super.dispose();
@@ -991,72 +820,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildModernPrinterSelector({
-    required String title,
-    required IconData icon,
-    required PrinterDevice? selectedPrinter,
-    required List<PrinterDevice> printers,
-    required Function(PrinterDevice) onSelected,
-    required Color color,
-  }) {
-    final isSelected = selectedPrinter != null;
-    
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.grey[50],
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isSelected ? color.withValues(alpha: 0.5) : Colors.grey.shade300,
-          width: isSelected ? 2 : 1,
-        ),
-      ),
-      child: Material(type: MaterialType.transparency, child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: isSelected ? color : Colors.grey[300],
-            shape: BoxShape.circle,
-          ),
-          child: Icon(icon, color: Colors.white, size: 20),
-        ),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-        subtitle: Text(
-          selectedPrinter?.name ?? 'لم يتم تحديد طابعة',
-          style: TextStyle(
-            color: isSelected ? Colors.black87 : Colors.grey,
-            fontWeight: isSelected ? FontWeight.w500 : FontWeight.normal,
-          ),
-        ),
-        trailing: PopupMenuButton<PrinterDevice>(
-          onSelected: onSelected,
-          itemBuilder: (context) {
-            return printers.map((p) => PopupMenuItem(
-              value: p,
-              child: Row(
-                children: [
-                  Icon(Icons.print, size: 16, color: Colors.grey[600]),
-                  const SizedBox(width: 8),
-                  Text(p.name),
-                  if (selectedPrinter?.name == p.name) ...[
-                    const Spacer(),
-                    Icon(Icons.check, color: color, size: 16),
-                  ]
-                ],
-              ),
-            )).toList();
-          },
-          child: Chip(
-            label: const Text('تغيير', style: TextStyle(fontSize: 12)),
-            avatar: const Icon(Icons.edit, size: 14),
-            backgroundColor: Colors.white,
-            side: BorderSide(color: Colors.grey.shade300),
-          ),
-        ),
-      )),
     );
   }
 
@@ -1431,6 +1194,12 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
 
           if (!mounted) return;
           Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
+        } else {
+          // كانت تُغلق نافذة التحميل بصمت عند الفشل
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            backgroundColor: Colors.red,
+            content: Text('لم تتم الاستعادة — بقيت قاعدة البيانات الحالية كما هي (ونسخة أمان منها محفوظة)'),
+          ));
         }
       }
     } on MigrationGuardException catch (e) {
@@ -1838,9 +1607,17 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                 
                 RadioGroup<String>(
                   groupValue: _costingMethod,
-                  onChanged: (value) {
+                  onChanged: (value) async {
+                    if (value == null || value == _costingMethod) return;
+                    // 💰 كما في أنظمة ERP: تغيير طريقة الكلفة يسري على ما بعده فقط
+                    final ok = await confirmDialog(
+                        context,
+                        'تغيير طريقة حساب الكلفة',
+                        'الطريقة الجديدة تُطبَّق على المشتريات القادمة فقط: كلفة المواد الحالية وأرباح '
+                            'الفواتير السابقة لا تتغير. الأفضل تغييرها في بداية شهر أو سنة.');
+                    if (!ok || !mounted) return;
                     setState(() {
-                      _costingMethod = value!;
+                      _costingMethod = value;
                     });
                   },
                   child: Column(
@@ -1916,232 +1693,8 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             icon: Icons.print,
             iconColor: Colors.teal,
             title: 'إعدادات الطابعات',
-            child: Column(
-              children: [
-                if (_loadingPrinters)
-                  const Padding(
-                    padding: EdgeInsets.all(20.0),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                else if (_availablePrinters.isEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(color: Colors.red[50], borderRadius: BorderRadius.circular(8)),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.error_outline, color: Colors.red),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            kIsWeb
-                                ? 'الطباعة المباشرة غير مدعومة على الويب — استخدم مسار PDF من شاشة الفاتورة.'
-                                : Platform.isAndroid || Platform.isIOS
-                                    ? 'لم يتم العثور على طابعات. سيتم استخدام نظام الطباعة الافتراضي للهاتف.'
-                                    : 'لم يتم العثور على طابعات في النظام. يرجى التحقق من تعريف الطابعات في الويندوز.',
-                            style: const TextStyle(color: Colors.red),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else ...[
-                  // 1. طابعة الكاشير
-                  _buildModernPrinterSelector(
-                    title: 'طابعة الكاشير (Receipts)',
-                    icon: Icons.receipt,
-                    selectedPrinter: _posThermalPrinter,
-                    printers: _availablePrinters,
-                    onSelected: (p) => _selectPosThermalPrinter(p),
-                    color: Colors.teal,
-                  ),
-                  const SizedBox(height: 10),
-                  // 🧻 عرض ورق الطابعة الحرارية (80 / 58 ملم) — يُحفظ فوراً
-                  ValueListenableBuilder<int>(
-                    valueListenable: ReceiptPaper.current,
-                    builder: (_, mm, __) => Row(children: [
-                      const Icon(Icons.straighten_rounded, color: Colors.teal, size: 20),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text('عرض ورق الطابعة الحرارية',
-                            style: TextStyle(fontWeight: FontWeight.w700)),
-                      ),
-                      SegmentedButton<int>(
-                        segments: const [
-                          ButtonSegment(value: 80, label: Text('80 ملم')),
-                          ButtonSegment(value: 58, label: Text('58 ملم')),
-                        ],
-                        selected: {mm},
-                        onSelectionChanged: (v) => ReceiptPaper.set(v.first),
-                      ),
-                    ]),
-                  ),
-                  
-                  const SizedBox(height: 16),
-                  
-                  // 2. طابعة الفواتير
-                  _buildModernPrinterSelector(
-                    title: 'طابعة الفواتير (A4)',
-                    icon: Icons.description,
-                    selectedPrinter: _invoicePrinter,
-                    printers: _availablePrinters,
-                    onSelected: (p) => _selectInvoicePrinter(p),
-                    color: Colors.indigo,
-                  ),
-
-                  const SizedBox(height: 24),
-                  
-                  // Test Button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 45,
-                    child: ElevatedButton.icon(
-                      onPressed: _testThermalPrint,
-                      icon: const Icon(Icons.print_rounded),
-                      label: const Text('💡 تجربة طباعة إيصال'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.grey[800],
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
-
-                // ── أزرار الإجراءات ──
-                Row(
-                  children: [
-                    TextButton.icon(
-                      onPressed: _loadPrinters,
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('تحديث القائمة'),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton.icon(
-                      onPressed: _showAddManualPrinterDialog,
-                      icon: const Icon(Icons.add),
-                      label: const Text('إضافة Wi-Fi/BT'),
-                    ),
-                  ],
-                ),
-
-                // ── قسم USB OTG ──
-                const Divider(height: 24),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1A237E).withValues(alpha: 0.05),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFF1A237E).withValues(alpha: 0.2)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Row(
-                        children: [
-                          Icon(Icons.usb, color: Color(0xFF1A237E), size: 20),
-                          SizedBox(width: 8),
-                          Text(
-                            'طباعة عبر USB (Type-C / OTG)',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF1A237E),
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'وصّل الطابعة بالهاتف عبر كابل OTG ثم اضغط بحث',
-                        style: TextStyle(fontSize: 12, color: Colors.grey),
-                      ),
-                      const SizedBox(height: 12),
-
-                      // زر البحث عن طابعات USB
-                      SizedBox(
-                        width: double.infinity,
-                        height: 44,
-                        child: ElevatedButton.icon(
-                          onPressed: _scanningUsb ? null : _scanUsbPrinters,
-                          icon: _scanningUsb
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                )
-                              : const Icon(Icons.search_rounded),
-                          label: Text(_scanningUsb ? 'جاري البحث...' : '🔍 بحث عن طابعة USB'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF1A237E),
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                        ),
-                      ),
-
-                      // عرض الطابعات المكتشفة عبر USB
-                      if (_usbPrinters.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        const Text('الطابعات المكتشفة عبر USB:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                        const SizedBox(height: 8),
-                        ..._usbPrinters.map((printer) => Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: const Color(0xFF1A237E).withValues(alpha: 0.3)),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.print, color: Color(0xFF1A237E), size: 20),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(printer.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                                    if (printer.manufacturerName != null && printer.manufacturerName!.isNotEmpty)
-                                      Text(printer.manufacturerName!, style: TextStyle(fontSize: 11, color: Colors.grey[600])),
-                                    Text(
-                                      'VID: ${printer.vendorId?.toRadixString(16).toUpperCase()} • PID: ${printer.productId?.toRadixString(16).toUpperCase()}',
-                                      style: TextStyle(fontSize: 10, color: Colors.grey[500]),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Column(
-                                children: [
-                                  TextButton(
-                                    onPressed: () => _selectInvoicePrinter(printer),
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: const Color(0xFF1A237E),
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    ),
-                                    child: const Text('فواتير', style: TextStyle(fontSize: 11)),
-                                  ),
-                                  TextButton(
-                                    onPressed: () => _selectPosThermalPrinter(printer),
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: Colors.teal,
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    ),
-                                    child: const Text('كاشير', style: TextStyle(fontSize: 11)),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        )),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
+            // 🖨️ طابعتا الكاشير والفواتير: حالة حية، اكتشاف تلقائي عند التوصيل، تجربة، طابعات الشبكة
+            child: const PrinterSettingsCard(),
           ),
           ],
         ),

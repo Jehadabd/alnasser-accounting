@@ -9,7 +9,7 @@ import '../invoice_designer/layout_pdf_renderer.dart';
 import 'dart:io';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
+import 'printing/printer_route.dart'; // 🖨️ إرسال حسب نوع الطابعة
 import 'package:flutter/services.dart';
 import 'package:alnaser/services/settings_manager.dart';
 import 'package:intl/intl.dart';
@@ -197,15 +197,13 @@ class ThermalReceiptService {
               .save()
           : await _buildReceiptPdf(receipt, companyName, phoneNumber);
 
-      // طباعة على الطابعة المحددة
-      await Printing.directPrintPdf(
-        printer: Printer(url: printer.name),
-        onLayout: (format) => pdf,
-        name: 'فاتورة #${receipt.invoiceId}',
-      );
-      
-      debugPrint('🖨️ تم طباعة الإيصال بنجاح - فاتورة #${receipt.invoiceId}');
-      return true;
+      // طباعة على الطابعة المحددة حسب نوعها (نظام / Wi‑Fi / بلوتوث / USB) — والنتيجة الحقيقية
+      final ok = await PrinterRoute.sendPdf(printer, pdf,
+          name: 'فاتورة #${receipt.invoiceId}', paperMm: await ReceiptPaper.get());
+      debugPrint(ok
+          ? '🖨️ طُبع الإيصال - فاتورة #${receipt.invoiceId}'
+          : '❌ لم يُطبع الإيصال - فاتورة #${receipt.invoiceId}: ${PrinterRoute.lastError}');
+      return ok;
       
     } catch (e) {
       debugPrint('❌ خطأ في طباعة الإيصال: $e');

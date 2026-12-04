@@ -112,11 +112,23 @@ class SettingsManager {
     await prefs.setString(_keyPosThermalPrinter, printerJson);
   }
 
+  /// إلغاء تعيين طابعة الكاشير (قيمة فارغة على مفتاح هذا الجهاز ⇒ لا يُرجع للمفتاح العام).
+  static Future<void> clearPosThermalPrinter() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPosThermalPrinter, '');
+  }
+
+  /// إلغاء تعيين طابعة الفواتير.
+  static Future<void> clearInvoicePrinter() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyInvoicePrinter, '');
+  }
+
   /// جلب طابعة الكاشير الحرارية
   static Future<PrinterDevice?> getPosThermalPrinter() async {
     final prefs = await SharedPreferences.getInstance();
     final printerJson = _seatRead(prefs, _keyPosThermalPrinter, 'pos_thermal_printer');
-    if (printerJson != null) {
+    if (printerJson != null && printerJson.isNotEmpty) {
       return PrinterDevice.fromJson(jsonDecode(printerJson));
     }
     return null;
@@ -133,7 +145,7 @@ class SettingsManager {
   static Future<PrinterDevice?> getInvoicePrinter() async {
     final prefs = await SharedPreferences.getInstance();
     final printerJson = _seatRead(prefs, _keyInvoicePrinter, 'invoice_printer');
-    if (printerJson != null) {
+    if (printerJson != null && printerJson.isNotEmpty) {
       return PrinterDevice.fromJson(jsonDecode(printerJson));
     }
     return null;

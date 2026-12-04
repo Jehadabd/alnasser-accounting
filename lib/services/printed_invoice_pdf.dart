@@ -64,23 +64,78 @@ class PrintedInvoicePdf {
     );
   }
 
-  static pw.Widget _summaryRow(String label, num value, pw.Font font,
-      {PdfColor? color}) {
-    return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 1),
-      child: pw.Row(
-        mainAxisSize: pw.MainAxisSize.min,
-        children: [
-          pw.Text(label,
-              style: pw.TextStyle(font: font, fontSize: 11, color: color)),
-          pw.SizedBox(width: 5),
-          pw.Text(formatNumber(value, forceDecimal: true),
-              style: pw.TextStyle(
-                  font: font,
-                  fontSize: 13,
-                  fontWeight: pw.FontWeight.bold,
-                  color: color)),
-        ],
+  /// 🧾 مربع المجاميع (p283): بطاقة واحدة مرتّبة بدل صفّين متلاصقين من الأرقام —
+  /// كل بند في سطر (الاسم يميناً والمبلغ يساراً بأرقام متساوية العرض)، البنود الصفرية
+  /// الاختيارية (الخصم، أجور التحميل، المتبقي) تُخفى، و«المطلوب الحالي» شريط بارز في الأسفل.
+  /// الأرقام نفسها التي كانت تُطبع — التغيير في الشكل فقط.
+  static pw.Widget _summaryPanel({
+    required pw.Font font,
+    required AppSettings appSettings,
+    required double preDiscountTotal,
+    required double discount,
+    required double afterDiscount,
+    required double loadingFee,
+    required double paid,
+    required double remaining,
+    required double currentDebt,
+  }) {
+    const border = PdfColor.fromInt(0xFFCBD5E1);
+    const labelColor = PdfColor.fromInt(0xFF475569);
+    final accent = PdfColor.fromInt(appSettings.currentDebtColor);
+    // لون فاتح مختار للدين ⇒ نص داكن (يبقى مقروءاً في الطباعة)
+    final onAccent = accent.luminance > 0.55 ? PdfColors.black : PdfColors.white;
+    pw.Widget line(String label, double v, int color, {bool strong = false, bool divider = true}) => pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 3.2),
+          decoration: divider ? const pw.BoxDecoration(border: pw.Border(bottom: pw.BorderSide(color: border, width: 0.4))) : null,
+          child: pw.Row(children: [
+            pw.Text(formatNumber(v, forceDecimal: true),
+                style: pw.TextStyle(
+                    font: font,
+                    fontSize: strong ? 12.5 : 11.5,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColor.fromInt(color))),
+            pw.Spacer(),
+            pw.Text(label,
+                textDirection: pw.TextDirection.rtl,
+                style: pw.TextStyle(font: font, fontSize: strong ? 11 : 10, color: strong ? PdfColors.black : labelColor)),
+          ]),
+        );
+    final rows = <pw.Widget>[
+      if (discount.abs() > 0.004 || loadingFee.abs() > 0.004)
+        line('الإجمالي قبل الخصم', preDiscountTotal, appSettings.totalBeforeDiscountColor),
+      if (loadingFee.abs() > 0.004) line('أجور التحميل', loadingFee, appSettings.loadingFeesColor),
+      if (discount.abs() > 0.004) line('الخصم', discount, appSettings.discountColor),
+      line('الإجمالي', afterDiscount, appSettings.totalAfterDiscountColor, strong: true),
+      line('المبلغ المدفوع', paid, appSettings.paidAmountColor),
+      if (remaining.abs() > 0.004) line('المبلغ المتبقي', remaining, appSettings.remainingAmountColor, divider: false),
+    ];
+    return pw.Align(
+      alignment: pw.Alignment.centerLeft,
+      child: pw.Container(
+        width: 250,
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(color: border, width: 0.8),
+          borderRadius: pw.BorderRadius.circular(6),
+        ),
+        child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: [
+          ...rows,
+          pw.Container(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: pw.BoxDecoration(
+              color: accent,
+              borderRadius: const pw.BorderRadius.only(
+                  bottomLeft: pw.Radius.circular(5), bottomRight: pw.Radius.circular(5)),
+            ),
+            child: pw.Row(children: [
+              pw.Text(formatNumber(currentDebt, forceDecimal: true),
+                  style: pw.TextStyle(font: font, fontSize: 14, fontWeight: pw.FontWeight.bold, color: onAccent)),
+              pw.Spacer(),
+              pw.Text('المبلغ المطلوب الحالي',
+                  textDirection: pw.TextDirection.rtl,
+                  style: pw.TextStyle(font: font, fontSize: 11, fontWeight: pw.FontWeight.bold, color: onAccent)),
+            ]),
+          ),
+        ]),
       ),
     );
   }
@@ -499,40 +554,17 @@ class PrintedInvoicePdf {
                                   amountOnlyAdjs.isNotEmpty)) ...[
                             // ... (All settlement sections code)
                           ],
-                          pw.Column(
-                              crossAxisAlignment: pw.CrossAxisAlignment.end,
-                              children: [
-                                pw.Row(
-                                  mainAxisAlignment: pw.MainAxisAlignment.end,
-                                  children: [
-                                    _summaryRow("الإجمالي قبل الخصم", preDiscountTotal, font,
-                                        color: PdfColor.fromInt(appSettings.totalBeforeDiscountColor)),
-                                    pw.SizedBox(width: 10),
-                                    _summaryRow("الخصم", discount, font,
-                                        color: PdfColor.fromInt(appSettings.discountColor)),
-                                    pw.SizedBox(width: 10),
-                                    _summaryRow("الإجمالي بعد الخصم", afterDiscount, font,
-                                        color: PdfColor.fromInt(appSettings.totalAfterDiscountColor)),
-                                    pw.SizedBox(width: 10),
-                                    _summaryRow("المبلغ المدفوع", displayedPaidForSettlementsCase, font,
-                                        color: PdfColor.fromInt(appSettings.paidAmountColor)),
-                                  ],
-                                ),
-                                pw.SizedBox(height: 4),
-                                pw.Row(
-                                  mainAxisAlignment: pw.MainAxisAlignment.end,
-                                  children: [
-                                    _summaryRow("المبلغ المتبقي", remainingForPdf, font,
-                                        color: PdfColor.fromInt(appSettings.remainingAmountColor)),
-                                    pw.SizedBox(width: 10),
-                                    _summaryRow("المبلغ المطلوب الحالي", currentDebtForPdf, font,
-                                        color: PdfColor.fromInt(appSettings.currentDebtColor)),
-                                    pw.SizedBox(width: 10),
-                                    _summaryRow("أجور التحميل", loadingFee, font,
-                                        color: PdfColor.fromInt(appSettings.loadingFeesColor)),
-                                  ],
-                                ),
-                              ]),
+                          _summaryPanel(
+                            font: font,
+                            appSettings: appSettings,
+                            preDiscountTotal: preDiscountTotal,
+                            discount: discount,
+                            afterDiscount: afterDiscount,
+                            loadingFee: loadingFee,
+                            paid: displayedPaidForSettlementsCase,
+                            remaining: remainingForPdf,
+                            currentDebt: currentDebtForPdf,
+                          ),
                           pw.SizedBox(height: 6),
                           pw.Align(
                               child: pw.Text(
@@ -603,36 +635,16 @@ class PrintedInvoicePdf {
                     style:
                         pw.TextStyle(font: font, fontSize: 16, fontWeight: pw.FontWeight.bold)),
                 pw.Divider(),
-                // Re-add your summary rows here
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.end,
-                  children: [
-                    _summaryRow("الإجمالي قبل الخصم", preDiscountTotal, font,
-                        color: PdfColor.fromInt(appSettings.totalBeforeDiscountColor)),
-                    pw.SizedBox(width: 10),
-                    _summaryRow("الخصم", discount, font,
-                        color: PdfColor.fromInt(appSettings.discountColor)),
-                    pw.SizedBox(width: 10),
-                    _summaryRow("الإجمالي بعد الخصم", afterDiscount, font,
-                        color: PdfColor.fromInt(appSettings.totalAfterDiscountColor)),
-                    pw.SizedBox(width: 10),
-                    _summaryRow("المبلغ المدفوع", displayedPaidForSettlementsCase, font,
-                        color: PdfColor.fromInt(appSettings.paidAmountColor)),
-                  ],
-                ),
-                pw.SizedBox(height: 4),
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.end,
-                  children: [
-                    _summaryRow("المبلغ المتبقي", remainingForPdf, font,
-                        color: PdfColor.fromInt(appSettings.remainingAmountColor)),
-                    pw.SizedBox(width: 10),
-                    _summaryRow("المبلغ المطلوب الحالي", currentDebtForPdf, font,
-                        color: PdfColor.fromInt(appSettings.currentDebtColor)),
-                    pw.SizedBox(width: 10),
-                    _summaryRow("أجور التحميل", loadingFee, font,
-                        color: PdfColor.fromInt(appSettings.loadingFeesColor)),
-                  ],
+                _summaryPanel(
+                  font: font,
+                  appSettings: appSettings,
+                  preDiscountTotal: preDiscountTotal,
+                  discount: discount,
+                  afterDiscount: afterDiscount,
+                  loadingFee: loadingFee,
+                  paid: displayedPaidForSettlementsCase,
+                  remaining: remainingForPdf,
+                  currentDebt: currentDebtForPdf,
                 ),
               ],
             );

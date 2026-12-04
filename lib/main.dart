@@ -61,6 +61,7 @@ import 'accounting/screens/accounting_home_screen.dart'; // 🏛️ المحاس
 import 'org/screens/branches_warehouses_screen.dart'; // 🏢 الفروع والمخازن
 import 'inventory/item_card_screen.dart'; // 🗂️ بطاقات المواد
 import 'inventory/item_card_editor_screen.dart'; // 📦 إدخال البضاعة (بطاقة المادة)
+import 'services/printing/printer_plug_notifier.dart'; // 🔌 اكتشاف الطابعات
 import 'erp/purchases/purchase_return_screen.dart'; // ↩️ مرتجع المشتريات
 import 'widgets/global_shortcuts.dart'; // ⌨️ F1..F8
 import 'widgets/keyboard_nav.dart'; // ⌨️ التحكم الكامل بلوحة المفاتيح
@@ -494,6 +495,7 @@ void main(List<String> args) async {
   TxAuthor.currentName = () => AuthService().currentUser?.username; // 👤 من أنشأ المعاملة
   await ItemCodeKeyboard.load(); // ⌨️ رمز المادة بالإنجليزية تلقائياً
   runApp(MyApp(initialRoute: initialRoute));
+  PrinterPlugNotifier.install(globalNavigatorKey); // 🔌 «طابعة جديدة متصلة» في أي شاشة
 
   // 🖧 السيرفر يبدأ خدمة الطرفيات + الترحيل المحاسبي التلقائي
   //    (الشاشة الأولى وحدها: الشاشات الأخرى على نفس الحاسبة لا تكرر الأعمال الخلفية)
