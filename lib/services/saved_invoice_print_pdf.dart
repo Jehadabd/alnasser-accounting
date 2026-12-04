@@ -26,6 +26,7 @@ import 'auth_service.dart';
 import 'database/business/customer_name_rule.dart';
 import 'database_service.dart';
 import 'invoice_staff_service.dart';
+import 'invoice_print_debt.dart'; // 🧾 «الدين السابق» على المطبوع
 import 'invoice_line_product.dart';
 import 'logo_service.dart';
 import 'printed_invoice_pdf.dart';
@@ -107,6 +108,10 @@ class SavedInvoicePrintPdf {
         ? previousDebt + debtSettlements
         : (isCash ? previousDebt : previousDebt + remainingForPdf);
     final currentDebtForPdf = invoice.status == 'محفوظة' ? previousDebt : currentDebt;
+    // 🧾 فاتورة محفوظة: دين العميل الحالي يشمل ما تركته هذه الفاتورة عليه ⇒ «الدين السابق»
+    //    = الحالي − أثرها (كان يُطبع مساوياً للحالي). طباعة فقط: لا يمسّ دين العميل.
+    final previousDebtForPdf = InvoicePrintDebt.previous(
+        customerDebtNow: previousDebt, invoiceEffect: currentDebt - previousDebt, saved: invoice.status == 'محفوظة');
     final invoiceDisplayNumber = invoice.formattedInvoiceNumber;
 
     final combinedRows = <Map<String, dynamic>>[
@@ -171,7 +176,7 @@ class SavedInvoicePrintPdf {
             'net': afterDiscount,
             'paid': displayedPaid,
             'remaining': remainingForPdf,
-            'previousDebt': previousDebt,
+            'previousDebt': previousDebtForPdf,
             'currentDebt': currentDebtForPdf,
           },
           paymentType: invoice.paymentType,

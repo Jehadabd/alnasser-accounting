@@ -6,6 +6,7 @@
 //   • قاعدة عمولة المندوب = صافي الفاتورة بعد مرتجعاتها.
 //   • باركود الميزان بالوحدة الأساسية (الغرام).
 //   • تعديل طلب التوصيل لا يغيّر حالته.
+//   • «الدين السابق» على الفاتورة المطبوعة (p279).
 // التشغيل: flutter test test/sales/sales_hub_audit_test.dart
 
 import 'package:alnaser/erp/debts/debt_analytics.dart';
@@ -15,6 +16,7 @@ import 'package:alnaser/erp/pos/scale_barcode.dart';
 import 'package:alnaser/erp/sales/invoice_extras.dart';
 import 'package:alnaser/erp/sales/sales_return_service.dart';
 import 'package:alnaser/marketing/marketing_store.dart';
+import 'package:alnaser/services/invoice_print_debt.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -76,6 +78,23 @@ void main() {
       expect(InvoiceExtrasService.commissionBase(total: 200000, returns: 50000), 150000);
       expect(InvoiceExtrasService.commissionBase(total: 200000, returns: 250000), 0);
       expect(InvoiceExtrasService.commissionBase(total: 200000, returns: 0), 200000);
+    });
+  });
+
+  group('🧾 «الدين السابق» على الفاتورة المطبوعة', () {
+    test('محفوظة آجلة: السابق = الحالي − متبقيها، فالسابق + المتبقي = الحالي', () {
+      final prev = InvoicePrintDebt.previous(customerDebtNow: 1000, invoiceEffect: 100, saved: true);
+      expect(prev, 900);
+      expect(prev + 100, 1000);
+    });
+    test('محفوظة نقدية (أثرها صفر): السابق = الحالي', () {
+      expect(InvoicePrintDebt.previous(customerDebtNow: 1000, invoiceEffect: 0, saved: true), 1000);
+    });
+    test('غير محفوظة: دين العميل لا يشملها بعد ⇒ السابق كما هو', () {
+      expect(InvoicePrintDebt.previous(customerDebtNow: 1000, invoiceEffect: 100, saved: false), 1000);
+    });
+    test('عميل له رصيد دائن: لا يُقصّ إلى صفر', () {
+      expect(InvoicePrintDebt.previous(customerDebtNow: 50, invoiceEffect: 100, saved: true), -50);
     });
   });
 

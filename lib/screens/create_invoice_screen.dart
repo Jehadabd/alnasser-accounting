@@ -355,8 +355,16 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   // 🔫 سعر الباركود الخاص (product_barcodes.sell_price لوحدة الأساس) للمادة المختارة بالمسح في
   //    شريط الإدخال — كما يفعل الكاشير؛ null = تسعير المادة المعتاد.
   double? _entryScanPrice;
-  // أسطر الجدول المُدخلة بمسح باركود له سعر خاص: uniqueId ⇒ سعر وحدة الأساس (لدمج المسح التالي)
-  final Map<String, double> _scanPricedLines = {};
+  // أسطر الجدول المُدخلة بمسح باركود له سعر خاص: uniqueId ⇒ (المادة، سعر وحدة الأساس)
+  // (لدمج المسح التالي، ولإرجاع سعر الباركود عند العودة إلى «مفرد»)
+  final Map<String, ({int? pid, double price})> _scanPricedLines = {};
+
+  /// سعر الباركود الخاص لسطر — فقط إن بقي السطر على المادة نفسها التي مُسحت
+  /// (سطر غُيّرت مادته يدوياً لا يأخذ سعر باركود مادة أخرى).
+  double? _scanPriceOf(InvoiceItem it) {
+    final s = _scanPricedLines[it.uniqueId];
+    return (s != null && s.pid != null && s.pid == it.productId) ? s.price : null;
+  }
   @override
   List<InvoiceItem> invoiceItems = [];
 
@@ -580,7 +588,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           it.productId == p.id &&
           it.saleType == base &&
           it.discountType == null &&
-          _scanPricedLines[it.uniqueId] == scanPrice);
+          _scanPriceOf(it) == scanPrice);
       if (i != -1) {
         final st = await _rowStateAt(i);
         if (!mounted) return (name: null, error: null);
@@ -621,7 +629,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     if (idx < invoiceItems.length) {
       final uid = invoiceItems[idx].uniqueId;
       if (scanPrice != null && st.usesScanPrice) {
-        _scanPricedLines[uid] = scanPrice;
+        _scanPricedLines[uid] = (pid: p.id, price: scanPrice);
       } else {
         _scanPricedLines.remove(uid);
       }
@@ -1523,6 +1531,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       }),
     );
     if (mounted) setState(() {});
+    if (mounted) _autoSave(); // 💾 فاتورة جديدة: المندوب والمجهز والمحاسب في المسودة فوراً (المحفوظة لا تتأثر)
   }
 
 
@@ -1684,7 +1693,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           p = it.productId != null ? await db.getProductById(it.productId!) : await db.getProductByName(name);
         } catch (_) {}
       }
-      final base = p == null ? null : InvoicePriceTools.levelPrice(p, level);
+      // 🔫 العودة إلى «مفرد»: السطر الممسوح بباركود له سعر خاص يعود لسعر باركوده (كالكاشير)،
+      //    لا لسعر المفرد. أي نوع صريح آخر (جملة…) يبقى سعره هو المعتمد.
+      final scanBase = level == InvoicePriceTools.defaultLevel ? _scanPriceOf(it) : null;
+      final base = p == null ? null : (scanBase ?? InvoicePriceTools.levelPrice(p, level));
       // 📐 معامل وحدة السطر من هرم المادة (تراكمي)، وإلا المحفوظ في السطر
       final factor = p == null
           ? null
@@ -2504,6 +2516,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         loadingFeeController.text = (data['loadingFee'] as String?) ?? '';
         final lt = data['listType'];
         if (lt is String && lt.isNotEmpty) _selectedListType = lt;
+        final sid = data['sellerId'];
+        invoiceSellerId = sid is num ? sid.toInt() : null;
 
         final rawItems = data['invoiceItems'];
         invoiceItems = [
@@ -2557,6 +2571,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         'paidAmount': paidAmountController.text,
         'loadingFee': loadingFeeController.text,
         'listType': _selectedListType,
+        'sellerId': invoiceSellerId, // 🏷️ المندوب (كان يضيع من المسودة فتُحفظ الفاتورة بلا عمولة)
         'invoiceItems': invoiceItems
             .map((item) => {
                   'productId': item.productId,
@@ -3054,6 +3069,20 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
            return;
         }
 
+        // 🛑 بلا سعر وليست هدية: السطر سيُحذف فوراً لأنه ناقص (كان يختفي بصمت وتُمسح الخانات)
+        if (!_entryGift && inputPrice <= 0) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('لم يُضف الصنف — اكتب سعره أولاً، أو اختر «هدية» إن كان مجاناً'),
+            backgroundColor: Colors.orange,
+          ));
+          // بعد الإطار: Enter في خانة السعر ينقل المؤشر للبحث بعد هذه الدالة ⇒ يبقى في السعر
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_isEntryLocked) _priceFocusNode.requestFocus();
+          });
+          return;
+        }
+
        // 🔒 التحقق من السعر قبل الإضافة وعرض تحذير
         if (_isEntryPriceBelowCost()) {
             ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -3247,7 +3276,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           // 🔫 سطر بسعر باركود خاص: المسح التالي بسعر القائمة لا يُدمج فيه
           if (_entryScanPrice != null) {
             _scanPricedLines[existingIndex != -1 ? invoiceItems[existingIndex].uniqueId : newItem.uniqueId] =
-                _entryScanPrice!;
+                (pid: newItem.productId, price: _entryScanPrice!);
           }
           _productSearchController.clear();
           _quantityController.clear();
@@ -3553,6 +3582,16 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     // جلب الفاتورة الأصلية من قاعدة البيانات
     final originalInvoice = await db.getInvoiceById(invoiceToManage!.id!);
     if (originalInvoice == null || !mounted) return;
+    // 👷🏷️ المجهز والمحاسب والمندوب كما حُفظت (كانت تبقى قيم التعديل الملغى في الشاشة،
+    //    فيكتبها أي حفظ لاحق — ومعها عمولة لمندوب أُلغي اختياره)
+    final savedStaff = await InvoiceStaff.load(originalInvoice.id!);
+    var sellerKnown = false;
+    int? savedSellerId;
+    try {
+      savedSellerId = (await InvoiceExtrasService().get(originalInvoice.id!))?['seller_id'] as int?;
+      sellerKnown = true;
+    } catch (_) {}
+    if (!mounted) return;
     // 🔒 انتهى التعديل ⇒ يُحرَّر حجز الفاتورة لبقية الأجهزة
     _invoiceLockHeartbeat?.cancel();
     db.lockingService.releaseLock(resourceType: 'invoice', resourceId: originalInvoice.id!);
@@ -3566,7 +3605,12 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       // استعادة بيانات الفني
       installerNameController.text = originalInvoice.installerName ?? '';
       founderPointsRate = originalInvoice.pointsRate;
-      
+
+      // استعادة المجهز والمحاسب والمندوب المحفوظة
+      preparerController.text = savedStaff?.preparer ?? '';
+      accountantController.text = savedStaff?.accountant ?? '';
+      if (sellerKnown) invoiceSellerId = savedSellerId;
+
       // استعادة التاريخ
       selectedDate = originalInvoice.invoiceDate;
       
@@ -3650,6 +3694,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   Future<bool> _holdCurrentInvoice() async => (await SaveLock.run(() => _holdCurrentInvoiceUnlocked())) ?? false;
 
   Future<bool> _holdCurrentInvoiceUnlocked() async {
+    // 👷🏷️ تُؤخذ قبل التعليق: التعليق يفرّغ الشاشة
+    final heldSellerId = invoiceSellerId;
+    final heldPreparer = preparerController.text;
+    final heldAccountant = accountantController.text;
     try {
       final held = await HeldInvoices.hold(
         existing: invoiceToManage,
@@ -3667,6 +3715,17 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         createdByUserId: AuthService().currentUser?.id,
         createdByUsername: AuthService().currentUser?.username,
       );
+      // 👷🏷️ المجهز والمحاسب والمندوب على رقم المعلّقة — تُقرأ منه عند فتحها لإكمالها.
+      //    (العمولة لا تُرحَّل إلا لفاتورة «محفوظة»؛ فشل هذا لا يلغي التعليق)
+      final heldId = held.id;
+      if (heldId != null) {
+        try {
+          await InvoiceStaff.save(heldId, preparer: heldPreparer, accountant: heldAccountant);
+        } catch (_) {}
+        try {
+          await InvoiceExtrasService().setSeller(heldId, heldSellerId);
+        } catch (_) {}
+      }
       if (!mounted) return true;
       setState(() {
         invoiceToManage = null;
@@ -3711,6 +3770,14 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       );
       if (choice == null) return;
       if (choice == 'hold' && !await _holdCurrentInvoice()) return;
+      if (choice == 'drop' && widget.existingInvoice == null) {
+        // 🗑️ «تجاهلها»: لا تُكتب مسودة عند إغلاق الشاشة (كانت تعود في «إنشاء فاتورة» التالية)
+        savedOrSuspended = true;
+        debounceTimer?.cancel();
+        try {
+          await storage.delete(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot));
+        } catch (_) {}
+      }
     }
     if (!mounted) return;
     Navigator.of(context).pushReplacement(

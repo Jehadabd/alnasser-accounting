@@ -55,6 +55,7 @@ import '../erp/control/discount_limit.dart'; // 🏷️ أقصى خصم للمو
 import '../erp/control/print_audit.dart'; // 🖨️ تتبّع طباعة الفواتير
 import '../services/invoice_edit_voucher.dart'; // 🧾 سند مرتجع/إضافة للفاتورة النقدية
 import '../services/invoice_staff_service.dart'; // 👷 المجهز والمحاسب
+import '../services/invoice_print_debt.dart'; // 🧾 «الدين السابق» على المطبوع
 import '../services/firebase_sync/invoice_sync_service.dart'; // ⚡ رفع فوري بعد الحفظ
 import '../services/firebase_sync/firebase_sync_helper.dart';
 import '../owner/owner_access.dart';
@@ -885,10 +886,13 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
         }
       }
 
-        final double currentDebtForPdf =
-            (invoiceToManage != null && invoiceToManage!.status == 'محفوظة')
-                ? previousDebt
-                : currentDebt;
+        final bool savedInvoice = invoiceToManage != null && invoiceToManage!.status == 'محفوظة';
+        final double currentDebtForPdf = savedInvoice ? previousDebt : currentDebt;
+        // 🧾 فاتورة محفوظة: دين العميل الحالي يشمل ما تركته هذه الفاتورة عليه ⇒ «الدين السابق»
+        //    = الحالي − أثرها (كان يُطبع مساوياً للحالي فلا يتطابق السابق + المتبقي = الحالي).
+        //    طباعة فقط: لا يُكتب شيء ولا يمسّ دين العميل.
+        final double previousDebtForPdf = InvoicePrintDebt.previous(
+            customerDebtNow: previousDebt, invoiceEffect: currentDebt - previousDebt, saved: savedInvoice);
 
       // بناء رقم الفاتورة للعرض (الرقم المركّب الصحيح)
       String invoiceDisplayNumber;
@@ -960,7 +964,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
               'net': afterDiscount,
               'paid': displayedPaidForSettlementsCase,
               'remaining': remainingForPdf,
-              'previousDebt': previousDebt,
+              'previousDebt': previousDebtForPdf,
               'currentDebt': currentDebtForPdf,
             },
             paymentType: paymentType,
