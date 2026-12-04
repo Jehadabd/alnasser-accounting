@@ -13,7 +13,9 @@ import 'package:alnaser/accounting/ledger.dart';
 import 'package:alnaser/accounting/vouchers_service.dart';
 import 'package:alnaser/erp/currency_service.dart';
 import 'package:alnaser/erp/inventory/stock_docs_service.dart';
+import 'package:alnaser/models/transaction.dart';
 import 'package:alnaser/org/org_service.dart';
+import 'package:alnaser/providers/app_provider.dart';
 import 'package:alnaser/services/database/business/invoice_customer_claim.dart';
 import 'package:alnaser/services/database_service.dart';
 import 'package:alnaser/services/seat_service.dart';
@@ -69,6 +71,21 @@ Future<Object?> _seatOp(String op, Map<String, Object?> a) async {
       } catch (_) {
         return {'ok': true, 'n': 0, 'rows': const []};
       }
+
+    case 'addTxAt':
+      // معاملة يدوية بتاريخ محدد عبر مسار التطبيق نفسه (كوصل قبض بتاريخ سابق)
+      final db = await DatabaseService().database;
+      final cu = await db.query('customers', columns: ['id'], where: 'sync_uuid = ?', whereArgs: [a['cust']], limit: 1);
+      if (cu.isEmpty) return {'ok': false, 'err': 'العميل غير موجود'};
+      final amount = _d(a['amount']);
+      await AppProvider().addTransaction(DebtTransaction(
+        customerId: cu.first['id'] as int,
+        amountChanged: amount,
+        transactionType: amount >= 0 ? 'manual_debt' : 'manual_payment',
+        transactionNote: a['note'] as String?,
+        transactionDate: DateTime.parse(a['date'] as String),
+      ));
+      return {'ok': true};
 
     // ───────────────────────── زر المخزون ─────────────────────────
     case 'stockDoc':
