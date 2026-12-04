@@ -26,6 +26,18 @@ Future<Object?> maraOp(String op, Map<String, Object?> a) async {
 Future<Object?> _maraOp(String op, Map<String, Object?> a) async {
   final db = await DatabaseService().database;
   switch (op) {
+    case 'tune':
+      // ⚡ ذاكرة أكبر لـSQLite على اتصال البرنامج نفسه (للاختبار فقط): ذاكرة صفحات، وقراءة الملف
+      // من الذاكرة مباشرة (mmap)، والجداول المؤقتة في الذاكرة. لا يغيّر أي نتيجة، يسرّع القراءة فقط.
+      final cacheMb = (a['cacheMb'] as num?)?.toInt() ?? 0;
+      final mmapMb = (a['mmapMb'] as num?)?.toInt() ?? 0;
+      if (cacheMb > 0) await db.execute('PRAGMA cache_size = -${cacheMb * 1024}');
+      if (mmapMb > 0) await db.rawQuery('PRAGMA mmap_size = ${mmapMb * 1024 * 1024}');
+      await db.execute('PRAGMA temp_store = MEMORY');
+      final c = await db.rawQuery('PRAGMA cache_size');
+      final mm = await db.rawQuery('PRAGMA mmap_size');
+      return {'ok': true, 'cache': c.first.values.first, 'mmap': mm.first.values.first};
+
     case 'custAll':
       // دين كل عميل المخزّن + مجموع معاملاته غير المحذوفة + اسمه، بمعرّف المزامنة
       final rows = await db.rawQuery('''

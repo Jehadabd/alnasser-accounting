@@ -4,13 +4,29 @@ setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 rem ==========================================================================
 rem  claude_install_marathon_db.bat
-rem  يضع قاعدة الماراثون test_results\marathon\debt_book.db مكان قاعدة البرنامج.
-rem  قاعدة البرنامج الحالية لا تُحذف: تُنقل أولاً إلى test_results\marathon\app_db_before_install\
+rem  يضع ناتج الماراثون مكان قاعدة البرنامج:
+rem    بعد «single»: test_results\marathon\debt_book.db
+rem    بعد المسارات المتوازية: مسار واحد فقط (كل مسار قاعدة مستقلة لا تُدمج) —
+rem    claude_install_marathon_db.bat     = المسار 1
+rem    claude_install_marathon_db.bat 3   = المسار 3
+rem  قاعدة البرنامج الحالية لا تُحذف: تُنقل أولاً إلى test_results\app_db_before_install\
 rem  لا يغيّر أي إعداد ولا الترخيص
 rem ==========================================================================
-set "SRC=%~dp0test_results\marathon\debt_book.db"
+set MODE=lanes
+if exist "%~dp0test_results\marathon_mode.txt" (
+  set /p SAVED=<"%~dp0test_results\marathon_mode.txt"
+  for /f "tokens=1" %%a in ("!SAVED!") do set MODE=%%a
+)
+set LANE=1
+if not "%~1"=="" set LANE=%~1
+if "!MODE!"=="single" (
+  set "SRC=%~dp0test_results\marathon\debt_book.db"
+) else (
+  set "SRC=%~dp0test_results\marathon_lane!LANE!\debt_book.db"
+)
+echo الناتج الذي سيُثبَّت: !SRC!
 set "DST=%APPDATA%\Alnaser\AlnaserAccounting"
-if not exist "%SRC%" (
+if not exist "!SRC!" (
   echo هنا وقع خطأ: لا توجد قاعدة ماراثون. شغّل claude_test_marathon.bat حتى ينتهي أولاً.
   pause
   exit /b 1
@@ -38,19 +54,19 @@ if /i "!SYNC!"=="True" (
 if exist "%DST%\demo_mode.flag" (
   echo تنبيه: الوضع التجريبي مفعّل — البرنامج سيفتح القاعدة التجريبية لا هذه. أوقفه من البرنامج بعد التثبيت.
 )
-if exist "%SRC%-wal" (
+if exist "!SRC!-wal" (
   echo هنا وقع خطأ: بجانب قاعدة الماراثون ملف wal — الاختبار لم يُغلق القاعدة. لم يتغير شيء.
   pause
   exit /b 1
 )
 for /f "tokens=1-3 delims=/:. " %%a in ("%time: =0%") do set T=%%a%%b%%c
-set "BAK=%~dp0test_results\marathon\app_db_before_install\%date:~-4%%date:~-7,2%%date:~-10,2%_!T!"
+set "BAK=%~dp0test_results\app_db_before_install\%date:~-4%%date:~-7,2%%date:~-10,2%_!T!"
 echo.
 echo قاعدة البرنامج الحالية تُنقل (لا تُحذف) إلى:
 echo    !BAK!
 for %%f in ("%DST%\debt_book.db" "%DST%\debt_book.db-wal" "%DST%\debt_book.db-shm") do if exist %%f echo    %%~nxf   %%~zf بايت   آخر تعديل %%~tf
 echo وتوضع مكانها قاعدة الماراثون:
-for %%f in ("%SRC%") do echo    %%~f   %%~zf بايت   آخر تعديل %%~tf
+for %%f in ("!SRC!") do echo    %%~f   %%~zf بايت   آخر تعديل %%~tf
 echo تنبيه: أي عمل أدخلته في البرنامج بعد بدء الماراثون لن يكون في القاعدة الجديدة (يبقى في النسخة المنقولة).
 echo.
 set ANS=
@@ -72,7 +88,7 @@ for %%x in (db db-wal db-shm) do (
     )
   )
 )
-copy /y "%SRC%" "%DST%\debt_book.db" >nul
+copy /y "!SRC!" "%DST%\debt_book.db" >nul
 if errorlevel 1 (
   echo هنا وقع خطأ: فشل نسخ قاعدة الماراثون. القاعدة القديمة في !BAK! — أعدها إلى %DST% قبل فتح البرنامج.
   pause

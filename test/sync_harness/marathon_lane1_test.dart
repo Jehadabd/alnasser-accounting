@@ -1,0 +1,6 @@
+// test/sync_harness/marathon_lane1_test.dart
+// ⚡ المسار 1 من مسارات الماراثون المتوازية — كل مسار عملية منفصلة بقاعدته في test_results\marathon_lane1
+// التشغيل: claude_test_marathon.bat (يشغّل المسارات معاً بـ --concurrency)
+import 'marathon_test.dart' as marathon;
+
+void main() => marathon.marathon(lane: 1);

@@ -41,6 +41,12 @@ const _customers = int.fromEnvironment('CUSTOMERS', defaultValue: 100);
 const _invPerCust = int.fromEnvironment('INV_PER_CUST', defaultValue: 10);
 const _editsPerInv = int.fromEnvironment('EDITS_PER_INV', defaultValue: 2);
 const _scenarios = int.fromEnvironment('SCENARIOS', defaultValue: 100000);
+/// ⚡ مسارات متوازية: كل مسار ملف اختبار مستقل (marathon_laneN_test.dart) بقاعدته وقرعته وعملية
+/// منفصلة على نواة من المعالج، ويأخذ SCENARIOS ÷ LANES من سيناريوهات الفاتورة الواحدة.
+const _lanes = int.fromEnvironment('LANES', defaultValue: 1);
+/// ⚡ ذاكرة SQLite لكل مسار (ميغابايت): ذاكرة الصفحات وقراءة الملف من الذاكرة (mmap).
+const _cacheMb = int.fromEnvironment('CACHE_MB', defaultValue: 1024);
+const _mmapMb = int.fromEnvironment('MMAP_MB', defaultValue: 1024);
 const _worldEvery = int.fromEnvironment('WORLD_EVERY', defaultValue: 10);
 const _checkEvery = int.fromEnvironment('CHECK_EVERY', defaultValue: 1000);
 const _checkpointEvery = int.fromEnvironment('CHECKPOINT_EVERY', defaultValue: 2000);
@@ -337,13 +343,18 @@ class _Model {
   }
 }
 
-void main() {
-  final seedNow = _seedArg != 0 ? _seedArg : DateTime.now().microsecondsSinceEpoch % 1000000 + 1;
+void main() => marathon();
+
+/// [lane] = 0: التشغيل الواحد (test_results\marathon). [lane] ≥ 1: مسار من المسارات المتوازية
+/// (test_results\marathon_laneN) بقرعة مختلفة وجزء من السيناريوهات.
+void marathon({int lane = 0}) {
+  final scenarios = lane == 0 ? _scenarios : (_scenarios / max(1, _lanes)).ceil();
+  final seedNow = (_seedArg != 0 ? _seedArg : DateTime.now().microsecondsSinceEpoch % 1000000 + 1) + lane * 7777;
   test(
-      'الماراثون: $_customers عميل × $_invPerCust فواتير × $_editsPerInv تعديل، '
-      'وفاتورة واحدة بين الأسماء: $_scenarios سيناريو، وباقي البرنامج بينها', () async {
+      'الماراثون${lane == 0 ? '' : ' — المسار $lane'}: $_customers عميل × $_invPerCust فواتير × $_editsPerInv تعديل، '
+      'وفاتورة واحدة بين الأسماء: $scenarios سيناريو، وباقي البرنامج بينها', () async {
     final sep = Platform.pathSeparator;
-    final out = Directory('test_results${sep}marathon').absolute..createSync(recursive: true);
+    final out = Directory('test_results${sep}${lane == 0 ? 'marathon' : 'marathon_lane$lane'}').absolute..createSync(recursive: true);
     final ckDir = Directory('${out.path}${sep}checkpoint');
     final ckOld = Directory('${out.path}${sep}checkpoint_old');
     final progress = File('${out.path}${sep}progress.txt');
@@ -432,8 +443,7 @@ void main() {
           for (final ext in const ['', '-wal', '-shm']) {
             final f = File('$_sourceDb$ext');
             if (!f.existsSync()) continue;
-            f.copySync('${devDir.path}${sep}debt_book.db$ext');
-            f.deleteSync();
+            f.copySync('${devDir.path}${sep}debt_book.db$ext'); // النسخة الوسيطة يحذفها ملف التشغيل بعد الانتهاء
           }
           m.notes.add('بدأ التشغيل من نسخة من قاعدة البرنامج (أُخذت والبرنامج مغلق)');
         }
@@ -450,6 +460,13 @@ void main() {
       Future<Map<String, Object?>> rest(String op, [Map<String, Object?> a = const {}]) => call('rest', op, a);
       Future<Map<String, Object?>> acct(String op, [Map<String, Object?> a = const {}]) => call('acct', op, a);
       Future<Map<String, Object?>> mara(String op, [Map<String, Object?> a = const {}]) => call('mara', op, a);
+
+      final tn = await call('mara', 'tune', {'cacheMb': _cacheMb, 'mmapMb': _mmapMb});
+      if (tn['ok'] != true) {
+        m.notes.add('تعذّر تكبير ذاكرة SQLite: ${tn['err']}');
+      } else {
+        print('⚡ ذاكرة SQLite: cache_size=${tn['cache']} mmap_size=${tn['mmap']}');
+      }
 
       String? ownerOf(String name) {
         for (final e in m.names.entries) {
@@ -1566,7 +1583,7 @@ void main() {
 
       const rates = [1310.0, 1325.0, 1290.0, 1305.0, 1340.0];
       final nc = m.custs.length;
-      for (var sc = m.scenario + 1; sc <= _scenarios; sc++) {
+      for (var sc = m.scenario + 1; sc <= scenarios; sc++) {
         rnd = Random(_mix(seed, sc));
         final s = m.main!;
         final round = (sc - 1) ~/ nc;
@@ -1612,13 +1629,13 @@ void main() {
         }
         if (sc % _worldEvery == 0) await world('ب$sc');
         m.scenario = sc;
-        if (sc % 50 == 0) progressLine('المرحلة الثانية: $sc/$_scenarios سيناريو');
-        if (sc % _checkEvery == 0 || sc == _scenarios) {
+        if (sc % 50 == 0) progressLine('المرحلة الثانية: $sc/$scenarios سيناريو');
+        if (sc % _checkEvery == 0 || sc == scenarios) {
           await deep('بعد السيناريو $sc');
           await fxCycle('بعد السيناريو $sc', rates[(sc ~/ _checkEvery) % rates.length]);
           await perfLine(sc);
         }
-        if (sc % _checkpointEvery == 0 && sc != _scenarios) {
+        if (sc % _checkpointEvery == 0 && sc != scenarios) {
           await align('بعد السيناريو $sc');
           await checkpoint();
         }
@@ -1632,7 +1649,7 @@ void main() {
         bad('سجل تعديلات الفاتورة الواحدة: ${finalHistory['unknown']} نسخة لا تُبنى بدقة (تظهر «غير معروفة»)');
       }
       final minV = m.custs.map((c) => m.visits[c] ?? 0).reduce(min);
-      if (_scenarios >= m.custs.length * 2 && minV == 0) bad('الفاتورة الواحدة لم تمر على كل الأسماء');
+      if (scenarios >= m.custs.length * 2 && minV == 0) bad('الفاتورة الواحدة لم تمر على كل الأسماء');
       await h.d(dev).call('shutdown', {'copyTo': dbOut.path}, const Duration(minutes: 30));
       if (!dbOut.existsSync()) bad('لم تُكتب نسخة القاعدة ${dbOut.path}');
       failed = m.problemCount > 0;
@@ -1643,9 +1660,9 @@ void main() {
       final keys = m.stats.keys.toList()..sort();
       final vis = [for (final c in m.custs) m.visits[c] ?? 0];
       final s = StringBuffer()
-        ..writeln('الماراثون — seed=$seed — ${failed ? 'FAIL' : 'PASS'} — ${(elapsed() / 3600).toStringAsFixed(2)} ساعة')
+        ..writeln('الماراثون${lane == 0 ? '' : ' — المسار $lane من $_lanes'} — seed=$seed — ${failed ? 'FAIL' : 'PASS'} — ${(elapsed() / 3600).toStringAsFixed(2)} ساعة')
         ..writeln('العملاء: ${m.custs.length} — فواتير المرحلة الأولى: ${m.custs.length * _invPerCust} × $_editsPerInv تعديل')
-        ..writeln('الفاتورة الواحدة ${m.mainNo ?? '؟'}: ${m.scenario}/$_scenarios سيناريو — '
+        ..writeln('الفاتورة الواحدة ${m.mainNo ?? '؟'}: ${m.scenario}/$scenarios سيناريو — '
             'مرت على الأسماء: أقل ${vis.isEmpty ? 0 : vis.reduce(min)} وأكثر ${vis.isEmpty ? 0 : vis.reduce(max)} مرة لكل اسم')
         ..writeln('حفظ فواتير: ${m.saves} — عمليات باقي البرنامج: ${m.worldOps}')
         ..writeln(finalHistory == null
