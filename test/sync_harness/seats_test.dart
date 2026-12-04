@@ -1811,7 +1811,7 @@ class _Run {
     var tick = 0;
     while (!allDone) {
       await Future<void>.delayed(const Duration(seconds: 1));
-      if (++tick % 10 == 0) progressLine();
+      if (++tick % 30 == 0) progressLine(); // كل نصف دقيقة
       if (m.scenarios >= next && !allDone) {
         final ck = m.scenarios >= nextCk;
         await barrier('عند ${m.scenarios} سيناريو', checkpointNow: ck);
@@ -1832,7 +1832,7 @@ class _Run {
       }
     }
     try {
-      print('⏸️ $lbl — كل الشاشات متوقفة، الفحص الشامل…');
+      progressLine('⏸️ الشاشات متوقفة للفحص الشامل ($lbl)');
       await deep(lbl);
       await align(lbl);
       await fxCycle(lbl);
@@ -1996,9 +1996,65 @@ class _Run {
     print('💾 نقطة حفظ عند ${m.scenarios} سيناريو');
   }
 
-  void progressLine() {
-    final line = 'سيناريوهات ${m.scenarios}/$_scenarios — حفظ ${m.saves} — عمليات أخرى ${m.ops} — '
-        'مشاكل ${m.problemCount} — ${(elapsed() / 3600).toStringAsFixed(1)} ساعة';
+  // ═══════════════════════ ⏳ العداد: النسبة والوقت المتبقي ═══════════════════════
+  //
+  // العمل كله = سيناريوهات الفواتير (شاشات 1–4) + خطة شاشات العملاء (إنشاء العميل + فواتيره
+  // + تعديلاتها). شاشات المخزون والمحاسبة والموردين تعمل بإيقاع الفواتير فلا تُحسب وحدها.
+  // الوقت المتبقي من سرعة آخر 15 دقيقة (لا من البداية): الحفظ يبطؤ مع طول سجل الفاتورة،
+  // فالسرعة القديمة تَعِد بأقل من الحقيقة.
+
+  final _samples = <List<int>>[]; // [ثانية، منجز]
+
+  int get _planTotal => m.plannedNames.length * (1 + _invPerCust * (1 + _editsPerInv));
+
+  int get _planDone {
+    var n = m.custs.length;
+    for (var k = 1; k <= _customerSeats; k++) {
+      final st = m.st(_sn(_invoiceSeats + k));
+      final invs = ((st['invs'] as List?) ?? const []).length;
+      n += st['planDone'] == true ? invs * (1 + _editsPerInv) : invs + ((st['qpos'] as num?) ?? 0).toInt();
+    }
+    return min(n, _planTotal);
+  }
+
+  static String _hm(int sec) {
+    final h = sec ~/ 3600, mi = (sec % 3600) ~/ 60;
+    return h > 0 ? '$h س $mi د' : '$mi د';
+  }
+
+  void progressLine([String? phase]) {
+    final total = _scenarios + _planTotal;
+    final done = min(total, m.scenarios + _planDone);
+    final pct = total == 0 ? 0.0 : done * 100 / total;
+    final now = elapsed();
+    _samples.add([now, done]);
+    while (_samples.length > 2 && now - _samples.first[0] > 900) {
+      _samples.removeAt(0);
+    }
+    final span = now - _samples.first[0];
+    final got = done - _samples.first[1];
+    final String eta;
+    if (done >= total) {
+      eta = 'بقي الفحص الأخير وسجل التعديلات';
+    } else if (span < 120 || got <= 0) {
+      eta = 'الوقت المتبقي يُحسب بعد دقيقتين من العمل…';
+    } else {
+      eta = 'متبقٍ تقريباً ${_hm(((total - done) * span / got).round())} (بسرعة آخر ${_hm(span)})';
+    }
+    const width = 30;
+    final filled = (pct / 100 * width).floor().clamp(0, width).toInt();
+    final bar = '${'█' * filled}${'░' * (width - filled)}';
+    final stage = phase ??
+        (!m.custReady
+            ? 'إنشاء العملاء'
+            : invoiceLeft > 0
+                ? 'الشاشات تعمل'
+                : planLeft > 0
+                    ? 'إكمال فواتير العملاء'
+                    : 'الفحص الأخير');
+    final line = '[$bar] ${pct.toStringAsFixed(1)}% — $stage — مضى ${_hm(now)} — $eta\n'
+        '    الفواتير: ${m.scenarios}/$_scenarios سيناريو — العملاء: $_planDone/$_planTotal — '
+        'حفظ ${m.saves} — عمليات أخرى ${m.ops} — مشاكل ${m.problemCount}';
     try {
       progressFile.writeAsStringSync(line);
     } catch (_) {}
@@ -2179,6 +2235,7 @@ void main() {
       await run.go();
       // النهاية: فحص أخير، وسجل تعديلات كل فاتورة من فواتير الشاشات 1–4
       await run.barrier('النهاية');
+      run.progressLine('100% — قراءة سجل تعديلات الفواتير الأربع ثم نسخ القاعدة (قد يأخذ دقائق)');
       for (var i = 1; i <= _invoiceSeats; i++) {
         final s = m.screens[_sn(i)];
         if (s?.inv == null) continue;
