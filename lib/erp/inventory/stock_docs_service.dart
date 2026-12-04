@@ -8,7 +8,10 @@
 //   فرق قيمة المخزون ↔ الحساب المقابل (تالف/هدايا، فروقات جرد، أرصدة افتتاحية،
 //   مصاريف صناعية محمّلة...). الإلغاء = حركات عكسية + حذف القيد.
 
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+
 import '../../accounting/ledger.dart';
+import '../../services/avco_cost_adjust.dart';
 import '../../services/database_service.dart';
 import '../activity/activity_log.dart';
 import '../erp_common.dart';
@@ -49,6 +52,10 @@ class StockDocsService {
     double overheadAmount = 0,
     int? overheadAccountId,
     bool allowNegative = false,
+    // 💰 إدخال/أول مدة/إخراج من شاشة المستندات: يُعدَّل متوسط الكلفة بكلفة السطر نفسها
+    // حتى تبقى (الرصيد × الكلفة) مساوية لحساب المخزون في الدفتر. افتراضياً مُطفأ لأن
+    // مكتب الضمان يعدّل المتوسط بنفسه قبل إنشاء سند الإخراج.
+    bool adjustAvgCost = false,
   }) async {
     final valid = lines.where((l) => l.baseQty.abs() > 1e-9).toList();
     if (valid.isEmpty) throw ErpException('أضف مادة واحدة على الأقل بكمية غير صفرية');
@@ -123,6 +130,9 @@ class StockDocsService {
         final wid = l.warehouseId ?? warehouseId;
         final lineCost = roundMoney(l.baseQty.abs() * l.unitCost);
         total += l.baseQty > 0 ? lineCost : -lineCost;
+        if (adjustAvgCost && (docType == 'in' || docType == 'opening' || docType == 'out')) {
+          await _avgForLine(txn, l.productId, l.baseQty, l.unitCost);
+        }
         final mv = await ErpStock.move(txn,
             productId: l.productId,
             baseDelta: l.baseQty,
@@ -149,17 +159,40 @@ class StockDocsService {
     return docId;
   }
 
+  /// متوسط الكلفة لسطر يدخل (+) أو يخرج (−) بكلفة [unitCost] — قبل حركة الكمية.
+  /// الإدخال على مادة كلفتها صفر لا يُخلط بالمتوسط (تتولاه «اعتماد الكلفة» كما كان).
+  static Future<void> _avgForLine(DatabaseExecutor txn, int productId, double baseQty, double unitCost) async {
+    if (baseQty > 0) {
+      if (unitCost <= 0) return;
+      final c = await AvcoCostAdjust.current(txn, productId);
+      if (c == null || c.cost <= 0) return;
+      await AvcoCostAdjust.addAt(txn, productId, qty: baseQty, unitCost: unitCost);
+    } else if (baseQty < 0) {
+      await AvcoCostAdjust.removeAt(txn, productId, qty: -baseQty, unitCost: unitCost);
+    }
+  }
+
   /// إلغاء مستند: حركات عكسية لكل سطر، والقيد يُحذف في الترحيل التالي.
-  Future<void> voidDoc(int id, {String? reason}) async {
+  /// [adjustAvgCost]: يعكس أثر سند إدخال/أول مدة/إخراج على متوسط الكلفة بكلفة سطوره.
+  Future<void> voidDoc(int id, {String? reason, bool adjustAvgCost = false}) async {
     final db = await erpDb();
     final h = await db.query('stock_docs', where: 'id = ?', whereArgs: [id], limit: 1);
     if (h.isEmpty) throw ErpException('المستند غير موجود');
     if (h.first['status'] != 'posted') throw ErpException('المستند ملغى مسبقاً');
     await PeriodLock.assertOpen(parseDate(h.first['doc_date']));
+    final type = '${h.first['doc_type']}';
     await db.transaction((txn) async {
+      // 🔒 «حجز» الإلغاء ذرياً: نقرتان متتاليتان لا تعكسان الحركات مرتين.
+      final claimed = await txn.rawUpdate(
+          "UPDATE stock_docs SET status = 'void' WHERE id = ? AND status = 'posted'", [id]);
+      if (claimed == 0) throw ErpException('المستند ملغى مسبقاً');
       final items = await txn.query('stock_doc_items', where: 'doc_id = ?', whereArgs: [id]);
       for (final it in items) {
         if (it['movement_uuid'] == null) continue;
+        if (adjustAvgCost && (type == 'in' || type == 'opening' || type == 'out')) {
+          // عكس السطر: ما دخل يخرج بكلفته، وما خرج يعود بكلفته
+          await _avgForLine(txn, it['product_id'] as int, -d0(it['base_qty']), d0(it['unit_cost']));
+        }
         await ErpStock.move(txn,
             productId: it['product_id'] as int,
             baseDelta: -d0(it['base_qty']),
@@ -277,10 +310,31 @@ class StockDocsService {
     await db.update('stock_count_items', {'counted_qty': qty}, where: 'id = ?', whereArgs: [itemId]);
   }
 
+  /// زيادة المعدود ذرياً (مسح باركود متتالٍ سريع لا يضيع فيه عدّ). يعيد القيمة الجديدة.
+  Future<double> addCounted(int itemId, double delta) async {
+    final db = await erpDb();
+    await db.rawUpdate(
+        'UPDATE stock_count_items SET counted_qty = COALESCE(counted_qty, 0) + ? WHERE id = ?', [delta, itemId]);
+    final r = await db.query('stock_count_items', columns: ['counted_qty'], where: 'id = ?', whereArgs: [itemId], limit: 1);
+    return r.isEmpty ? 0 : d0(r.first['counted_qty']);
+  }
+
+  /// جلسات قيد الاعتماد الآن (نقرتان متتاليتان لا تُنشئان مستندي تسوية).
+  static final Set<int> _approving = {};
+
   /// اعتماد الجرد: الفرق بين المعدود والكمية **الحالية** (لا كمية اللقطة، حتى لا
   /// تُحسب مبيعات أثناء الجرد مرتين) يُسجَّل مستند «تسوية جرد».
   /// يعيد معرّف مستند التسوية (أو null إن لم توجد فروقات).
   Future<int?> approveCount(int countId) async {
+    if (!_approving.add(countId)) throw ErpException('الجلسة قيد الاعتماد الآن');
+    try {
+      return await _approveCount(countId);
+    } finally {
+      _approving.remove(countId);
+    }
+  }
+
+  Future<int?> _approveCount(int countId) async {
     final db = await erpDb();
     final c = await db.query('stock_counts', where: 'id = ?', whereArgs: [countId], limit: 1);
     if (c.isEmpty) throw ErpException('الجلسة غير موجودة');

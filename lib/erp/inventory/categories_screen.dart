@@ -265,15 +265,28 @@ class _CategoriesScreenState extends State<CategoriesScreen> with SingleTickerPr
     }, 'نُقلت المواد');
   }
 
+  /// 🔄 تفاصيل المادة تُرفع للأجهزة الأخرى مع المادة نفسها — فتُلمَس المادة بعد تعديلها
+  /// (كما تفعل بطاقة المادة)، وإلا بقي التفعيل/الإخفاء/الرمز على هذا الجهاز وحده.
+  Future<void> _touchProduct(int id) async {
+    final dbs = DatabaseService();
+    final p = await dbs.getProductById(id);
+    if (p != null) await dbs.updateProduct(p.copyWith(lastModifiedAt: DateTime.now()));
+  }
+
   Future<void> _setActive(bool active) async {
     final svc = ItemCardService();
-    await _bulk((id) => svc.saveDetails(id, {'is_active': active ? 1 : 0}), active ? 'فُعِّلت المواد' : 'أُوقفت المواد');
+    await _bulk((id) async {
+      await svc.saveDetails(id, {'is_active': active ? 1 : 0});
+      await _touchProduct(id);
+    }, active ? 'فُعِّلت المواد' : 'أُوقفت المواد');
   }
 
   Future<void> _setHidden(bool hidden) async {
     final svc = ItemCardService();
-    await _bulk((id) => svc.saveDetails(id, {'min_role': hidden ? 'admin' : null}),
-        hidden ? 'أُخفيت عن الموظفين' : 'أُظهرت للجميع');
+    await _bulk((id) async {
+      await svc.saveDetails(id, {'min_role': hidden ? 'admin' : null});
+      await _touchProduct(id);
+    }, hidden ? 'أُخفيت عن الموظفين' : 'أُظهرت للجميع');
   }
 
   Future<void> _autoCodes() async {
@@ -283,6 +296,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> with SingleTickerPr
       final c = (d['item_code'] as String?)?.trim() ?? '';
       if (c.isNotEmpty) return;
       await svc.saveDetails(id, {'item_code': await svc.suggestCode()});
+      await _touchProduct(id);
     }, 'رُمِّزت المواد');
   }
 

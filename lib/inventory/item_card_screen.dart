@@ -30,6 +30,7 @@ import '../models/app_user.dart';
 import '../org/org_service.dart';
 import '../services/auth_service.dart';
 import '../services/database_service.dart';
+import '../services/save_lock.dart'; // 🔒 قفل الحفظ
 import 'item_card_editor_screen.dart';
 import 'product_delete.dart';
 import 'product_lookup.dart';
@@ -46,7 +47,9 @@ const Map<String, String> itemTypeLabels = {
 class ItemCardService {
   Future<Database> get _db => DatabaseService().database;
 
-  Future<List<Map<String, Object?>>> search(String q, {int? categoryId, String? filter}) async {
+  /// [sort]: name | price_desc | price_asc | stock_asc — يُرتَّب في القاعدة قبل حدّ الـ400
+  /// (الترتيب بعد الحد كان يُسقط مثلاً أقل المواد مخزوناً إن لم تكن ضمن أول 400 اسماً).
+  Future<List<Map<String, Object?>>> search(String q, {int? categoryId, String? filter, String sort = 'name'}) async {
     final db = await _db;
     final where = <String>['COALESCE(p.is_deleted, 0) = 0'];
     final args = <Object?>[];
@@ -88,7 +91,12 @@ class ItemCardService {
       FROM products p LEFT JOIN product_details d ON d.product_id = p.id
       LEFT JOIN categories c ON c.id = p.category_id
       WHERE ${where.join(' AND ')}
-      ORDER BY p.name LIMIT 400
+      ORDER BY ${switch (sort) {
+          'price_desc' => '(CASE WHEN p.price1 > 0 THEN p.price1 ELSE p.unit_price END) DESC, p.name',
+          'price_asc' => '(CASE WHEN p.price1 > 0 THEN p.price1 ELSE p.unit_price END) ASC, p.name',
+          'stock_asc' => 'COALESCE(p.stock_quantity, 0) ASC, p.name',
+          _ => 'p.name',
+        }} LIMIT 400
     ''', args);
   }
 
@@ -295,17 +303,9 @@ class _ItemCardsListScreenState extends State<ItemCardsListScreen> {
 
   Future<void> _load() async {
     final my = ++_seq;
-    final r = await _svc.search(_q, categoryId: _cat, filter: _filter);
+    final r = await _svc.search(_q, categoryId: _cat, filter: _filter, sort: _sort);
     if (!mounted || my != _seq) return;
     final rows = [...r];
-    switch (_sort) {
-      case 'price_desc':
-        rows.sort((a, b) => d0(b['unit_price']).compareTo(d0(a['unit_price'])));
-      case 'price_asc':
-        rows.sort((a, b) => d0(a['unit_price']).compareTo(d0(b['unit_price'])));
-      case 'stock_asc':
-        rows.sort((a, b) => d0(a['stock_quantity']).compareTo(d0(b['stock_quantity'])));
-    }
     setState(() {
       _rows = rows;
       _loading = false;
@@ -776,6 +776,13 @@ class _ItemCardScreenState extends State<ItemCardScreen> with SingleTickerProvid
   void dispose() {
     _codeKeyboard.dispose();
     _codeFocus.dispose();
+    _tabs.dispose();
+    for (final c in _c.values) {
+      c.dispose();
+    }
+    for (final c in _price) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -874,7 +881,13 @@ class _ItemCardScreenState extends State<ItemCardScreen> with SingleTickerProvid
     });
   }
 
+  // 🔒 نقرتان سريعتان لا تحفظان مرتين (ولا تسجّلان تغيير السعر مرتين)
   Future<void> _save() async {
+    if (_saving) return;
+    await SaveLock.run(() => _saveUnlocked());
+  }
+
+  Future<void> _saveUnlocked() async {
     if (!requirePermission(context, AppPermissions.itemCard)) return;
     setState(() => _saving = true);
     try {
@@ -919,10 +932,18 @@ class _ItemCardScreenState extends State<ItemCardScreen> with SingleTickerProvid
         }
       }
       // 🔄 تغيّرت التفاصيل فقط: نلمس وقت تعديل المادة لتُرفع بطاقتها للفروع
-      // (updateProduct لا يغيّر الكمية ولا المعرّف)
-      if (!uploaded) {
-        final prod = await dbs.getProductById(widget.productId);
-        if (prod != null) await dbs.updateProduct(prod.copyWith(lastModifiedAt: DateTime.now()));
+      // (updateProduct لا يغيّر الكمية ولا المعرّف). وتغيّر «خدمة ⇄ مخزنية» يُكتب في
+      // نوع المادة نفسه كما في محرر البطاقة (الفاتورة والمخزون يقرآنه من هناك).
+      final prod = await dbs.getProductById(widget.productId);
+      if (prod != null) {
+        final wantType = _itemType == 'service' ? 'service' : 'storable';
+        final typeChanged = (prod.productType == 'service') != (wantType == 'service');
+        if (typeChanged || !uploaded) {
+          await dbs.updateProduct(prod.copyWith(
+            productType: typeChanged ? wantType : null,
+            lastModifiedAt: DateTime.now(),
+          ));
+        }
       }
       if (mounted) showOk(context, 'حُفظت بطاقة المادة');
       await _load();
@@ -1498,7 +1519,7 @@ class _ItemCardScreenState extends State<ItemCardScreen> with SingleTickerProvid
                 ),
               ),
             if ((p['barcode'] == null || '${p['barcode']}'.isEmpty) && _barcodes.isEmpty)
-              const EmptyState('لا يوجد باركود — يمكن طباعة ملصق برقم المادة', icon: Icons.qr_code_scanner),
+              const EmptyState('لا يوجد باركود — «ملصق باركود» يولّد باركوداً داخلياً ويحفظه ثم يطبعه', icon: Icons.qr_code_scanner),
           ]),
         ),
       ]);

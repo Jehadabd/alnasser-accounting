@@ -32,6 +32,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../accounting/screens/acc_ui.dart' show showError, showOk, requirePermission;
 import '../erp/erp_common.dart' show parseMoney, erpDb, confirmDialog, d0;
 import '../erp/inventory/barcode_labels.dart';
+import '../erp/inventory/internal_barcode_service.dart'; // 🏷️ باركود داخلي
 import '../erp/inventory/usd_cost_service.dart' show UsdCostService;
 import '../erp/inventory/price_tools.dart' show PriceTools, priceFieldNames, roundToStep;
 import '../models/app_user.dart';
@@ -895,6 +896,20 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
         if (!ok) return;
       }
     }
+    // 📐 تغيير الوحدة الأساسية أو مستويات الوحدات لمادة لها رصيد أو حركات سابقة:
+    // الكميات والحركات القديمة محفوظة بالوحدة الأساسية القديمة ونسبها — تنبيه قبل الحفظ.
+    if (!isNew && (changed.contains('unit') || changed.contains('unit_hierarchy')) && await _hasStockOrHistory(_id!)) {
+      if (!mounted) return;
+      final ok = await confirmDialog(
+          context,
+          'تغيير وحدات مادة لها حركات',
+          'لهذه المادة رصيد أو حركات سابقة مسجّلة بالوحدات الحالية.\n'
+              'تغيير الوحدة الأساسية أو نسب الوحدات لا يحوّل الرصيد ولا الحركات القديمة، '
+              'وقد تظهر الكميات والكلفة بغير معناها. الأسلم: أضف وحدة جديدة دون تغيير الأساس.',
+          ok: 'حفظ رغم ذلك',
+          color: _C.orange);
+      if (!ok) return;
+    }
     // باركود مستعمل لمادة أخرى؟
     final bc = v['barcode'] as String?;
     if (bc != null && (isNew || changed.contains('barcode'))) {
@@ -925,6 +940,64 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// هل للمادة رصيد أو حركات (مخزون/بيع/شراء)؟ عند الشك: نعم (التنبيه أسلم).
+  Future<bool> _hasStockOrHistory(int id) async {
+    try {
+      final db = await erpDb();
+      final r = await db.rawQuery('''
+        SELECT (ABS(COALESCE(p.stock_quantity, 0)) > 1e-9
+             OR EXISTS (SELECT 1 FROM stock_movements m WHERE m.product_sync_uuid = p.sync_uuid)
+             OR EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.product_id = p.id)
+             OR EXISTS (SELECT 1 FROM purchase_invoice_items pi WHERE pi.product_id = p.id)) AS h
+        FROM products p WHERE p.id = ?''', [id]);
+      return r.isEmpty ? false : ((r.first['h'] as num?) ?? 0) != 0;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// يُطبع ملصق المادة بعد حفظها (زر «توليد وطباعة باركود»).
+  bool _printOnSave = false;
+
+  /// 🏷️ «توليد وطباعة باركود»: مادة بلا باركود ⇒ يُولَّد لها باركود داخلي (EAN-13 من نطاق
+  /// المتجر 29…، لا يصطدم بباركود مصنع)، ثم تُحفظ البطاقة ويُطبع الملصق. الباركود يبقى
+  /// في المادة فيقرؤه الكاشير والجرد وفاتورة الشراء فوراً (كما في Odoo وSquare).
+  Future<void> _generateAndPrint() async {
+    if (_saving || _loading || SaveLock.isBusy) return;
+    if (_barcode.text.trim().isEmpty) {
+      try {
+        final code = await InternalBarcodeService.generate();
+        if (!mounted) return;
+        setState(() {
+          _barcode.text = code;
+          _barcode.selection = TextSelection.collapsed(offset: code.length);
+        });
+      } catch (e) {
+        if (mounted) showError(context, 'تعذّر توليد الباركود: $e');
+        return;
+      }
+    }
+    if (_isNew || _hasChanges) {
+      // الحفظ أولاً (بكل تحققاته)، والملصق يُطبع داخل مسار الحفظ بعد نجاحه
+      _printOnSave = true;
+      try {
+        await _save();
+      } finally {
+        _printOnSave = false;
+      }
+      return;
+    }
+    final id = _id;
+    if (id != null) await BarcodeLabels.printForProducts(context, [id]);
+  }
+
+  /// بعد حفظ ناجح: ملصق المادة إن طُلب (لا يوقف الحفظ إن أُلغيت الطباعة).
+  Future<void> _printAfterSave(int id) async {
+    if (!_printOnSave || !mounted) return;
+    _printOnSave = false;
+    await BarcodeLabels.printForProducts(context, [id]);
   }
 
   Future<void> _insertNew(Map<String, Object?> v, List<Map<String, dynamic>> levels) async {
@@ -971,6 +1044,8 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
     }
     notes.addAll(await _flushBarcodes(id));
     _savedCount++;
+    if (!mounted) return;
+    await _printAfterSave(id); // 🏷️ قبل الرجوع للفاتورة أو فتح بطاقة جديدة
     if (!mounted) return;
     // 🧾 من فاتورة الشراء: الرجوع برقم المادة لتُضاف إلى الفاتورة
     if (widget.quickForPurchase) {
@@ -1057,6 +1132,7 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
     if (!mounted) return;
     await _open(id);
     if (mounted) showOk(context, notes.isEmpty ? 'حُفظت التعديلات' : 'حُفظت التعديلات — ${notes.join('، ')}');
+    await _printAfterSave(id);
   }
 
   // ═══════════════════════════ التنقل ═══════════════════════════
@@ -1494,7 +1570,16 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
         ],
         (v) => setState(() => _categoryId = v),
       ),
-      _field('الباركود', _barcode, hint: 'امسح أو اكتب', suffix: _scanSuffix(_barcode)),
+      _field('الباركود', _barcode,
+          hint: 'امسح أو اكتب',
+          suffix: Row(mainAxisSize: MainAxisSize.min, children: [
+            _scanSuffix(_barcode),
+            IconButton(
+              tooltip: 'توليد وطباعة باركود (للمادة التي لا باركود لها) — يُحفظ في المادة تلقائياً',
+              icon: const Icon(Icons.new_label_outlined, size: 20, color: _C.prices),
+              onPressed: (_saving || _loading) ? null : _generateAndPrint,
+            ),
+          ])),
     ];
     final stats = _isNew ? <Widget>[] : _heroStats();
     return Container(
@@ -2232,8 +2317,8 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
         tb(Icons.timeline_rounded, 'حركة المادة', _openExtended,
             color: _C.stock, tip: 'البطاقة الموسّعة: حركة المادة وفواتيرها وأرصدتها عبر الزمن'),
         const SizedBox(width: 8),
-        tb(Icons.qr_code_2_rounded, 'ملصق باركود', () => BarcodeLabels.printForProducts(context, [_id!]),
-            color: _C.prices, tip: 'طباعة ملصق باركود لهذه المادة'),
+        tb(Icons.qr_code_2_rounded, 'ملصق باركود', _generateAndPrint,
+            color: _C.prices, tip: 'طباعة ملصق باركود لهذه المادة (بلا باركود: يُولَّد ويُحفظ أولاً)'),
       ],
     ];
     final right = <Widget>[

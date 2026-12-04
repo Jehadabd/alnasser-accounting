@@ -188,21 +188,44 @@ class PriceTools {
   }
 
   /// التراجع عن دفعة: يعيد كل سعر إلى قيمته قبل الدفعة (إن لم يتغير بعدها).
-  Future<int> undoBatch(int batch) async {
+  Future<int> undoBatch(int batch) async => (await undoBatchDetailed(batch)).restored;
+
+  /// التراجع عن دفعة: يعود السعر لقيمته السابقة **فقط إن لم يتغيّر بعد الدفعة**
+  /// (السعر الحالي = ما وضعته الدفعة). سعر عُدِّل لاحقاً يُترك ويُعدّ «متخطّى»
+  /// حتى لا يمحو التراجعُ تعديلاً أحدث.
+  Future<({int restored, int skipped})> undoBatchDetailed(int batch) async {
     final db = await erpDb();
-    final rows = await db.query('price_change_log', where: 'batch_no = ?', whereArgs: [batch]);
-    final byProduct = <int, Map<int, double>>{};
+    final rows = await db.query('price_change_log', where: 'batch_no = ?', whereArgs: [batch], orderBy: 'id');
+    // مستوى ⇒ (القديم، الجديد) — إن تكرر السطر نفسه في الدفعة: القديم من أوله والجديد من آخره
+    final byProduct = <int, Map<int, ({double old, double neu})>>{};
     for (final r in rows) {
       final level = int.tryParse(((r['field'] as String?) ?? 'price1').replaceAll('price', '')) ?? 1;
-      byProduct.putIfAbsent(r['product_id'] as int, () => {})[level] = d0(r['old_value']);
+      final m = byProduct.putIfAbsent(r['product_id'] as int, () => {});
+      final prev = m[level];
+      m[level] = (old: prev?.old ?? d0(r['old_value']), neu: d0(r['new_value']));
     }
+    final dbs = DatabaseService();
     final newBatch = await _nextBatch();
-    var n = 0;
+    var n = 0, skipped = 0;
     for (final e in byProduct.entries) {
-      n += await applyPrices(e.key, e.value, batchNo: newBatch);
+      final p = await dbs.getProductById(e.key);
+      if (p == null || p.isDeleted) {
+        skipped += e.value.length;
+        continue;
+      }
+      final revert = <int, double>{};
+      e.value.forEach((level, v) {
+        if ((priceOf(p, level) - v.neu).abs() < kMoneyEpsilon) {
+          revert[level] = v.old;
+        } else {
+          skipped++;
+        }
+      });
+      if (revert.isNotEmpty) n += await applyPrices(e.key, revert, batchNo: newBatch);
     }
-    ActivityLog.log('تعديل', 'أدوات الأسعار', 'تراجع عن دفعة الأسعار #$batch ($n سعراً)');
-    return n;
+    ActivityLog.log('تعديل', 'أدوات الأسعار',
+        'تراجع عن دفعة الأسعار #$batch ($n سعراً${skipped > 0 ? '، تُرك $skipped سعراً عُدِّل بعدها' : ''})');
+    return (restored: n, skipped: skipped);
   }
 
   Future<List<Map<String, Object?>>> batches() async {

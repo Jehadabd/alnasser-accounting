@@ -7,10 +7,12 @@
 import 'package:flutter/material.dart';
 
 import '../../accounting/screens/acc_ui.dart';
+import '../../services/barcode/scan_lookup.dart';
 import '../erp_common.dart';
 import '../erp_ui.dart';
 import '../pickers.dart';
 import '../report_export.dart';
+import '../stock_helpers.dart';
 import 'stock_docs_screen.dart';
 import 'stock_docs_service.dart';
 
@@ -288,7 +290,14 @@ class _StockCountEditorScreenState extends State<StockCountEditorScreen> {
     if (!_draft) return;
     double? v;
     if (add != 0) {
-      v = (r['counted_qty'] == null ? 0 : d0(r['counted_qty'])) + add;
+      // ➕ زيادة ذرية في القاعدة (لا تُبنى على قيمة معروضة قد تكون قديمة)
+      if (add < 0 && (r['counted_qty'] == null ? 0 : d0(r['counted_qty'])) + add < 0) {
+        if (mounted) showError(context, 'الكمية لا تكون سالبة');
+        return;
+      }
+      await _svc.addCounted(r['id'] as int, add);
+      await _load();
+      return;
     } else {
       v = await askNumber(context, 'الكمية المعدودة — ${r['product_name']}',
           initial: r['counted_qty'] == null ? null : d0(r['counted_qty']));
@@ -302,11 +311,25 @@ class _StockCountEditorScreenState extends State<StockCountEditorScreen> {
     await _load();
   }
 
-  Future<void> _onScan(String code) async {
+  /// المسحات تُنفَّذ بالتتابع (القارئ السريع يرسل رموزاً متلاحقة) فلا يضيع عدّ.
+  Future<void> _scanChain = Future.value();
+
+  void _onScan(String code) {
     final c = code.trim();
     _scan.clear();
     _scanFocus.requestFocus();
     if (c.isEmpty) return;
+    _scanChain = _scanChain.then((_) async {
+      try {
+        await _scanOne(c);
+      } catch (e) {
+        if (mounted) showError(context, e);
+      }
+    });
+  }
+
+  Future<void> _scanOne(String c) async {
+    if (!mounted || !_draft) return;
     Map<String, Object?>? hit;
     for (final r in _items) {
       if ('${r['barcode'] ?? ''}' == c) {
@@ -315,15 +338,17 @@ class _StockCountEditorScreenState extends State<StockCountEditorScreen> {
       }
     }
     if (hit == null) {
+      // باركود إضافي، رمز المادة، أو صيغة UPC/EAN للرمز نفسه — كما يقرأ الكاشير
       final db = await erpDb();
-      final extra = await db.query('product_barcodes', columns: ['product_id'], where: 'barcode = ?', whereArgs: [c], limit: 1);
-      if (extra.isNotEmpty) {
+      final ids = await ScanLookup.ids(db, c, isAdmin: true);
+      for (final id in ids) {
         for (final r in _items) {
-          if (r['product_id'] == extra.first['product_id']) {
+          if (r['product_id'] == id) {
             hit = r;
             break;
           }
         }
+        if (hit != null) break;
       }
     }
     if (hit == null) {
@@ -382,12 +407,24 @@ class _StockCountEditorScreenState extends State<StockCountEditorScreen> {
 
   Future<void> _fillSystem() async {
     final ok = await confirmDialog(context, 'تعبئة غير المعدود',
-        'تعبئة المواد غير المعدودة بكمية النظام (أي بلا فرق)؟ مفيد عند جرد جزء من المواد فقط.');
-    if (!ok) return;
-    for (final r in _items.where((r) => r['counted_qty'] == null)) {
-      await _svc.setCounted(r['id'] as int, d0(r['system_qty']));
+        'تعبئة المواد غير المعدودة بكميتها الحالية في النظام (أي بلا فرق)؟ مفيد عند جرد جزء من المواد فقط.');
+    if (!ok || _busy) return;
+    setState(() => _busy = true);
+    try {
+      // ⚖️ الكمية الحالية لا كمية اللقطة: الاعتماد يقارن بالحالية، فلو بيع شيء أثناء الجرد
+      // لظهر «فرق» وهمي يعيد المباع إلى المخزون.
+      final db = await erpDb();
+      final wid = _h?['warehouse_id'] as int?;
+      for (final r in _items.where((r) => r['counted_qty'] == null)) {
+        final now = await ErpStock.available(db, r['product_id'] as int, warehouseId: wid);
+        await _svc.setCounted(r['id'] as int, now); // = الحالية تماماً (ولو سالبة) ⇒ لا فرق
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    await _load();
   }
 
   @override

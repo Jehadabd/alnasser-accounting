@@ -104,34 +104,41 @@ class VariantStore {
         continue;
       }
       final now = DateTime.now();
-      final id = await _svc.insertProduct(Product(
-        name: name,
-        unit: base.unit,
-        unitPrice: base.unitPrice,
-        costPrice: base.costPrice,
-        piecesPerUnit: base.piecesPerUnit,
-        lengthPerUnit: base.lengthPerUnit,
-        price1: base.price1,
-        price2: base.price2,
-        price3: base.price3,
-        price4: base.price4,
-        price5: base.price5,
-        price6: base.price6,
-        unitHierarchy: base.unitHierarchy,
-        unitCosts: base.unitCosts,
-        createdAt: now,
-        lastModifiedAt: now,
-        categoryId: base.categoryId,
-        isWeighable: base.isWeighable,
-        baseWeight: base.baseWeight,
-        weightUnit: base.weightUnit,
-        hasExpiry: base.hasExpiry,
-        productType: base.productType,
-        invoicePolicy: base.invoicePolicy,
-        alertQuantity: base.alertQuantity,
-        alertUnit: base.alertUnit,
-        stockQuantity: 0,
-      ));
+      final int id;
+      try {
+        id = await _svc.insertProduct(Product(
+          name: name,
+          unit: base.unit,
+          unitPrice: base.unitPrice,
+          costPrice: base.costPrice,
+          piecesPerUnit: base.piecesPerUnit,
+          lengthPerUnit: base.lengthPerUnit,
+          price1: base.price1,
+          price2: base.price2,
+          price3: base.price3,
+          price4: base.price4,
+          price5: base.price5,
+          price6: base.price6,
+          unitHierarchy: base.unitHierarchy,
+          unitCosts: base.unitCosts,
+          createdAt: now,
+          lastModifiedAt: now,
+          categoryId: base.categoryId,
+          isWeighable: base.isWeighable,
+          baseWeight: base.baseWeight,
+          weightUnit: base.weightUnit,
+          hasExpiry: base.hasExpiry,
+          productType: base.productType,
+          invoicePolicy: base.invoicePolicy,
+          alertQuantity: base.alertQuantity,
+          alertUnit: base.alertUnit,
+          stockQuantity: 0,
+        ));
+      } on DuplicateProductNameException {
+        // اسم مطابق بعد التوحيد (مسافات/همزات) أو لمادة محذوفة — يُتخطّى ولا يُوقف بقية المتغيّرات
+        skipped.add(name);
+        continue;
+      }
       await db.insert('product_family_members', {'family_id': famId, 'product_id': id, 'attrs': jsonEncode(c)},
           conflictAlgorithm: ConflictAlgorithm.ignore);
       created++;

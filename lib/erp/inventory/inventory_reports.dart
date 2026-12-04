@@ -278,7 +278,7 @@ class InventoryReports {
           hit = (customMin != null && stock < customMin) || (customMax != null && stock > customMax);
           break;
         case 'zero':
-          hit = stock.abs() < 1e-9;
+          hit = stock <= 1e-9; // نافدة = صفر أو سالب (كبطاقة «نافدة» في لوحة المخزون)
           break;
         default: // below_min / reorder
           hit = min != null && min > 0 && avail <= min;

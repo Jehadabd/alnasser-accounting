@@ -5,6 +5,8 @@
 //   • قائمة أسعار PDF بمستويات الأسعار المطلوبة.
 // لا تغيّر أي بيانات مالية. تسجّل فقط السعر المطبوع على كل ملصق (label_prints)
 // لقائمة «ملصقات تحتاج إعادة طباعة».
+// 🏷️ مادة بلا باركود ولا رمز: يُولَّد لها باركود داخلي (EAN-13 من نطاق المتجر 29…)
+// ويُحفظ فيها تلقائياً قبل الطباعة — فالملصق المطبوع يُقرأ عند الكاشير والجرد فوراً.
 
 import 'dart:typed_data';
 
@@ -17,6 +19,7 @@ import '../../accounting/screens/acc_ui.dart';
 import '../erp_common.dart';
 import '../report_export.dart';
 import '../stock_helpers.dart';
+import 'internal_barcode_service.dart';
 import 'label_reprint.dart';
 
 class LabelOptions {
@@ -87,9 +90,18 @@ class BarcodeLabels {
     try {
       final db = await erpDb();
       final items = <ProductLite>[];
+      var generated = 0;
       for (final id in productIds) {
-        final p = await ErpStock.byId(db, id);
-        if (p != null) items.add(p);
+        var p = await ErpStock.byId(db, id);
+        if (p == null) continue;
+        if ((p.barcode ?? '').trim().isEmpty && (p.itemCode ?? '').trim().isEmpty) {
+          final code = await InternalBarcodeService.ensureFor(id);
+          if (code != null) {
+            generated++;
+            p = await ErpStock.byId(db, id) ?? p;
+          }
+        }
+        items.add(p);
       }
       if (items.isEmpty) {
         if (context.mounted) showError(context, 'لا توجد مواد للطباعة');
@@ -98,6 +110,9 @@ class BarcodeLabels {
       final bytes = await _labelsPdf(items, opts);
       // 🏷️ السعر الذي طُبع على كل ملصق (لا يرمي ولا يوقف الطباعة)
       if (opts.showPrice) await LabelReprint.record(db, items, opts.priceLevel);
+      if (generated > 0 && context.mounted) {
+        showOk(context, 'وُلِّد باركود داخلي وحُفظ لـ ${fmtQty(generated)} مادة');
+      }
       if (context.mounted) await ReportExport.openPdf(context, bytes, 'ملصقات باركود');
     } catch (e) {
       if (context.mounted) showError(context, 'تعذّرت طباعة الملصقات: $e');

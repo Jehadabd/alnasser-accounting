@@ -102,6 +102,7 @@ class MarginAlert {
     final out = <MarginRow>[];
     final m = (minPct.clamp(0, 95)) / 100;
     for (final p in products) {
+      if (p.isDeleted) continue; // المادة المحذوفة لا تُعرض ولا يُقترح تعديل سعرها
       final cost = p.costPrice ?? 0;
       if (cost <= 0 || p.price1 <= 0) continue;
       if (MarginRow.marginPct(p.price1, cost) >= minPct - 1e-9) continue;

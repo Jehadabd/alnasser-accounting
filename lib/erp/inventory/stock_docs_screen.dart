@@ -463,6 +463,7 @@ class _StockDocEditorScreenState extends State<StockDocEditorScreen> {
               note: l.note,
             ),
         ],
+        adjustAvgCost: true,
       );
       if (_isIn && _adoptCost) {
         for (final l in valid) {
@@ -657,7 +658,7 @@ class _StockDocViewScreenState extends State<StockDocViewScreen> {
         color: ErpColors.red);
     if (!ok) return;
     try {
-      await _svc.voidDoc(widget.docId, reason: reason);
+      await _svc.voidDoc(widget.docId, reason: reason, adjustAvgCost: true);
       _changed = true;
       await _load();
       if (mounted) showOk(context, 'أُلغي المستند');

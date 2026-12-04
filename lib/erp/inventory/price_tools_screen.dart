@@ -179,12 +179,16 @@ class _PriceToolsScreenState extends State<PriceToolsScreen> with SingleTickerPr
       return;
     }
     final ok = await confirmDialog(context, 'التراجع عن الدفعة #$batch',
-        'تعود كل الأسعار في هذه الدفعة إلى قيمها السابقة (يُسجَّل التراجع كدفعة جديدة). متابعة؟',
+        'تعود أسعار هذه الدفعة إلى قيمها السابقة (يُسجَّل التراجع كدفعة جديدة).\n'
+            'السعر الذي عُدِّل بعد الدفعة يُترك كما هو. متابعة؟',
         color: ErpColors.orange);
     if (!ok) return;
     try {
-      final n = await _tools.undoBatch(batch);
-      if (mounted) showOk(context, 'أُعيد ${fmtQty(n)} سعراً');
+      final r = await _tools.undoBatchDetailed(batch);
+      if (mounted) {
+        showOk(context,
+            'أُعيد ${fmtQty(r.restored)} سعراً${r.skipped > 0 ? ' — تُرك ${fmtQty(r.skipped)} سعراً عُدِّل بعد الدفعة' : ''}');
+      }
       await _loadProducts();
       await _loadBatches();
     } catch (e) {

@@ -98,7 +98,7 @@ class _InventoryHubScreenState extends State<InventoryHubScreen> {
       final db = await erpDb();
       final a = await db.rawQuery('''
         SELECT COUNT(*) AS n,
-               COALESCE(SUM(CASE WHEN p.stock_quantity > 0 THEN p.stock_quantity * COALESCE(p.cost_price, 0) ELSE 0 END), 0) AS v,
+               COALESCE(SUM(ROUND(COALESCE(p.stock_quantity, 0) * COALESCE(p.cost_price, 0), 2)), 0) AS v, -- = تقرير «تقييم المخزون» (الأرصدة السالبة تُنقص القيمة كما في الدفتر)
                COALESCE(SUM(CASE WHEN COALESCE(p.stock_quantity, 0) <= 0 THEN 1 ELSE 0 END), 0) AS z
         FROM products p LEFT JOIN product_details d ON d.product_id = p.id
         WHERE COALESCE(p.is_deleted, 0) = 0 AND COALESCE(d.item_type, 'trade') != 'service'

@@ -196,14 +196,14 @@ class OrgService {
                  SELECT SUM($inWarehouse) FROM warehouses w WHERE w.id != ?
                ), 0) AS qty
         FROM products p
-        ${like == null ? '' : 'WHERE p.name LIKE ?'}
+        WHERE COALESCE(p.is_deleted, 0) = 0 ${like == null ? '' : 'AND p.name LIKE ?'}
         ORDER BY p.name
       ''', [mainId, if (like != null) like]);
     }
     return db.rawQuery('''
       SELECT p.id, p.name, p.unit, p.cost_price, ($inWarehouse) AS qty
       FROM products p, warehouses w
-      WHERE w.id = ? ${like == null ? '' : 'AND p.name LIKE ?'}
+      WHERE w.id = ? AND COALESCE(p.is_deleted, 0) = 0 ${like == null ? '' : 'AND p.name LIKE ?'}
       ORDER BY p.name
     ''', [warehouseId, if (like != null) like]);
   }

@@ -18,6 +18,7 @@ import '../../erp/inventory/stock_docs_service.dart';
 import '../../erp/stock_helpers.dart';
 import '../../models/app_user.dart';
 import '../../services/auth_service.dart';
+import '../../services/save_lock.dart'; // 🔒 قفل الحفظ
 import '../../widgets/formatters.dart';
 import '../org_service.dart';
 import '../warehouse_scope.dart';
@@ -1375,7 +1376,13 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
     });
   }
 
+  // 🔒 لا يُنفَّذ التحويل مرتين مهما كانت سرعة الضغط
   Future<void> _save() async {
+    if (_saving) return;
+    await SaveLock.run(() => _saveUnlocked());
+  }
+
+  Future<void> _saveUnlocked() async {
     final lines = [
       for (final e in _qty.entries)
         if (e.value > 0) TransferLine(e.key, e.value),

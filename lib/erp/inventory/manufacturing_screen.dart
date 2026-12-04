@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 
 import '../../accounting/ledger.dart';
 import '../../accounting/screens/acc_ui.dart';
+import '../../services/save_lock.dart'; // 🔒 قفل الحفظ
 import '../../widgets/formatters.dart';
 import '../erp_common.dart';
 import '../erp_ui.dart';
@@ -588,6 +589,7 @@ class _BomModelEditorScreenState extends State<BomModelEditorScreen> {
   }
 
   Future<void> _save() async {
+    if (_saving) return; // نقرتان سريعتان لا تُنشئان وصفتين
     if (_product == null) {
       showError(context, 'اختر المادة الجاهزة في الخطوة 1');
       return;
@@ -1030,7 +1032,13 @@ class _ProduceScreenState extends State<ProduceScreen> {
     _calc();
   }
 
+  // 🔒 لا يُنفَّذ التصنيع مرتين مهما كانت سرعة الضغط (القفل قبل أي انتظار)
   Future<void> _produce() async {
+    if (_busy) return;
+    await SaveLock.run(() => _produceUnlocked());
+  }
+
+  Future<void> _produceUnlocked() async {
     final q = parseMoney(_qty.text) ?? 0;
     if (q <= 0) {
       showError(context, 'اكتب الكمية');
