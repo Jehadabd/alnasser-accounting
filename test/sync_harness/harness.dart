@@ -178,16 +178,11 @@ class Harness {
       {String? dir,
       Map<String, Object>? prefs,
       Map<String, String>? secure,
-      bool online = true,
-      bool ownSqlite = false}) async {
+      bool online = true}) async {
     dir ??= '${root.path}${Platform.pathSeparator}$name';
     final h = DeviceHandle(name, dir, online);
     cloud.setOnline(name, online);
     _sqlite ??= await createIsolate(sqfliteFfiInit);
-    // 🖥️ [ownSqlite]: خادم SQLite خاص بهذا الجهاز = اتصال مستقل بالملف، كنسخة برنامج
-    // منفصلة (شاشة ثانية على الحاسبة نفسها). بدونه كل الأجهزة التي تفتح المسار نفسه
-    // تتقاسم اتصالاً واحداً فلا يُختبر التزاحم الحقيقي على الملف.
-    final sqlite = ownSqlite ? await createIsolate(sqfliteFfiInit) : _sqlite!;
     h.isolate = await Isolate.spawn(
       deviceMain,
       DeviceBoot(
@@ -195,7 +190,7 @@ class Harness {
         dir: dir,
         cloud: cloud.sendPort,
         controller: h.replies.sendPort,
-        sqlite: sqlite.sendPort,
+        sqlite: _sqlite!.sendPort,
         prefs: prefs ?? basePrefs(),
         // Firebase مضبوط كما على جهاز مزامنة حقيقي: بدونه يعدّ التطبيق المزامنة غير
         // عاملة (_syncUsable) فلا يقفل السجلات المستعادة، ولا يُختبر القفل أصلاً.

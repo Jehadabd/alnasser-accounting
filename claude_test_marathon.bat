@@ -23,7 +23,9 @@ echo  11 screens on one database. Do not close this window.
 echo  The build takes 1-2 minutes before anything moves.
 echo  Progress: test_results\seats\progress.txt    Save speed: test_results\seats\perf.csv
 echo.
-call flutter test test\sync_harness\seats_test.dart %ARGS% --reporter expanded
+rem the coordinator + 11 screens, each screen a separate process on the same database file
+set FILES=test\sync_harness\seats_test.dart test\sync_harness\seat_host_1_test.dart test\sync_harness\seat_host_2_test.dart test\sync_harness\seat_host_3_test.dart test\sync_harness\seat_host_4_test.dart test\sync_harness\seat_host_5_test.dart test\sync_harness\seat_host_6_test.dart test\sync_harness\seat_host_7_test.dart test\sync_harness\seat_host_8_test.dart test\sync_harness\seat_host_9_test.dart test\sync_harness\seat_host_10_test.dart test\sync_harness\seat_host_11_test.dart
+call flutter test %FILES% --concurrency=12 %ARGS% --reporter expanded
 set RES=%ERRORLEVEL%
 echo.
 if exist test_results\seats\summary.txt type test_results\seats\summary.txt

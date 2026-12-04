@@ -1,8 +1,9 @@
 // test/sync_harness/seats_test.dart
 //
 // 🖥️ اختبار الشاشات: حاسبة واحدة، قاعدة بيانات واحدة، و11 شاشة تعمل عليها في الوقت نفسه.
-// كل شاشة = نسخة برنامج مستقلة (رقم شاشة خاص، واتصال SQLite خاص بالملف نفسه) كما في
-// «الشاشات المتعددة» الحقيقية، وكلها تنفّذ كود التطبيق نفسه (لا واجهات):
+// كل شاشة = عملية ويندوز مستقلة (seat_host_N_test.dart) برقم شاشة خاص واتصال SQLite خاص بالملف
+// نفسه، كنوافذ «الشاشات المتعددة» الحقيقية؛ هذا الملف هو المنسّق (seat_link.dart)، وكلها تنفّذ
+// كود التطبيق نفسه (لا واجهات):
 //
 //   شاشات 1–4  (فواتير): كل شاشة فاتورة واحدة تنقلها بين أسماء العملاء جولةً بعد جولة، ومع كل
 //              نقل 1–3 تعديلات ثم حفظ، وأحياناً حفظ ثانٍ، وكثيراً «إرجاع بالعكس» ثم حفظ.
@@ -42,7 +43,7 @@ import 'dart:math';
 import 'package:alnaser/utils/iqd.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'harness.dart';
+import 'seat_link.dart';
 
 const _seedArg = int.fromEnvironment('SEED');
 const _scenarios = int.fromEnvironment('SCENARIOS', defaultValue: 100000);
@@ -347,8 +348,8 @@ class _Model {
 // ═══════════════════════════ التشغيل ═══════════════════════════
 
 class _Run {
-  _Run(this.h, this.m, this.out, this.seed);
-  final Harness h;
+  _Run(this.hub, this.m, this.out, this.seed);
+  final SeatHub hub;
   final _Model m;
   final Directory out;
   final int seed;
@@ -382,8 +383,11 @@ class _Run {
   Random rng(int seatNo, int step) => Random(_mix(seed, seatNo * 10000000 + step));
   String mk() => 'ش${++m.marker}';
 
+  /// فعل على جهاز الشاشة [d] («S3») عبر الاتصال بعمليتها.
+  Future<Object?> raw(String d, String op, Map<String, Object?> a, Duration t) => hub.call(int.parse(d.substring(1)), op, a, t);
+
   Future<Map<String, Object?>> call(String dev, String group, String op, [Map<String, Object?> a = const {}, int minutes = 20]) async {
-    final r = await h.d(dev).call(group, {'op': op, 'args': a}, Duration(minutes: minutes));
+    final r = await raw(dev, group, {'op': op, 'args': a}, Duration(minutes: minutes));
     if (r is Map) return r.cast<String, Object?>();
     return {'ok': true, 'value': r};
   }
@@ -391,7 +395,7 @@ class _Run {
   /// فعل جهاز مباشر (addTx، adjustStock…): يعيد {'ok','value'} أو {'ok': false,'err'} بدل الرمي.
   Future<Map<String, Object?>> dev(String d, String op, Map<String, Object?> a, [int minutes = 20]) async {
     try {
-      final r = await h.d(d).call(op, a, Duration(minutes: minutes));
+      final r = await raw(d, op, a, Duration(minutes: minutes));
       if (r is Map && r.containsKey('ok')) return r.cast<String, Object?>();
       return {'ok': true, 'value': r};
     } catch (e) {
@@ -1901,11 +1905,11 @@ class _Run {
     }
     final acc = m.st(_sn(_acctSeat));
     if (acc['ready'] == true) await checkOwnBoxes(s1, acc, '$lbl صناديق المحاسبة');
-    final dc = await h.d(s1).call('deepCheck', {}, const Duration(minutes: 60));
+    final dc = await raw(s1, 'deepCheck', {}, const Duration(minutes: 60));
     if (dc is Map && ((dc['errors'] as num?) ?? 0) > 0) {
       bad('$lbl الفحص العميق: ${'${dc['text']}'.split('\n').take(8).join(' | ')}');
     }
-    final lc = await h.d(s1).call('ledgerCheck', {}, const Duration(minutes: 60));
+    final lc = await raw(s1, 'ledgerCheck', {}, const Duration(minutes: 60));
     if (lc is Map) {
       for (final p in ((lc['problems'] as List?) ?? const []).take(10)) {
         bad('$lbl الدفتر: $p');
@@ -1930,7 +1934,13 @@ class _Run {
     if (((lk['n'] as num?) ?? 0) > 0) bad('$lbl: ${lk['n']} قفل باقٍ والشاشات كلها متوقفة: ${lk['rows']}');
     final ng = await call(s1, 'seat', 'negCustomers');
     if (((ng['n'] as num?) ?? 0) > 0) bad('$lbl: عملاء رصيدهم سالب: ${ng['rows']}');
-    final errs = await h.deviceErrors();
+    final errs = <String>[];
+    for (var n = 1; n <= _seatCount; n++) {
+      final e = await raw(_sn(n), 'errors', const {}, const Duration(minutes: 5));
+      for (final x in (e as List? ?? const [])) {
+        errs.add('${_sn(n)}: $x');
+      }
+    }
     for (final e in errs.skip(m.seenErrors).take(5)) {
       bad('$lbl خطأ غير ممسوك في البرنامج: $e');
     }
@@ -2076,7 +2086,7 @@ class _Run {
     // الشاشة الأولى تفتح القاعدة (وتجري أي هجرة) قبل الباقيات، كما في البرنامج
     for (var n = 1; n <= _seatCount; n++) {
       final s = _sn(n);
-      await h.spawn(s, dir: dbDir.path, prefs: resumePrefs ?? const {}, online: false, ownSqlite: true);
+      await raw(s, 'boot', {'dir': dbDir.path, 'prefs': resumePrefs ?? const <String, Object>{}}, const Duration(minutes: 5));
       final r = await call(s, 'seat', 'setSeat', {'seat': n, 'allowed': _seatCount});
       if (r['ok'] != true) throw StateError('$s: تعذّر ضبط رقم الشاشة: ${r['err']}');
       final t = await call(s, 'mara', 'tune', {'cacheMb': _cacheMb, 'mmapMb': _cacheMb});
@@ -2225,12 +2235,14 @@ void main() {
       }
     }
     print('🎲 seed=$seed');
-    final h = Harness(seed: seed);
-    final run = _Run(h, m, out, seed)..resumePrefs = prefs;
+    final hub = SeatHub();
+    final run = _Run(hub, m, out, seed)..resumePrefs = prefs;
     final dbOut = File('${out.path}${sep}debt_book.db');
     String? fatal;
     final hist = <String>[];
     try {
+      print('🔌 انتظار الشاشات الـ$_seatCount (كل شاشة عملية مستقلة)…');
+      await hub.start(_seatCount);
       await run.boot(from);
       await run.go();
       // النهاية: فحص أخير، وسجل تعديلات كل فاتورة من فواتير الشاشات 1–4
@@ -2243,7 +2255,7 @@ void main() {
         hist.add('${_sn(i)}: ${r['snapshots']} نسخة (غير معروفة ${r['unknown']})');
         if (((r['unknown'] as num?) ?? 0) > 0) run.bad('سجل تعديلات فاتورة ${_sn(i)}: ${r['unknown']} نسخة لا تُبنى بدقة');
       }
-      await h.d('S1').call('shutdown', {'copyTo': dbOut.path}, const Duration(minutes: 30));
+      await run.raw('S1', 'shutdown', {'copyTo': dbOut.path}, const Duration(minutes: 30));
     } catch (e, st) {
       fatal = '$e\n${'$st'.split('\n').take(12).join('\n')}';
       run.bad('توقف الاختبار: $e');
@@ -2272,7 +2284,7 @@ void main() {
         ..writeAll(keys.map((k) => '  $k: ${m.stats[k]}\n'));
       File('${out.path}${sep}summary.txt').writeAsStringSync(s.toString());
       print(s);
-      await h.dispose();
+      await hub.close();
     }
     expect(m.problems, isEmpty);
   }, timeout: const Timeout(Duration(hours: _hours)));
