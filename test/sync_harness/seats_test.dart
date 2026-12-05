@@ -60,6 +60,11 @@ const _resume = bool.fromEnvironment('RESUME');
 const _fromApp = bool.fromEnvironment('FROM_APP');
 const _hours = int.fromEnvironment('HOURS', defaultValue: 240);
 const _cacheMb = int.fromEnvironment('CACHE_MB', defaultValue: 512);
+/// كل شاشة فواتير تبدأ فاتورة جديدة كل INV_ROTATE سيناريو (الحصة 25,000 لا تتغيّر).
+/// السبب: حفظ الفاتورة في البرنامج يقرأ سجل تعديلاتها كاملاً، فالفاتورة بعشرة آلاف نسخة
+/// تجعل كل حفظ أبطأ بعشرين ضعفاً (perf.csv للتشغيل الكامل 2026-12-05: 160ms ← 5049ms).
+/// متجر حقيقي لا تصل فيه فاتورة إلى هذا، والاختبار يتحقق من كل حفظ بما في ذاكرته لا بالسجل.
+const _invRotate = int.fromEnvironment('INV_ROTATE', defaultValue: 500);
 const _keepProblems = 400;
 
 const _cartons = [12, 24, 10, 6, 20, 50, 30, 8, 15, 40, 36, 48];
@@ -740,25 +745,44 @@ class _Run {
     final nc = m.custs.length;
     List<String> order(int round) => [...m.custs]..shuffle(Random(_mix(seed, no * 1000000 + round)));
 
-    if (m.screens[seat] == null) {
-      // إنشاء فاتورة هذه الشاشة لأول اسم متاح في جولتها الأولى
-      final r = rng(no, 0);
-      for (final c in order(0)) {
+    /// فاتورة جديدة لهذه الشاشة لأول اسم متاح (الجيل [gen]: 0 الأولى، ثم كل INV_ROTATE سيناريو).
+    Future<void> openInvoice(int gen, int at) async {
+      final r = gen == 0 ? rng(no, 0) : rng(no, 5000000 + gen);
+      final old = m.screens[seat];
+      for (final c in order(gen)) {
         final s = _Screen(m.names[c]!, 'دين', [newLine(r), newLine(r)]);
-        final res = await claimAndSave(seat, 'inv', s, '$seat: إنشاء فاتورتها');
+        final res = await claimAndSave(seat, 'inv', s, '$seat: إنشاء فاتورتها${gen == 0 ? '' : ' رقم ${gen + 1}'}');
         await release(seat, 'inv');
         if (res == 'ok') {
+          if (old?.inv != null) st['done'] = [...((st['done'] as List?) ?? const []), old!.inv];
           m.screens[seat] = s;
-          st['sc'] = 0;
-          break;
+          st['gen'] = gen;
+          st['since'] = at;
+          if (gen > 0) count('فاتورة جديدة للشاشة (كل $_invRotate سيناريو)');
+          return;
         }
       }
-      if (m.screens[seat] == null) throw StateError('$seat لم تستطع إنشاء فاتورتها');
+      if (old != null) {
+        // لم يتوفر اسم الآن: تكمل الشاشة على فاتورتها الحالية وتحاول لاحقاً
+        st['since'] = at;
+        count('فاتورة جديدة للشاشة تأجّلت: كل الأسماء مفتوحة في شاشات أخرى');
+        return;
+      }
+      throw StateError('$seat لم تستطع إنشاء فاتورتها');
     }
-    final s = m.screens[seat]!;
+
+    if (m.screens[seat] == null) {
+      await openInvoice(0, 0);
+      st['sc'] = 0;
+    }
     var sc = (st['sc'] as num?)?.toInt() ?? 0;
     while (sc < quota) {
       await gate.pass();
+      // 🔄 فاتورة جديدة كل INV_ROTATE سيناريو (والاستئناف من تشغيل قديم يبدّل فوراً)
+      if (_invRotate > 0 && sc - ((st['since'] as num?)?.toInt() ?? 0) >= _invRotate) {
+        await openInvoice(((st['gen'] as num?)?.toInt() ?? 0) + 1, sc);
+      }
+      final s = m.screens[seat]!;
       sc++;
       final r = rng(no, sc);
       final lbl = '$seat ف$sc';
@@ -2299,13 +2323,21 @@ void main() {
       await run.go();
       // النهاية: فحص أخير، وسجل تعديلات كل فاتورة من فواتير الشاشات 1–4
       await run.barrier('النهاية');
-      run.progressLine('100% — قراءة سجل تعديلات الفواتير الأربع ثم نسخ القاعدة (قد يأخذ دقائق)');
+      run.progressLine('100% — قراءة سجل تعديلات كل فواتير الشاشات 1–4 ثم نسخ القاعدة (قد يأخذ دقائق)');
       for (var i = 1; i <= _invoiceSeats; i++) {
-        final s = m.screens[_sn(i)];
-        if (s?.inv == null) continue;
-        final r = await run.call('S1', 'scen', 'invHistory', {'inv': s!.inv}, 240);
-        hist.add('${_sn(i)}: ${r['snapshots']} نسخة (غير معروفة ${r['unknown']})');
-        if (((r['unknown'] as num?) ?? 0) > 0) run.bad('سجل تعديلات فاتورة ${_sn(i)}: ${r['unknown']} نسخة لا تُبنى بدقة');
+        final st = m.st(_sn(i));
+        final cur = m.screens[_sn(i)]?.inv;
+        final all = <String>[...((st['done'] as List?) ?? const []).map((x) => '$x'), if (cur != null) cur];
+        var snaps = 0, unknown = 0, longest = 0;
+        for (final u in all) {
+          final r = await run.call('S1', 'scen', 'invHistory', {'inv': u}, 600);
+          final n = ((r['snapshots'] as num?) ?? 0).toInt(), x = ((r['unknown'] as num?) ?? 0).toInt();
+          snaps += n;
+          unknown += x;
+          if (n > longest) longest = n;
+          if (x > 0) run.bad('سجل تعديلات فاتورة ${_sn(i)} ($u): $x نسخة لا تُبنى بدقة');
+        }
+        hist.add('${_sn(i)}: ${all.length} فاتورة، $snaps نسخة، أطولها $longest (غير معروفة $unknown)');
       }
       await run.raw('S1', 'shutdown', {'copyTo': dbOut.path}, const Duration(minutes: 30));
     } catch (e, st) {
@@ -2323,7 +2355,7 @@ void main() {
         ..writeln('اختبار الشاشات — seed=$seed — ${failed ? 'FAIL' : 'PASS'} — ${(run.elapsed() / 3600).toStringAsFixed(2)} ساعة')
         ..writeln('$_seatCount شاشة على قاعدة واحدة: $_invoiceSeats فواتير، $_customerSeats عملاء، مخزون، محاسبة، موردون')
         ..writeln('سيناريوهات الفواتير: ${m.scenarios}/$_scenarios — حفظ ${m.saves} — عمليات أخرى ${m.ops}')
-        ..writeln('العملاء: ${m.custs.length} — عدد الأسماء التي مرت عليها كل فاتورة: ${visits.join('، ')}')
+        ..writeln('العملاء: ${m.custs.length} — عدد الأسماء التي مرت عليها فواتير كل شاشة: ${visits.join('، ')}')
         ..writeln(hist.isEmpty ? 'سجل التعديلات: لم يُقرأ' : 'سجل التعديلات: ${hist.join(' — ')}')
         ..writeln('القاعدة: ${dbOut.existsSync() ? dbOut.path : 'لم تُكتب'}')
         ..writeln('سرعة الحفظ وانتظار الأقفال: perf.csv')

@@ -14,7 +14,7 @@ rem  Then .\claude_install_marathon_db.bat puts the result into the program.
 rem  This file is plain ASCII on purpose: Arabic inside .bat blocks breaks cmd.
 rem ==========================================================================
 set ARGS=--dart-define=FAST_DISK=true --dart-define=FROM_APP=true
-if /i "%~1"=="quick" set ARGS=%ARGS% --dart-define=SCENARIOS=2000 --dart-define=CUSTOMERS=20 --dart-define=INV_PER_CUST=3 --dart-define=CHECK_EVERY=500 --dart-define=CHECKPOINT_EVERY=1000 --dart-define=PACE=5
+if /i "%~1"=="quick" set ARGS=%ARGS% --dart-define=SCENARIOS=2000 --dart-define=CUSTOMERS=20 --dart-define=INV_PER_CUST=3 --dart-define=CHECK_EVERY=500 --dart-define=CHECKPOINT_EVERY=1000 --dart-define=PACE=5 --dart-define=INV_ROTATE=100
 if /i "%~1"=="resume" set ARGS=--dart-define=FAST_DISK=true --dart-define=RESUME=true
 if /i not "%~1"=="quick" if /i not "%~1"=="resume" if not "%~1"=="" set ARGS=%ARGS% --dart-define=SEED=%~1
 if not exist test_results mkdir test_results
