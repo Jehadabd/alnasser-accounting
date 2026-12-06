@@ -2237,6 +2237,10 @@ class _Run {
         await body();
       } catch (e, st) {
         bad('$seat توقفت: $e | ${'$st'.split('\n').take(4).join(' | ')}');
+        if (e is TimeoutException) {
+          m.notes.add('$seat توقفت بانتهاء المهلة: عمليتها الأخيرة قد تكتمل في القاعدة بعد ذلك دون أن يعرفها '
+              'الاختبار، فقد تظهر بعدها فروق ديون/مخزون لعميلَي تلك العملية ليست خطأً في البرنامج');
+        }
       } finally {
         gate.active--;
         onEnd?.call();
@@ -2363,6 +2367,7 @@ void main() {
         ..writeln('مشاكل: ${m.problemCount}${m.problemCount > m.problems.length ? ' (أول ${m.problems.length})' : ''}')
         ..writeAll(m.problems.map((p) => '  ✗ $p\n'))
         ..writeln('ملاحظات (ليست أخطاء):')
+        ..writeAll(SleepWatch.sleeps.map((p) => '  💤 $p\n'))
         ..writeAll(m.notes.map((p) => '  ℹ️ $p\n'))
         ..writeln('العمليات:')
         ..writeAll(keys.map((k) => '  $k: ${m.stats[k]}\n'));

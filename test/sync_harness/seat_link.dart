@@ -36,12 +36,51 @@ Object? seatSan(Object? v) {
 
 // ═══════════════════════════ المنسّق ═══════════════════════════
 
+/// 💤 ساعة «الوقت المستيقظ»: نوم الحاسوب لا يُحسب مهلةً على الشاشات.
+/// التشغيل الكامل 2026-12-05 نام الحاسوب 87 دقيقة (13:25 ← 14:52)؛ عند الاستيقاظ انتهت مهلة
+/// العشرين دقيقة لكل الشاشات دفعة واحدة، فاعتبرها المنسّق متوقفة وحفظان كانا في الطريق
+/// اكتملا بعدها دون أن يعرفهما النموذج ← فروق ديون ومخزون كاذبة. الآن: كل نبضة (5 ث) تُضيف
+/// إلى الوقت المستيقظ 15 ثانية على الأكثر، وكل فجوة أطول من دقيقة تُسجَّل نوماً.
+class SleepWatch {
+  static Timer? _t;
+  static DateTime _last = DateTime.now();
+  static Duration awake = Duration.zero;
+  static final List<String> sleeps = [];
+
+  static void start() {
+    if (_t != null) return;
+    _last = DateTime.now();
+    _t = Timer.periodic(const Duration(seconds: 5), (_) => tick());
+  }
+
+  static void tick() {
+    final now = DateTime.now();
+    final gap = now.difference(_last);
+    _last = now;
+    if (gap > const Duration(minutes: 1)) {
+      final from = now.subtract(gap);
+      String hm(DateTime d) => '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+      final line = 'الحاسوب توقف (نوم/سبات) ${gap.inMinutes} دقيقة: ${hm(from)} ← ${hm(now)} — لا يُحسب مهلةً على الشاشات';
+      sleeps.add(line);
+      print('💤 $line');
+    }
+    awake += gap > const Duration(seconds: 15) ? const Duration(seconds: 15) : gap;
+  }
+
+  static void stop() {
+    _t?.cancel();
+    _t = null;
+  }
+}
+
+
 class SeatHub {
   ServerSocket? _server;
   final Map<int, _Peer> peers = {};
 
   /// يفتح المنفذ وينتظر حتى تتصل [count] شاشة.
   Future<void> start(int count, {Duration wait = const Duration(minutes: 15)}) async {
+    SleepWatch.start();
     _server = await ServerSocket.bind(InternetAddress.loopbackIPv4, seatPort);
     final all = Completer<void>();
     _server!.listen((s) {
@@ -116,10 +155,21 @@ class _Peer {
     final c = Completer<Object?>();
     _pending[id] = c;
     s.writeln(jsonEncode({'id': id, 'op': op, 'args': seatSan(args), 'ms': timeout.inMilliseconds}));
-    return c.future.timeout(timeout + const Duration(minutes: 1), onTimeout: () {
-      _pending.remove(id);
-      throw TimeoutException('الشاشة $seat لم تردّ على $op', timeout);
+    // المهلة بالوقت المستيقظ لا بساعة الحائط: نوم الحاسوب لا يُنهيها (انظر SleepWatch)
+    SleepWatch.start();
+    final limit = timeout + const Duration(minutes: 1);
+    final from = SleepWatch.awake;
+    late final Timer watch;
+    watch = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (c.isCompleted) {
+        watch.cancel();
+      } else if (SleepWatch.awake - from > limit) {
+        watch.cancel();
+        _pending.remove(id);
+        c.completeError(TimeoutException('الشاشة $seat لم تردّ على $op', timeout));
+      }
     });
+    return c.future.whenComplete(watch.cancel);
   }
 
   void close() {
@@ -175,7 +225,9 @@ void hostSeat(int n) {
           if (!done.isCompleted) done.complete();
         } else {
           if (!booted) throw StateError('الشاشة $n لم تُقلع بعد');
-          reply(id, v: await h.d(name).call(op, args, t));
+          // مهلة المنسّق هي الحَكَم (بالوقت المستيقظ)؛ مهلة الشاشة أطول بكثير حتى لا تُعلن
+          // فشلاً لعملية اكتملت فعلاً بعد استيقاظ الحاسوب
+          reply(id, v: await h.d(name).call(op, args, t * 20));
         }
       } catch (e) {
         reply(id, e: e is DeviceError ? e.message : e);

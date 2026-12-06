@@ -25,6 +25,10 @@ echo  Progress: test_results\seats\progress.txt    Save speed: test_results\seat
 echo.
 rem the coordinator + 11 screens, each screen a separate process on the same database file
 set FILES=test\sync_harness\seats_test.dart test\sync_harness\seat_host_1_test.dart test\sync_harness\seat_host_2_test.dart test\sync_harness\seat_host_3_test.dart test\sync_harness\seat_host_4_test.dart test\sync_harness\seat_host_5_test.dart test\sync_harness\seat_host_6_test.dart test\sync_harness\seat_host_7_test.dart test\sync_harness\seat_host_8_test.dart test\sync_harness\seat_host_9_test.dart test\sync_harness\seat_host_10_test.dart test\sync_harness\seat_host_11_test.dart
+rem keep Windows awake while the test runs (on 2026-12-05 it slept 87 minutes and broke the run)
+start "keep-awake" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0test\sync_harness\keep_awake.ps1"
+echo  Sleep is blocked while the test runs. Closing a laptop lid still sleeps: keep it open.
+echo.
 call flutter test %FILES% --concurrency=12 %ARGS% --reporter expanded
 set RES=%ERRORLEVEL%
 echo.
