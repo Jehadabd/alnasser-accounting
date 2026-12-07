@@ -10,6 +10,7 @@
 // كل فعل يعيد نتيجته أو {'ok': false, 'err': ...} ولا يرمي.
 
 import 'package:alnaser/accounting/ledger.dart';
+import 'package:alnaser/accounting/posting_engine.dart';
 import 'package:alnaser/accounting/vouchers_service.dart';
 import 'package:alnaser/erp/currency_service.dart';
 import 'package:alnaser/erp/inventory/stock_docs_service.dart';
@@ -211,6 +212,39 @@ Future<Object?> _seatOp(String op, Map<String, Object?> a) async {
           SELECT LOWER(REPLACE(REPLACE(name, ' ', ''), char(9), '')) AS k, COUNT(*) AS n FROM customers
           WHERE COALESCE(is_deleted, 0) = 0 GROUP BY k HAVING n > 1''');
       return {'ok': true, 'problems': out};
+
+    case 'cmpState':
+      // ⚖️ مقارنة القلم بالمرتجع (edit_vs_return_test): بعد ترحيل الدفتر — المخزون والمتوسط
+      //    وحساب المخزون وكلفة المبيعات والمبيعات والصناديق ودين العميل وكلفة أسطر الفاتورة
+      final db = await DatabaseService().database;
+      await PostingEngine().syncAll();
+      Future<double> acc(String key) async {
+        final id = await Ledger.systemAccountId(db, key);
+        final r = await db.rawQuery(
+            'SELECT COALESCE(SUM(debit), 0) - COALESCE(SUM(credit), 0) AS b FROM journal_lines WHERE account_id = ?', [id]);
+        return _d(r.first['b']);
+      }
+      final pr = (await db.query('products', columns: ['stock_quantity', 'cost_price'], where: 'id = ?', whereArgs: [_i(a['prod'])])).first;
+      final cu = (await db.query('customers', columns: ['current_total_debt'], where: 'sync_uuid = ?', whereArgs: [a['cust']])).first;
+      final cash = await db.rawQuery('''
+          SELECT COALESCE(SUM(debit), 0) - COALESCE(SUM(credit), 0) AS b FROM journal_lines
+          WHERE account_id IN (SELECT account_id FROM cash_boxes WHERE account_id IS NOT NULL)''');
+      final lines = await db.rawQuery('''
+          SELECT ii.quantity_individual AS q, ii.actual_cost_price AS c FROM invoice_items ii
+          JOIN invoices i ON i.id = ii.invoice_id WHERE i.invoice_uuid = ?''', [a['inv']]);
+      final stock = _d(pr['stock_quantity']), avg = _d(pr['cost_price']);
+      return {
+        'ok': true,
+        'stock': stock,
+        'avg': avg,
+        'stockValue': stock * avg,
+        'inventory': await acc('inventory'),
+        'cogs': await acc('cogs'),
+        'sales': -(await acc('sales')),
+        'cash': _d(cash.first['b']),
+        'debt': _d(cu['current_total_debt']),
+        'invLines': [for (final l in lines) '${_d(l['q'])}×${_d(l['c'])}'],
+      };
 
     case 'negCustomers':
       final db = await DatabaseService().database;
