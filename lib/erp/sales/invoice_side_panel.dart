@@ -16,6 +16,8 @@ import '../erp_common.dart';
 import '../erp_ui.dart';
 import 'sales_return_screen.dart';
 import '../../services/invoice_edit_log.dart';
+import '../../services/edit_stock_doc_print.dart'; // 🖨️ طباعة مستند المرتجع/الإضافة
+import '../../services/invoice_edit_stock_docs.dart'; // 📄 مستندات التعديل بالقلم
 
 class ErpInvoiceSidePanel extends StatefulWidget {
   const ErpInvoiceSidePanel({
@@ -40,6 +42,7 @@ class _ErpInvoiceSidePanelState extends State<ErpInvoiceSidePanel> {
   double? _balance;
   CustomerExt? _ext;
   List<InvoiceEditChange> _edits = const [];
+  List<Map<String, Object?>> _docs = const [];
   bool _showEdits = false;
 
   @override
@@ -53,8 +56,15 @@ class _ErpInvoiceSidePanelState extends State<ErpInvoiceSidePanel> {
     final id = widget.invoiceId;
     if (id == null) return;
     try {
-      final r = await InvoiceEditLog.forInvoice(await erpDb(), id);
-      if (mounted) setState(() => _edits = r);
+      final db = await erpDb();
+      final r = await InvoiceEditLog.forInvoice(db, id);
+      final docs = await InvoiceEditStockDocs.forInvoice(db, id);
+      if (mounted) {
+        setState(() {
+          _edits = r;
+          _docs = docs;
+        });
+      }
     } catch (_) {}
   }
 
@@ -143,6 +153,7 @@ class _ErpInvoiceSidePanelState extends State<ErpInvoiceSidePanel> {
       ));
     }
     if (_edits.isNotEmpty) children.add(_editsBlock());
+    if (_docs.isNotEmpty) children.add(_docsBlock());
     if (children.isEmpty) return const SizedBox.shrink();
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -153,6 +164,62 @@ class _ErpInvoiceSidePanelState extends State<ErpInvoiceSidePanel> {
         border: Border.all(color: ErpColors.border),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+    );
+  }
+
+  /// 📄 مستندات التعديل بالقلم: «مرتجع مبيعات (تعديل)» و«إضافة على فاتورة» — وصف وطباعة
+  ///    (المخزون والدين والقيد حُسبت مع الحفظ؛ الكلفة هنا للمحاسب ولا تُطبع للزبون).
+  Widget _docsBlock() {
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFD),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: ErpColors.border),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 4),
+          child: Row(children: [
+            Icon(Icons.description_outlined, size: 20, color: ErpColors.navy),
+            SizedBox(width: 6),
+            Text('مستندات التعديل', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+          ]),
+        ),
+        for (final d in _docs)
+          Builder(builder: (context) {
+            final isRet = d['kind'] == InvoiceEditStockDocs.kindReturn;
+            final color = isRet ? ErpColors.orange : ErpColors.blue;
+            final when = DateTime.tryParse('${d['edited_at']}');
+            return Row(children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(6)),
+                child: Text('${InvoiceEditStockDocs.title('${d['kind']}')} ${d['doc_no']}',
+                    style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.bold)),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${when == null ? '' : '${when.year}-${when.month.toString().padLeft(2, '0')}-${when.day.toString().padLeft(2, '0')}  '}'
+                  'كمية ${fmtQty(d0(d['qty_total']))} — كلفة ${fmtMoney(d0(d['cost_value']))}',
+                  style: const TextStyle(fontSize: 12),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text('${isRet ? '−' : '+'}${fmtMoney(d0(d['sale_value']))}',
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: color)),
+              IconButton(
+                tooltip: 'طباعة المستند',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.print_rounded, size: 18),
+                onPressed: () => EditStockDocPrint.open(context, (d['id'] as num).toInt()),
+              ),
+            ]);
+          }),
+      ]),
     );
   }
 

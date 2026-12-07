@@ -11,6 +11,7 @@
 
 import 'package:alnaser/accounting/ledger.dart';
 import 'package:alnaser/accounting/posting_engine.dart';
+import 'package:alnaser/services/invoice_edit_stock_docs.dart';
 import 'package:alnaser/accounting/vouchers_service.dart';
 import 'package:alnaser/erp/currency_service.dart';
 import 'package:alnaser/erp/inventory/stock_docs_service.dart';
@@ -245,6 +246,27 @@ Future<Object?> _seatOp(String op, Map<String, Object?> a) async {
         'cash': _d(cash.first['b']),
         'debt': _d(cu['current_total_debt']),
         'invLines': [for (final l in lines) '${_d(l['q'])}×${_d(l['c'])}'],
+      };
+
+    case 'editDocs':
+      // 📄 مستندات التعديل بالقلم لفاتورة (InvoiceEditStockDocs)
+      final db = await DatabaseService().database;
+      final inv = await db.query('invoices', columns: ['id'], where: 'invoice_uuid = ?', whereArgs: [a['inv']], limit: 1);
+      if (inv.isEmpty) return {'ok': false, 'err': 'الفاتورة غير موجودة'};
+      final docs = await InvoiceEditStockDocs.forInvoice(db, inv.first['id'] as int);
+      return {
+        'ok': true,
+        'docs': [
+          for (final d in docs)
+            {
+              'kind': d['kind'],
+              'no': d['doc_no'],
+              'qty': _d(d['qty_total']),
+              'cost': _d(d['cost_value']),
+              'sale': _d(d['sale_value']),
+              'lines': (d['lines'] as List).length,
+            }
+        ],
       };
 
     case 'negCustomers':

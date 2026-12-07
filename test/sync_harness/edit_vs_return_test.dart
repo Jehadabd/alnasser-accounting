@@ -81,6 +81,7 @@ Future<Map> _run({required bool viaPen, required bool cash, int penQty = 2, int 
     }
     final st = Map<String, Object?>.from(await op('seat', 'cmpState', {'prod': pid, 'cust': cust, 'inv': invUuid}));
     st['netSales'] = (st['sales'] as num) - (st['salesReturns'] as num);
+    st['docs'] = (await op('seat', 'editDocs', {'inv': invUuid}))['docs'];
     return st;
   } finally {
     await h.dispose();
@@ -115,14 +116,31 @@ void main() {
         final gap = ((r['inventory'] as num) - (r['stockValue'] as num)).abs();
         if (gap > 0.5) diffs.add('${identical(r, ret) ? 'المرتجع' : 'القلم'}: حساب المخزون لا يساوي قيمة المخزون (فرق ${_f(gap)})');
       }
+      // 📄 القلم أنشأ «مرتجع مبيعات (تعديل)» واحداً: قطعتان، كلفتهما يوم البيع، قيمتهما بالبيع
+      final docs = (pen['docs'] as List).cast<Map>();
+      print('📄 مستندات القلم: $docs — مستندات زر المرتجع (لا يُنشئ مستند تعديل): ${ret['docs']}');
+      if (docs.length != 1 || docs.first['kind'] != 'return') {
+        diffs.add('القلم: المتوقع مستند مرتجع واحد، والموجود $docs');
+      } else {
+        final d = docs.first;
+        if (((d['qty'] as num) - 2).abs() > 1e-6) diffs.add('مستند المرتجع: الكمية ${d['qty']} والمتوقع 2');
+        if (((d['cost'] as num) - 2000).abs() > 0.02) diffs.add('مستند المرتجع: الكلفة ${d['cost']} والمتوقع 2000');
+        if (((d['sale'] as num) - 6000).abs() > 0.02) diffs.add('مستند المرتجع: القيمة ${d['sale']} والمتوقع 6000');
+        // كمية المستند = ما عاد إلى المخزون (16 قبل التعديل)
+        if (((pen['stock'] as num) - 16 - (d['qty'] as num)).abs() > 1e-6) {
+          diffs.add('مستند المرتجع ${d['qty']} لا يطابق ما عاد للمخزون ${(pen['stock'] as num) - 16}');
+        }
+      }
+      if ((ret['docs'] as List).isNotEmpty) diffs.add('زر المرتجع أنشأ مستند تعديل: ${ret['docs']}');
       expect(diffs, isEmpty, reason: 'القلم لا يطابق المرتجع');
     }, timeout: const Timeout(Duration(minutes: 10)));
   }
 
   // ✏️ القلم وحده: ما لم يُرجع يبقى بكلفة يوم البيع، والزيادة وحدها بكلفة اليوم (1625)
   for (final c in [
-    (qty: 4, price: 3500, cogs: 4000.0, what: 'تعديل السعر وحده: الكلفة تبقى 4 × 1000'),
-    (qty: 6, price: 3000, cogs: 4 * 1000.0 + 2 * 1625, what: 'زيادة 4←6: الزائد وحده بكلفة اليوم'),
+    (qty: 4, price: 3500, cogs: 4000.0, what: 'تعديل السعر وحده: الكلفة تبقى 4 × 1000', doc: null),
+    (qty: 6, price: 3000, cogs: 4 * 1000.0 + 2 * 1625, what: 'زيادة 4←6: الزائد وحده بكلفة اليوم',
+        doc: (kind: 'addition', qty: 2.0, cost: 2 * 1625.0, sale: 6000.0)),
   ]) {
     test('القلم: ${c.what}', () async {
       final st = await _run(viaPen: true, cash: false, penQty: c.qty, penPrice: c.price, seed: 10 + c.qty);
@@ -131,6 +149,22 @@ void main() {
       expect((st['cogs'] as num).toDouble(), closeTo(c.cogs, 0.02), reason: 'كلفة المبيعات');
       expect((st['avg'] as num).toDouble(), closeTo(1625, 0.01), reason: 'البيع لا يغيّر المتوسط');
       expect(((st['inventory'] as num) - (st['stockValue'] as num)).abs(), lessThan(0.5), reason: 'حساب المخزون = قيمة المخزون');
+      // 📄 تعديل السعر وحده لا مستند بضاعة؛ الزيادة «إضافة على فاتورة» واحدة بالشريحة الزائدة
+      final docs = (st['docs'] as List).cast<Map>();
+      print('📄 مستندات: $docs');
+      final want = c.doc;
+      if (want == null) {
+        expect(docs, isEmpty, reason: 'تعديل السعر وحده لا يُنشئ مستند بضاعة');
+      } else {
+        expect(docs.length, 1, reason: 'مستند إضافة واحد');
+        final d = docs.first;
+        expect(d['kind'], want.kind);
+        expect((d['qty'] as num).toDouble(), closeTo(want.qty, 1e-6), reason: 'كمية المستند');
+        expect((d['cost'] as num).toDouble(), closeTo(want.cost, 0.02), reason: 'كلفة الشريحة الزائدة');
+        expect((d['sale'] as num).toDouble(), closeTo(want.sale, 0.02), reason: 'قيمة الإضافة بالبيع');
+        // كمية المستند = ما خرج من المخزون (16 قبل التعديل)
+        expect(16 - (st['stock'] as num).toDouble(), closeTo(want.qty, 1e-6), reason: 'المستند = حركة المخزون');
+      }
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
 }

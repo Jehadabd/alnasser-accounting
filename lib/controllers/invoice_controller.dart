@@ -30,6 +30,7 @@ import '../erp/warranty/item_warranty.dart'; // 🛡️ ضمان السطر يُ
 import '../erp/sales/invoice_returns.dart'; // ↩️ حارس الفاتورة التي عليها مرتجع
 import '../services/fifo_cost.dart'; // 📦 كلفة FIFO عند البيع
 import '../services/edit_cost_keeper.dart'; // ✏️ القلم = المرتجع في الكلفة
+import '../services/invoice_edit_stock_docs.dart'; // 📄 مستندا المرتجع والإضافة بالقلم
 import '../services/unit_cost_math.dart'; // 📐 كلفة الوحدة = كلفة الأساس × المعامل التراكمي
 
 
@@ -845,7 +846,13 @@ class InvoiceController {
         //    يُعدَّل بالكمية الراجعة قبل أن تعود للرصيد. الجديدة والمعلّقة: كما كانت.
         var keptCosts = const <String, ({double base, double value})>{};
         var avgReturned = const <int>{};
+        List<Map<String, Object?>>? oldForDocs; // 📄 مستندات المرتجع/الإضافة (InvoiceEditStockDocs)
         if (!data.isNewInvoice && data.invoiceToManage?.status != 'معلقة') {
+          try {
+            oldForDocs = await InvoiceEditStockDocs.readOld(txn, invoiceId);
+          } catch (e) {
+            debugPrint('⚠️ مستندات التعديل: $e');
+          }
           keptCosts = await EditCostKeeper.oldCosts(txn, invoiceId);
           avgReturned = await EditCostKeeper.returnToAverage(txn, old: keptCosts, newItems: itemsToInsert);
         }
@@ -858,6 +865,22 @@ class InvoiceController {
           await EditCostKeeper.keepSoldCost(txn, old: keptCosts, newItems: itemsToInsert);
           // المادة التي رجع منها شيء: متوسطها عُدّل أعلاه كمرتجع المبيعات، لا يُعاد من طبقات FIFO
           fifoTouched.removeAll(avgReturned);
+        }
+        // 📄 «مرتجع مبيعات (تعديل)» و«إضافة على فاتورة»: وصف فقط (لا مخزون ولا دين ولا قيد)،
+        //    وفشلهما لا يُفشل الحفظ — كسجل التعديل.
+        if (oldForDocs != null) {
+          try {
+            await InvoiceEditStockDocs.record(
+              txn,
+              invoiceId: invoiceId,
+              oldItems: oldForDocs,
+              newItems: itemsToInsert,
+              keptValue: {for (final e in keptCosts.entries) e.key: e.value.value},
+              editedBy: AuthService().currentUser?.username,
+            );
+          } catch (e) {
+            debugPrint('⚠️ مستندات التعديل: $e');
+          }
         }
 
         // 2. Insert new items (stock follows automatically)
