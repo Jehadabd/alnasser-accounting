@@ -15,20 +15,20 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';
 
-const _keys = ['stock', 'avg', 'stockValue', 'inventory', 'cogs', 'sales', 'cash', 'debt'];
+const _keys = ['stock', 'avg', 'stockValue', 'inventory', 'cogs', 'netSales', 'cash', 'debt'];
 const _names = {
   'stock': 'الرصيد',
   'avg': 'متوسط الكلفة',
   'stockValue': 'قيمة المخزون (الرصيد×المتوسط)',
   'inventory': 'حساب المخزون في الدفتر',
   'cogs': 'كلفة المبيعات',
-  'sales': 'المبيعات',
+  'netSales': 'صافي المبيعات (المبيعات − المردودات)',
   'cash': 'الصناديق',
   'debt': 'دين العميل',
 };
 
-Future<Map> _run({required bool viaPen, required bool cash}) async {
-  final h = Harness(seed: viaPen ? (cash ? 4 : 3) : (cash ? 2 : 1));
+Future<Map> _run({required bool viaPen, required bool cash, int penQty = 2, int penPrice = 3000, int seed = 0}) async {
+  final h = Harness(seed: seed != 0 ? seed : (viaPen ? (cash ? 4 : 3) : (cash ? 2 : 1)));
   try {
     await h.spawn('D', prefs: const {}, online: false);
     final d = h.d('D');
@@ -47,15 +47,15 @@ Future<Map> _run({required bool viaPen, required bool cash}) async {
     expect((p1['cost'] as num).toDouble(), 1000, reason: 'كلفة الشراء الأول');
 
     final ptype = cash ? 'نقد' : 'دين';
-    Map<String, Object?> inv(int qty, [String? uuid]) => {
+    Map<String, Object?> inv(int qty, [String? uuid, int price = 3000]) => {
           if (uuid != null) 'inv': uuid,
           'name': name,
           'items': [
-            {'prodId': pid, 'qty': qty, 'price': 3000}
+            {'prodId': pid, 'qty': qty, 'price': price}
           ],
           'discount': 0,
           'fee': 0,
-          'paid': cash ? qty * 3000 : 0,
+          'paid': cash ? qty * price : 0,
           'ptype': ptype,
         };
     final s1 = await op('scen', 'invSave', inv(4));
@@ -66,8 +66,8 @@ Future<Map> _run({required bool viaPen, required bool cash}) async {
     expect((p2['cost'] as num).toDouble(), closeTo(1625, 0.01), reason: 'المتوسط بعد الشراء الثاني');
 
     if (viaPen) {
-      final s2 = await op('scen', 'invSave', inv(2, invUuid));
-      expect(s2['ok'], isTrue, reason: 'القلم 4←2: ${s2['err']}');
+      final s2 = await op('scen', 'invSave', inv(penQty, invUuid, penPrice));
+      expect(s2['ok'], isTrue, reason: 'القلم 4←$penQty: ${s2['err']}');
     } else {
       final r = await d.call('salesReturn', {
         'cust': cust,
@@ -79,7 +79,9 @@ Future<Map> _run({required bool viaPen, required bool cash}) async {
       }) as Map;
       expect(r['ok'], isTrue, reason: 'مرتجع 2: ${r['err']}');
     }
-    return await op('seat', 'cmpState', {'prod': pid, 'cust': cust, 'inv': invUuid});
+    final st = Map<String, Object?>.from(await op('seat', 'cmpState', {'prod': pid, 'cust': cust, 'inv': invUuid}));
+    st['netSales'] = (st['sales'] as num) - (st['salesReturns'] as num);
+    return st;
   } finally {
     await h.dispose();
   }
@@ -103,6 +105,8 @@ void main() {
         if (!same) diffs.add('${_names[k]}: المرتجع ${_f(a)} والقلم ${_f(b)}');
       }
       rows
+        ..writeln('التصنيف (معلومة لا شرط): المبيعات/مردودات المبيعات — المرتجع ${_f(ret['sales'])}/${_f(ret['salesReturns'])} — '
+            'القلم ${_f(pen['sales'])}/${_f(pen['salesReturns'])}')
         ..writeln('أسطر الفاتورة (كمية×كلفة): المرتجع ${ret['invLines']} — القلم ${pen['invLines']}')
         ..writeln('حساب المخزون = قيمة المخزون؟ المرتجع ${_f((ret['inventory'] as num) - (ret['stockValue'] as num))} فرق — '
             'القلم ${_f((pen['inventory'] as num) - (pen['stockValue'] as num))} فرق');
@@ -113,5 +117,20 @@ void main() {
       }
       expect(diffs, isEmpty, reason: 'القلم لا يطابق المرتجع');
     }, timeout: const Timeout(Duration(minutes: 10)));
+  }
+
+  // ✏️ القلم وحده: ما لم يُرجع يبقى بكلفة يوم البيع، والزيادة وحدها بكلفة اليوم (1625)
+  for (final c in [
+    (qty: 4, price: 3500, cogs: 4000.0, what: 'تعديل السعر وحده: الكلفة تبقى 4 × 1000'),
+    (qty: 6, price: 3000, cogs: 4 * 1000.0 + 2 * 1625, what: 'زيادة 4←6: الزائد وحده بكلفة اليوم'),
+  ]) {
+    test('القلم: ${c.what}', () async {
+      final st = await _run(viaPen: true, cash: false, penQty: c.qty, penPrice: c.price, seed: 10 + c.qty);
+      print('\n✏️ ${c.what}: كلفة المبيعات ${_f(st['cogs'])} — المتوقع ${_f(c.cogs)} — أسطر ${st['invLines']} — '
+          'المتوسط ${_f(st['avg'])} — حساب المخزون ${_f(st['inventory'])} وقيمته ${_f(st['stockValue'])}');
+      expect((st['cogs'] as num).toDouble(), closeTo(c.cogs, 0.02), reason: 'كلفة المبيعات');
+      expect((st['avg'] as num).toDouble(), closeTo(1625, 0.01), reason: 'البيع لا يغيّر المتوسط');
+      expect(((st['inventory'] as num) - (st['stockValue'] as num)).abs(), lessThan(0.5), reason: 'حساب المخزون = قيمة المخزون');
+    }, timeout: const Timeout(Duration(minutes: 5)));
   }
 }

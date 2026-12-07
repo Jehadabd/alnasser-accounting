@@ -29,6 +29,7 @@ import '../accounting/posting_engine.dart' show PostingEngine;
 import '../erp/warranty/item_warranty.dart'; // 🛡️ ضمان السطر يُثبَّت عند الحفظ
 import '../erp/sales/invoice_returns.dart'; // ↩️ حارس الفاتورة التي عليها مرتجع
 import '../services/fifo_cost.dart'; // 📦 كلفة FIFO عند البيع
+import '../services/edit_cost_keeper.dart'; // ✏️ القلم = المرتجع في الكلفة
 import '../services/unit_cost_math.dart'; // 📐 كلفة الوحدة = كلفة الأساس × المعامل التراكمي
 
 
@@ -840,10 +841,24 @@ class InvoiceController {
           }
         }
 
+        // ✏️ القلم = المرتجع في الكلفة (EditCostKeeper): كلفة يوم البيع لما بقي ولما رجع، والمتوسط
+        //    يُعدَّل بالكمية الراجعة قبل أن تعود للرصيد. الجديدة والمعلّقة: كما كانت.
+        var keptCosts = const <String, ({double base, double value})>{};
+        var avgReturned = const <int>{};
+        if (!data.isNewInvoice && data.invoiceToManage?.status != 'معلقة') {
+          keptCosts = await EditCostKeeper.oldCosts(txn, invoiceId);
+          avgReturned = await EditCostKeeper.returnToAverage(txn, old: keptCosts, newItems: itemsToInsert);
+        }
+
         await txn.delete('invoice_items', where: 'invoice_id = ?', whereArgs: [invoiceId]);
 
         // 📦 FIFO: كلفة كل سطر من أقدم الكميات الباقية (الرصيد هنا بعد إرجاع البنود القديمة)
         final fifoTouched = await FifoCost.applyToSaleLines(txn, itemsToInsert);
+        if (keptCosts.isNotEmpty) {
+          await EditCostKeeper.keepSoldCost(txn, old: keptCosts, newItems: itemsToInsert);
+          // المادة التي رجع منها شيء: متوسطها عُدّل أعلاه كمرتجع المبيعات، لا يُعاد من طبقات FIFO
+          fifoTouched.removeAll(avgReturned);
+        }
 
         // 2. Insert new items (stock follows automatically)
         final batch = txn.batch();

@@ -241,6 +241,7 @@ Future<Object?> _seatOp(String op, Map<String, Object?> a) async {
         'inventory': await acc('inventory'),
         'cogs': await acc('cogs'),
         'sales': -(await acc('sales')),
+        'salesReturns': await acc('sales_returns'),
         'cash': _d(cash.first['b']),
         'debt': _d(cu['current_total_debt']),
         'invLines': [for (final l in lines) '${_d(l['q'])}×${_d(l['c'])}'],
