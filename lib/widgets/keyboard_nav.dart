@@ -244,6 +244,13 @@ class _FocusRingOverlayState extends State<FocusRingOverlay>
     return c;
   }
 
+  /// داخل قائمة منسدلة (DropdownButton) أو قائمة زر (PopupMenuButton)؟ صنفاهما خاصّان في
+  /// Flutter، فيُعرفان باسم النوع. النوافذ المنبثقة العادية (الحوارات) يبقى لها الإطار.
+  static bool _inMenu(BuildContext ctx) {
+    final t = ModalRoute.of(ctx)?.runtimeType.toString() ?? '';
+    return t.startsWith('_DropdownRoute') || t.startsWith('_PopupMenuRoute');
+  }
+
   /// كل إطار: موضع العنصر (يتغير مع التمرير وفتح النوافذ). لا setState إلا إذا تغيّر.
   void _sync() {
     Rect? r;
@@ -253,8 +260,12 @@ class _FocusRingOverlayState extends State<FocusRingOverlay>
     final ctx = node?.context;
     if (KeyboardFocusLook.show && node != null && node is! FocusScopeNode && ctx != null && ctx.mounted) {
       try {
-        // البطاقات التي ترسم «التركيز» بنفسها (مثل مرور الفأرة) لا تحتاج إطاراً
-        if (ctx.findAncestorWidgetOfExactType<KeyboardFocusLook>() == null) {
+        // البطاقات التي ترسم «التركيز» بنفسها (مثل مرور الفأرة) لا تحتاج إطاراً، ولا خانة
+        // الكتابة (لها إطار تركيزها الخاص ومؤشرها) ولا عناصر القائمة المنسدلة (لها تظليلها):
+        // كان الإطار يُرسم فوق إطار الخانة فيظهر إطاران (خانة الكمية والوحدة في الفاتورة).
+        if (ctx.findAncestorWidgetOfExactType<KeyboardFocusLook>() == null &&
+            ctx.findAncestorWidgetOfExactType<EditableText>() == null &&
+            !_inMenu(ctx)) {
           final box = ctx.findRenderObject();
           if (box is RenderBox && box.attached && box.hasSize) {
             final me = context.findRenderObject() as RenderBox?;

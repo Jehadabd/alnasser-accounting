@@ -91,4 +91,27 @@ void main() {
     expect(find.text('تسديد'), findsNothing);
     expect(find.text('سجل الديون'), findsOneWidget); // ما زلنا في النافذة
   });
+
+  testWidgets('إطار لوحة المفاتيح: على الزر نعم، وعلى خانة الكتابة لا (لها إطار تركيزها)', (t) async {
+    final field = FocusNode(), button = FocusNode();
+    await t.pumpWidget(app(Scaffold(
+      body: Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox(width: 200, child: TextField(focusNode: field)),
+          ElevatedButton(focusNode: button, onPressed: () {}, child: const Text('حفظ')),
+        ]),
+      ),
+    )));
+    final ring = find.descendant(of: find.byType(FocusRingOverlay), matching: find.byType(AnimatedPositioned));
+    await t.sendKeyEvent(LogicalKeyboardKey.tab); // آخر ما استُعمل: لوحة المفاتيح
+    button.requestFocus();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(ring, findsOneWidget, reason: 'الزر يأخذ الإطار');
+    field.requestFocus();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(ring, findsNothing, reason: 'خانة الكتابة لا يُرسم فوقها إطار ثانٍ');
+    await t.pump(const Duration(seconds: 1));
+  });
 }
