@@ -2050,13 +2050,17 @@ class _Run {
     count('إعادة تقييم الدولار');
   }
 
+  int winSleeps = 0;
   Future<void> perfLine() async {
     final n = await call('S1', 'mara', 'counts');
     final avg = winSaves == 0 ? 0 : (winMs / winSaves).round();
     perfFile.writeAsStringSync(
         '${m.scenarios},${(elapsed() / 60).toStringAsFixed(1)},$winSaves,$avg,$winMax,$winLock,${n['snapshots']},${n['transactions']},${n['lines']},${n['invoices']}\n',
         mode: FileMode.append);
-    if (avg > 3000) m.notes.add('الحفظ يبطؤ: متوسط ${avg}ms عند ${m.scenarios} سيناريو (${n['snapshots']} نسخة سجل)');
+    // نوم الحاسوب داخل النافذة يُحسب في زمن الحفظ (ساعة الحائط): لا يُعدّ بطئاً
+    final slept = SleepWatch.sleeps.length != winSleeps;
+    winSleeps = SleepWatch.sleeps.length;
+    if (avg > 3000 && !slept) m.notes.add('الحفظ يبطؤ: متوسط ${avg}ms عند ${m.scenarios} سيناريو (${n['snapshots']} نسخة سجل)');
     winSaves = 0;
     winMs = 0;
     winMax = 0;
@@ -2342,6 +2346,12 @@ void main() {
           if (x > 0) run.bad('سجل تعديلات فاتورة ${_sn(i)} ($u): $x نسخة لا تُبنى بدقة');
         }
         hist.add('${_sn(i)}: ${all.length} فاتورة، $snaps نسخة، أطولها $longest (غير معروفة $unknown)');
+      }
+      // VACUUM INTO يرفض ملفاً موجوداً: نتيجة تشغيل سابق (الاستئناف لا يمسحها) تُنقل جانباً
+      if (dbOut.existsSync()) {
+        final prev = File('${out.path}${sep}debt_book_prev.db');
+        if (prev.existsSync()) prev.deleteSync();
+        dbOut.renameSync(prev.path);
       }
       await run.raw('S1', 'shutdown', {'copyTo': dbOut.path}, const Duration(minutes: 30));
     } catch (e, st) {

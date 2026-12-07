@@ -200,7 +200,11 @@ Future<Object?> _seatOp(String op, Map<String, Object?> a) async {
       await dup('رقم مستند مخزني', 'SELECT doc_type || \' \' || doc_no AS k, COUNT(*) AS n FROM stock_docs GROUP BY doc_type, doc_no HAVING n > 1');
       await dup('رقم تحويل مخزني', 'SELECT transfer_number AS k, COUNT(*) AS n FROM stock_transfers GROUP BY transfer_number HAVING n > 1');
       await dup('رقم جلسة جرد', 'SELECT count_no AS k, COUNT(*) AS n FROM stock_counts GROUP BY count_no HAVING n > 1');
-      await dup('رقم قيد', 'SELECT entry_number AS k, COUNT(*) AS n FROM journal_entries GROUP BY entry_number HAVING n > 1');
+      // قيد رقم 0 بلا أسطر = بصمة فاتورة آجلة بلا نقد ولا كلفة (posting_engine): ليس رقماً
+      await dup('رقم قيد', '''
+          SELECT entry_number AS k, COUNT(*) AS n FROM journal_entries e
+          WHERE NOT (e.entry_number = 0 AND NOT EXISTS (SELECT 1 FROM journal_lines l WHERE l.entry_id = e.id))
+          GROUP BY entry_number HAVING n > 1''');
       await dup('معرّف حركة مخزون',
           'SELECT movement_uuid AS k, COUNT(*) AS n FROM stock_movements GROUP BY movement_uuid HAVING n > 1');
       await dup('اسم عميل', '''
