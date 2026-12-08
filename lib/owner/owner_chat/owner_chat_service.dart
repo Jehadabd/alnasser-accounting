@@ -214,6 +214,25 @@ class OwnerChatService {
   static String engineEnv(String accessKey, String ghToken, String login) =>
       'ACCESS_KEY=$accessKey\nGH_TOKEN=$ghToken\nSTATE_REPO=$login/$stateRepo\n';
 
+  /// ملف ‎.env مؤقت لزر «Import .env» (يطلب ملفاً لا نصاً).
+  /// في مجلد المؤقتات لا على سطح المكتب، ويُحذف وحده بعد 15 دقيقة وعند فتح الشاشة التالية
+  /// لأن فيه رمز GitHub.
+  static File get envFile => File(p.join(Directory.systemTemp.path, 'alnaser-owner-chat', 'owner-chat.env'));
+
+  static Future<File> writeEnvFile(String content) async {
+    final f = envFile;
+    await f.parent.create(recursive: true);
+    await f.writeAsString(content, flush: true);
+    Future.delayed(const Duration(minutes: 15), deleteEnvFile);
+    return f;
+  }
+
+  static Future<void> deleteEnvFile() async {
+    try {
+      if (await envFile.exists()) await envFile.delete();
+    } catch (_) {}
+  }
+
   static Map<String, String> _ghH(String t) => {
         'authorization': 'Bearer $t',
         'accept': 'application/vnd.github+json',

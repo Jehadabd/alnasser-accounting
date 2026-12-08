@@ -1,5 +1,6 @@
 // اختبار «رسائل المالك» على كود البرنامج نفسه: العنوان، المفتاح، وحزمة الخادم.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:alnaser/owner/owner_chat/owner_chat_service.dart';
 import 'package:archive/archive.dart';
@@ -83,5 +84,13 @@ void main() {
     expect(y, isNot(contains('8080')));
     final env = OwnerChatService.engineEnv('k1', 'ghp_x', 'me');
     expect(env.trim().split('\n'), ['ACCESS_KEY=k1', 'GH_TOKEN=ghp_x', 'STATE_REPO=me/${OwnerChatService.stateRepo}']);
+  });
+
+  test('ملف ‎.env المؤقت يُكتب في مجلد المؤقتات ويُحذف', () async {
+    final f = await OwnerChatService.writeEnvFile(OwnerChatService.engineEnv('k1', 'ghp_x', 'me'));
+    expect(f.path.startsWith(Directory.systemTemp.path), isTrue);
+    expect(await f.readAsString(), contains('GH_TOKEN=ghp_x'));
+    await OwnerChatService.deleteEnvFile();
+    expect(await f.exists(), isFalse);
   });
 }

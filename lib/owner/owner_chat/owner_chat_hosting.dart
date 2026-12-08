@@ -263,6 +263,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
   @override
   void initState() {
     super.initState();
+    OwnerChatService.deleteEnvFile(); // بقايا ملف ‎.env من مرة سابقة
     () async {
       final t = await OwnerChatService.ghToken();
       final lg = await OwnerChatService.ghLogin();
@@ -407,13 +408,28 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
           _copyRow('PORT', 'المنفذ', '8080'),
           FutureBuilder<String>(
             future: OwnerChatService.key(),
-            builder: (_, s) => _copyRow(
-              '.env',
-              'المتغيرات الثلاثة دفعة واحدة — للصقها في Import .env',
-              (s.data ?? '').isEmpty || _ghToken.text.trim().isEmpty || _login.isEmpty
+            builder: (_, s) {
+              final env = (s.data ?? '').isEmpty || _ghToken.text.trim().isEmpty || _login.isEmpty
                   ? ''
-                  : OwnerChatService.engineEnv(s.data!, _ghToken.text.trim(), _login),
-            ),
+                  : OwnerChatService.engineEnv(s.data!, _ghToken.text.trim(), _login);
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                _copyRow('.env', 'المتغيرات الثلاثة نصاً (إن قبلت المنصة اللصق)', env),
+                const SizedBox(height: 4),
+                FilledButton.icon(
+                  onPressed: env.isEmpty ? null : () => _envFile(env),
+                  icon: const Icon(Icons.insert_drive_file_rounded),
+                  label: const Text('إنشاء ملف .env لزر Import .env'),
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    'يُنشأ الملف وينسخ مساره. في Hostless اضغط Import .env ← في نافذة اختيار الملف الصق المسار (Ctrl+V) '
+                    'في خانة File name ← Open. يُحذف الملف وحده بعد 15 دقيقة (فيه رمز GitHub).',
+                    style: TextStyle(color: kSetMuted, fontSize: 12.5),
+                  ),
+                ),
+              ]);
+            },
           ),
         ]),
       ),
@@ -673,6 +689,17 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         if (!_pf.runsEngine) ...[const SizedBox(height: 14), _uiUrlField(g)],
       ],
     ]);
+  }
+
+  Future<void> _envFile(String env) async {
+    try {
+      final f = await OwnerChatService.writeEnvFile(env);
+      await Clipboard.setData(ClipboardData(text: f.path));
+      if (!kIsWeb && Platform.isWindows) await Process.run('explorer', ['/select,', f.path]);
+      if (mounted) setToast(context, 'أُنشئ الملف ونُسخ مساره — الصقه في نافذة Import .env');
+    } catch (e) {
+      if (mounted) setState(() => _error = 'تعذّر إنشاء ملف .env: $e');
+    }
   }
 
   Future<void> _saveZip() async {
