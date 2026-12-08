@@ -1,6 +1,7 @@
 // screens/main_screen.dart
 import '../widgets/new_invoice_menu.dart'; // 🪟 فاتورة في نافذة منفصلة
 import 'dart:async';
+import 'dart:io' show exit; // ⚡ إغلاق فوري (onWindowClose)
 
 import 'package:flutter/material.dart';
 import '../widgets/keyboard_nav.dart' show KeyboardFocusLook, KeyboardFocusState; // ⌨️
@@ -229,19 +230,29 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
       _closing = false;
       return;
     }
-    // 🛡️ محرك SimpleX لا يبقى يعمل بعد إغلاق البرنامج (كل رفع ينتظر اكتماله قبل أن ينتهي)
+    await _fastExit();
+  }
+
+  // ⚡ الإغلاق فوري للمستخدم: النافذة تختفي أولاً، ثم التنظيف بمهلة محددة، ثم إنهاء العملية.
+  //    كان destroy() ينتظر تفكيك البرنامج كله: استعلام SQLite طويل في الخلفية (التقارير،
+  //    الترحيل، التنبيهات — أطول مع قاعدة كبيرة) أو رفع جارٍ يؤخّر الخروج دقائق.
+  //    إنهاء العملية آمن للبيانات: ما حُفظ محفوظ (WAL)، وأي عملية لم تكتمل تُلغى كاملة
+  //    عند الفتح التالي — لا نصف حفظ. أزرار الحفظ مقفلة أثناء الحفظ، فلا حفظ يدوي معلّق.
+  Future<void> _fastExit() async {
     try {
-      await SimplexEngine.stop().timeout(const Duration(seconds: 4));
+      await windowManager.hide();
+    } catch (_) {}
+    // 🛡️ محرك SimpleX لا يبقى يعمل بعد إغلاق البرنامج
+    try {
+      await SimplexEngine.stop().timeout(const Duration(seconds: 3));
     } catch (_) {}
     try {
-      await TorEngine.stop(); // (Tor يُغلق نفسه أيضاً إن أُغلق البرنامج)
+      await TorEngine.stop().timeout(const Duration(seconds: 1)); // (Tor يُغلق نفسه أيضاً)
     } catch (_) {}
     try {
       await windowManager.setPreventClose(false);
-      await windowManager.destroy();
-    } catch (_) {
-      await SystemNavigator.pop();
-    }
+    } catch (_) {}
+    exit(0);
   }
 
   /// رسالة تأكيد الخروج مع خيار النسخ الاحتياطي
@@ -1003,8 +1014,12 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
         // ⭐ الحاسبة: النافذة نفسها (اسألني/احفظ دائماً/لا تحفظ)؛ الهاتف: النافذة القديمة
         final shouldExit = ExitBackup.supported ? await ExitBackup.onExit(context) : await _showExitConfirmation();
         if (shouldExit && mounted) {
-          // إغلاق التطبيق فعلياً عبر كل المنصات (ويندوز/أندرويد).
-          await SystemNavigator.pop();
+          // الحاسبة: الإغلاق الفوري نفسه (⚡ _fastExit)؛ الهاتف: الإغلاق المعتاد
+          if (ExitBackup.supported) {
+            await _fastExit();
+          } else {
+            await SystemNavigator.pop();
+          }
         }
       },
       child: Scaffold(
