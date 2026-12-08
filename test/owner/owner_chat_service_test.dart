@@ -73,4 +73,15 @@ void main() {
     await expectLater(OwnerChatService.deployGithub('hf_abc', (_) {}), throwsA(isA<OwnerChatDeployException>()));
     expect(await OwnerChatService.ghToken(), '');
   });
+
+  test('hostless.yaml يُرفع مع الكود، ونص ‎.env فيه المتغيرات الثلاثة فقط', () async {
+    expect(OwnerChatService.files, contains('hostless.yaml'));
+    final zip = ZipDecoder().decodeBytes(await OwnerChatService.buildZip());
+    final y = utf8.decode(zip.findFile('hostless.yaml')!.content as List<int>);
+    expect(y, contains('system: docker'));
+    expect(y, contains('dockerfile_path: Dockerfile'));
+    expect(y, isNot(contains('8080')));
+    final env = OwnerChatService.engineEnv('k1', 'ghp_x', 'me');
+    expect(env.trim().split('\n'), ['ACCESS_KEY=k1', 'GH_TOKEN=ghp_x', 'STATE_REPO=me/${OwnerChatService.stateRepo}']);
+  });
 }

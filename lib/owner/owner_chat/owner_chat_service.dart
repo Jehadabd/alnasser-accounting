@@ -46,6 +46,7 @@ class OwnerChatService {
     'server.js',
     'package.json',
     'Dockerfile',
+    'hostless.yaml', // إعداد بناء Hostless: يطبَّق وحده عند كل رفع (Docker + فحص TCP)
     'README.md',
     'public/index.html',
     'public/app.js',
@@ -202,6 +203,11 @@ class OwnerChatService {
   static Future<String> ghLogin() async => (await SharedPreferences.getInstance()).getString(_kGhLogin) ?? '';
 
   static String repoUrl(String login) => 'https://github.com/$login/$codeRepo';
+
+  /// متغيرات خادم المحرك بصيغة ‎.env (للصقها دفعة واحدة في «Import .env» على المنصة).
+  /// لا تُحفظ في أي ملف: تُنسخ إلى الحافظة فقط لأن فيها رمز GitHub.
+  static String engineEnv(String accessKey, String ghToken, String login) =>
+      'ACCESS_KEY=$accessKey\nGH_TOKEN=$ghToken\nSTATE_REPO=$login/$stateRepo\n';
 
   static Map<String, String> _ghH(String t) => {
         'authorization': 'Bearer $t',

@@ -12,7 +12,7 @@ RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 ENV STATE_DIR=/app/data
 # الاستضافات المجانية 256–512MB: سقف لذاكرة Node يترك هامشاً لـ ffmpeg (تحويل البصمات)
-ENV NODE_OPTIONS=--max-old-space-size=180
+ENV NODE_OPTIONS=--max-old-space-size=150
 ENV PORT=8080
 EXPOSE 8080
 CMD ["node", "server.js"]

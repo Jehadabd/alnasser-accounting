@@ -1,0 +1,8 @@
+# Hostless settings for the owner-chat server (applied on every push).
+# Build from the Dockerfile in the repo root; TCP health check on the app port.
+build:
+  system: docker
+dockerfile_path: Dockerfile
+health_check:
+  type: tcp
+  interval_in_seconds: 10
