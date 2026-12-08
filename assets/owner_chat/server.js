@@ -60,7 +60,7 @@ const VERSION = '1.0.0';
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 8080);
 const ACCESS_KEY = (process.env.ACCESS_KEY || '').trim();
-const STATE_DIR = process.env.STATE_DIR || path.join(HERE, 'data');
+const STATE_DIR = pickStateDir();
 const PUBLIC_DIR = path.join(HERE, 'public');
 const MAX_UPLOAD = 64 * 1024 * 1024;
 const QUEUE_MAX = 20000;
@@ -84,7 +84,26 @@ if (ACCESS_KEY.length < 24) {
   }).listen(PORT, HOST);
   await new Promise(() => {}); // يوقف تقييم باقي الملف؛ الخادم الصغير يبقى يعمل
 }
-fs.mkdirSync(STATE_DIR, { recursive: true });
+
+// مجلد الحالة: بعض الاستضافات تشغّل الحاوية بنظام ملفات لا يُكتب فيه (ظهر على Hostless:
+// ‎ENOENT '/app/data'). نجرّب بالترتيب ونأخذ أول مجلد يقبل الكتابة فعلاً؛ المؤقت يكفي لأن
+// الحالة محفوظة مشفّرة على GitHub/HF وتُستعاد عند كل تشغيل.
+function pickStateDir() {
+  const tries = [process.env.STATE_DIR, path.join(HERE, 'data'), path.join(os.tmpdir(), 'owner-chat-data')];
+  for (const d of [...new Set(tries.filter(Boolean))]) {
+    try {
+      fs.mkdirSync(d, { recursive: true });
+      const probe = path.join(d, `.w${process.pid}`);
+      fs.writeFileSync(probe, '1');
+      fs.rmSync(probe, { force: true });
+      if (d !== tries[0]) console.error(`مجلد الحالة: ${d} (البديل)`);
+      return d;
+    } catch (e) {
+      console.error(`مجلد الحالة ${d} لا يُكتب فيه (${e.code || e.message}) — أجرّب التالي`);
+    }
+  }
+  throw new Error('لا يوجد مجلد قابل للكتابة لحالة الخادم');
+}
 
 // ─────────────────────────── التشفير والملفات ───────────────────────────
 const encKey = crypto.createHash('sha256').update(`alnaser-owner-chat:${ACCESS_KEY}`).digest();
