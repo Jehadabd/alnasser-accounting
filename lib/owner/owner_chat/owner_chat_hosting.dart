@@ -20,6 +20,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../widgets/settings_kit.dart';
@@ -99,8 +100,8 @@ final _guides = <OcPlatform, _Guide>{
     icon: Icons.hub_rounded,
     color: Color(0xFF0F766E),
     tagline: 'المحرك + الواجهة — لا ينام',
-    what: 'خطة Sandbox المجانية تعمل دائماً بلا نوم. البرنامج يرفع الكود إلى GitHub بالزر نفسه، وتكمل في Northflank بإنشاء خدمة من المستودع. '
-        'تنبيه: صفحة أسعارهم تقول «بلا بطاقة» ومصادر أخرى تقول إنها تُطلب للتفعيل — إن طلب منك بطاقة فاتركه واستخدم Render.',
+    what: 'خطة Sandbox المجانية تعمل دائماً بلا نوم. أربع خطوات لكل منها زر يفتح صفحتها، ثم زر واحد يفعل الباقي كله تلقائياً. '
+        'إن طلب Northflank بطاقة فاتركه واستخدم Render.',
     site: 'https://app.northflank.com/signup',
     siteLabel: 'app.northflank.com',
     steps: [
@@ -226,7 +227,10 @@ class OwnerChatHosting extends StatefulWidget {
 }
 
 class _OwnerChatHostingState extends State<OwnerChatHosting> {
-  OcPlatform _pf = OcPlatform.render;
+  OcPlatform _pf = OcPlatform.northflank;
+  final _nfToken = TextEditingController();
+  bool _nfSigned = false; // «سجّلت في Northflank» (يُحفظ)
+  bool _showNf = false;
   bool _auto = true;
   final _ghToken = TextEditingController();
   final _ui = TextEditingController();
@@ -247,8 +251,12 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
       final t = await OwnerChatService.ghToken();
       final lg = await OwnerChatService.ghLogin();
       final ui = await OwnerChatService.uiUrl();
+      final nf = await OwnerChatService.nfToken();
+      final signed = (await SharedPreferences.getInstance()).getBool('owner_chat_nf_signed') ?? false;
       if (!mounted) return;
       setState(() {
+        _nfToken.text = nf;
+        _nfSigned = signed || nf.isNotEmpty;
         _ghToken.text = t;
         _login = lg;
         _renderUrl = lg.isEmpty ? null : OwnerChatService.renderDeployUrl(lg);
@@ -260,6 +268,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
   @override
   void dispose() {
     _ghToken.dispose();
+    _nfToken.dispose();
     _ui.dispose();
     super.dispose();
   }
@@ -305,6 +314,154 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
       if (mounted) setState(() => _deploying = false);
     }
   }
+
+  Future<void> _deployNf() async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _deploying = true;
+      _error = null;
+      _log.clear();
+    });
+    try {
+      await OwnerChatService.deployNorthflank(_ghToken.text, _nfToken.text, (m) {
+        if (mounted) setState(() => _log.add(m));
+      });
+      final lg = await OwnerChatService.ghLogin();
+      if (!mounted) return;
+      setState(() {
+        _login = lg;
+        _log.add('✓ انتهى — امسح رمز الآيفون في الخطوة ٣ أسفل الشاشة');
+      });
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _deploying = false);
+    }
+  }
+
+  /// خطوات Northflank: لكل خطوة زر يفتح صفحتها، ثم زر واحد يفعل الباقي كله.
+  Widget _nfWizard() {
+    final ghDone = _login.isNotEmpty || _ghToken.text.trim().isNotEmpty;
+    final ghTokDone = _ghToken.text.trim().startsWith('ghp_') || _ghToken.text.trim().startsWith('github_pat_');
+    final nfTokDone = _nfToken.text.trim().length >= 20;
+    final live = widget.engineUrl.contains('code.run');
+    final ready = ghTokDone && nfTokDone && !_deploying;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _WizStep(
+        n: 1,
+        done: ghDone,
+        title: 'حساب GitHub',
+        text: 'سجّل الدخول (أو أنشئ حساباً مجانياً).',
+        link: 'https://github.com/login',
+        linkLabel: 'فتح GitHub',
+        onLink: _open,
+      ),
+      _WizStep(
+        n: 2,
+        done: ghTokDone,
+        title: 'رمز GitHub',
+        text: 'الصفحة تفتح جاهزة بصلاحية repo ← Expiration: ‎No expiration ← Generate token ← انسخه والصقه هنا.',
+        link: 'https://github.com/settings/tokens/new?scopes=repo&description=alnaser-owner-chat',
+        linkLabel: 'إنشاء الرمز',
+        onLink: _open,
+        field: _tokenField(_ghToken, 'ghp_…', _showToken, () => setState(() => _showToken = !_showToken)),
+      ),
+      _WizStep(
+        n: 3,
+        done: _nfSigned,
+        title: 'حساب Northflank',
+        text: 'سجّل بحساب GitHub واسمح له بالوصول إلى المستودعات. إن طلب بطاقة فتوقف واختر Render.',
+        link: 'https://app.northflank.com/signup',
+        linkLabel: 'فتح Northflank',
+        onLink: (u) async {
+          await _open(u);
+          if (!_nfSigned) {
+            setState(() => _nfSigned = true);
+            (await SharedPreferences.getInstance()).setBool('owner_chat_nf_signed', true);
+          }
+        },
+      ),
+      _WizStep(
+        n: 4,
+        done: nfTokDone,
+        title: 'رمز Northflank',
+        text: 'في الصفحة: إن لم يوجد دور API ← Create API role ← الاسم alnaser ← فعّل كل الصلاحيات ← Save. '
+            'ثم Create API token ← اختر الدور ← Create ← انسخ الرمز والصقه هنا.',
+        link: 'https://app.northflank.com/s/account/api/tokens',
+        linkLabel: 'صفحة رموز API',
+        onLink: _open,
+        field: _tokenField(_nfToken, 'رمز Northflank', _showNf, () => setState(() => _showNf = !_showNf)),
+      ),
+      _WizStep(
+        n: 5,
+        done: live,
+        title: 'تشغيل كل شيء تلقائياً',
+        text: 'يرفع الكود إلى GitHub، وينشئ المشروع والخدمة في Northflank (Dockerfile، المنفذ 8080، المتغيرات)، '
+            'وينتظر البناء، ويجلب الرابط ويفحصه، فيظهر رمز الآيفون. للتحديث لاحقاً: الزر نفسه.',
+        action: FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: _green, padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16)),
+          onPressed: ready ? _deployNf : null,
+          icon: _deploying
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Icon(Icons.rocket_launch_rounded),
+          label: Text(live ? 'تحديث الخادم' : 'تشغيل كل شيء تلقائياً'),
+        ),
+        last: true,
+      ),
+      if (!ready && !_deploying)
+        const Padding(
+          padding: EdgeInsets.only(top: 4),
+          child: Text('الزر يتفعّل بعد لصق الرمزين (الخطوتان 2 و 4).', style: TextStyle(color: kSetMuted, fontSize: 12.5)),
+        ),
+      if (_log.isNotEmpty || _error != null) ...[const SizedBox(height: 10), _logBox()],
+      const SizedBox(height: 8),
+      const SetBanner('الرمزان يُحفظان في التخزين الآمن على هذه الحاسبة. لا تُظهرهما في صورة؛ إن ظهر أحدهما احذفه وأنشئ غيره.',
+          kind: SetBannerKind.info),
+    ]);
+  }
+
+  Widget _tokenField(TextEditingController c, String hint, bool show, VoidCallback toggle) => TextField(
+        controller: c,
+        obscureText: !show,
+        onChanged: (_) => setState(() {}),
+        textDirection: TextDirection.ltr,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: hint,
+          hintTextDirection: TextDirection.ltr,
+          prefixIcon: const Icon(Icons.vpn_key_rounded, size: 20),
+          suffixIcon: IconButton(
+            tooltip: show ? 'إخفاء' : 'إظهار',
+            icon: Icon(show ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 20),
+            onPressed: toggle,
+          ),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+
+  Widget _logBox() => Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(12), border: Border.all(color: kSetBorder)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          for (var i = 0; i < _log.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(
+                  i == _log.length - 1 && _deploying ? Icons.more_horiz_rounded : Icons.check_circle_rounded,
+                  size: 18,
+                  color: i == _log.length - 1 && _deploying ? kSetMuted : kSetGreen,
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: SelectableText(_log[i], style: const TextStyle(height: 1.4))),
+              ]),
+            ),
+          if (_error != null) ...[const SizedBox(height: 6), SetBanner('هنا وقع خطأ: $_error', kind: SetBannerKind.error)],
+        ]),
+      );
 
   Future<void> _prepare(_Guide g) async {
     setState(() {
@@ -447,7 +604,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         ),
       ],
       const SizedBox(height: 12),
-      if (_pf == OcPlatform.northflank) _renderAutoPane(steps: g.steps) else if (_pf == OcPlatform.render && _auto) _renderAutoPane() else ...[
+      if (_pf == OcPlatform.northflank) _nfWizard() else if (_pf == OcPlatform.render && _auto) _renderAutoPane() else ...[
         _Section('الخطوات', [for (var i = 0; i < g.steps.length; i++) _Num(i + 1, g.steps[i])]),
         if (g.commands.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -707,6 +864,71 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
           ),
         ],
       ]);
+}
+
+/// خطوة في المعالج: رقم (✓ عند اكتمالها) + شرح + زر يفتح صفحتها + حقل أو زر تنفيذ.
+class _WizStep extends StatelessWidget {
+  const _WizStep({
+    required this.n,
+    required this.done,
+    required this.title,
+    required this.text,
+    this.link,
+    this.linkLabel,
+    this.onLink,
+    this.field,
+    this.action,
+    this.last = false,
+  });
+  final int n;
+  final bool done;
+  final String title;
+  final String text;
+  final String? link;
+  final String? linkLabel;
+  final Future<void> Function(String)? onLink;
+  final Widget? field;
+  final Widget? action;
+  final bool last;
+
+  @override
+  Widget build(BuildContext context) => IntrinsicHeight(
+        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Column(children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: done ? kSetGreen : _green.withValues(alpha: 0.12), shape: BoxShape.circle),
+              child: done
+                  ? const Icon(Icons.check_rounded, size: 18, color: Colors.white)
+                  : Text('$n', style: const TextStyle(fontWeight: FontWeight.w800, color: _green)),
+            ),
+            if (!last) Expanded(child: Container(width: 2, margin: const EdgeInsets.symmetric(vertical: 4), color: kSetBorder)),
+          ]),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: last ? 0 : 16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
+                  if (link != null)
+                    TextButton.icon(
+                      onPressed: () => onLink?.call(link!),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: Text(linkLabel ?? 'فتح'),
+                    ),
+                ]),
+                Text(text, style: const TextStyle(color: kSetMuted, height: 1.55, fontSize: 13.5)),
+                if (field != null) ...[const SizedBox(height: 8), field!],
+                if (action != null) ...[const SizedBox(height: 10), Align(alignment: AlignmentDirectional.centerStart, child: action!)],
+              ]),
+            ),
+          ),
+        ]),
+      );
 }
 
 /// منصات فُحصت (ديسمبر 2026) ولا تناسب: لماذا، حتى لا يُعاد تجريبها.
