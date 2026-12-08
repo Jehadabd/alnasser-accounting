@@ -64,7 +64,7 @@ const ACCESS_KEY = (process.env.ACCESS_KEY || '').trim();
 const STATE_DIR = pickStateDir();
 const PUBLIC_DIR = path.join(HERE, 'public');
 const MAX_UPLOAD = 64 * 1024 * 1024;
-const QUEUE_MAX = 20000;
+const QUEUE_MAX = 6000; // سجل مشترك لكل الأجهزة (لا يُحذف عند الاستلام): جهاز جديد يجد المحادثات
 const MEDIA_DAYS = 14;
 const HISTORY_PER_CHAT = 40;
 const HISTORY_MAX = 4000;
@@ -428,6 +428,7 @@ function enqueue(ev) {
 }
 
 // تشخيص يظهر في سجل الاستضافة: هل تصل الرسائل؟ هل تُفك؟
+const pushStats = { sent: 0, failed: 0, lastError: null, lastAt: 0 };
 const diag = { wa: null, lib: null, incoming: 0, history: 0, shown: 0, undecryptable: 0, lastIn: 0, lastUndecryptable: 0, logged: '' };
 try {
   diag.lib = JSON.parse(fs.readFileSync(path.join(HERE, 'node_modules', 'baileys', 'package.json'), 'utf8')).version;
@@ -454,7 +455,7 @@ function status() {
     error: lastError,
     rev,
     store: REMOTE ? { ok: remote.ok, at: remote.at, error: remote.error } : null,
-    diag: { wa: diag.wa, lib: diag.lib, incoming: diag.incoming, shown: diag.shown, undecryptable: diag.undecryptable, history: diag.history },
+    diag: { wa: diag.wa, lib: diag.lib, incoming: diag.incoming, shown: diag.shown, undecryptable: diag.undecryptable, history: diag.history, subs: subs.length, push: pushStats },
   };
 }
 const pushStatus = () => broadcast(status());
@@ -614,28 +615,42 @@ function once(temp, fn) {
   return p;
 }
 
-async function notify(lite) {
-  if (lite.fromMe || anyVisible() || !subs.length) return;
-  const who = names[lite.chat] || (lite.chat.endsWith('@g.us') ? 'مجموعة' : `+${lite.chat.split('@')[0]}`);
-  const preview =
-    lite.type === 'text'
-      ? lite.text
-      : { image: '📷 صورة', video: '🎥 فيديو', ptt: '🎤 بصمة صوتية', audio: '🎵 صوت', sticker: 'ملصق', document: `📄 ${lite.fileName}` }[lite.type] || 'رسالة';
-  const title = lite.author && lite.authorName ? `${who} — ${lite.authorName}` : who;
-  const payload = JSON.stringify({ title, body: String(preview || '').slice(0, 180), chat: lite.chat });
+
+/** يرسل إشعاراً لكل الأجهزة المشتركة؛ المنتهي يُحذف. يعيد عدد ما وصل. */
+async function pushAll(payload) {
   const keep = [];
+  let ok = 0;
   for (const s of subs) {
     try {
       await webpush.sendNotification(s, payload, { TTL: 86400, urgency: 'high' });
       keep.push(s);
+      ok++;
+      pushStats.sent++;
+      pushStats.lastAt = Date.now();
     } catch (e) {
+      pushStats.failed++;
+      pushStats.lastError = `${e.statusCode || ''} ${String(e.body || e.message || e).slice(0, 160)}`.trim();
+      console.error('تعذّر إرسال إشعار:', pushStats.lastError);
       if (e.statusCode !== 404 && e.statusCode !== 410) keep.push(s); // منتهٍ ⇒ يُحذف
     }
   }
   if (keep.length !== subs.length) {
     subs = keep;
-    saveLater('push.enc', () => subs);
+    saveLater('push.enc', () => subs, 400, true);
   }
+  return ok;
+}
+
+async function notify(lite) {
+  if (lite.fromMe || anyVisible() || !subs.length) return;
+  const num = lite.chat.split('@')[0];
+  const who = names[lite.chat] || (lite.chat.endsWith('@g.us') ? 'مجموعة' : lite.chat.endsWith('@lid') ? 'جهة اتصال' : `+${num}`);
+  const preview =
+    lite.type === 'text'
+      ? lite.text
+      : { image: '📷 صورة', video: '🎥 فيديو', ptt: '🎤 بصمة صوتية', audio: '🎵 صوت', sticker: 'ملصق', document: `📄 ${lite.fileName}` }[lite.type] || 'رسالة';
+  const title = lite.author && lite.authorName ? `${who} — ${lite.authorName}` : who;
+  await pushAll(JSON.stringify({ title: title || 'رسالة جديدة', body: String(preview || 'رسالة').slice(0, 180), chat: lite.chat }));
 }
 
 function handleMessage(m, { history = false } = {}) {
@@ -686,7 +701,9 @@ async function connect() {
     version,
     logger: pino({ level: process.env.WA_LOG || 'error' }), // أخطاء المكتبة (فك التشفير…) تظهر في سجل الاستضافة
     printQRInTerminal: false,
-    browser: ['Alnaser Owner', 'Safari', VERSION],
+    // جهاز «Chrome» عادي كواتساب ويب (كخادم رسائل الزبائن): واتساب للأعمال يسأل عندها عن اسم
+    // الموظف عند الربط، ويُعامل الجهاز كجهاز ويب كامل. (الاسم المخصص كان يُسقط هذا السؤال.)
+    browser: BaileysNS.Browsers?.ubuntu?.('Chrome') || ['Ubuntu', 'Chrome', '22.04.4'],
     markOnlineOnConnect: false,
     emitOwnEvents: false, // ما يُرسل من هنا يصل الآيفون بردّ مباشر، لا كحدث مكرر
     syncFullHistory: false,
@@ -903,7 +920,75 @@ function ffmpeg(input, args, outExt) {
   });
 }
 
-const toOpus = (buf) => ffmpeg(buf, ['-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k', '-f', 'ogg'], 'ogg');
+// البصمة بالشكل الذي يشغّله واتساب الآيفون: Opus أحادي 48kHz بإطارات 120ms، بلا أي وسوم
+// (وسوم ffmpeg — المشفّر والفصول — تجعل الآيفون يقول «المقطع غير متوفر»)، ثم وسم OpusTags
+// كما تكتبه تطبيقات واتساب نفسها: المورّد "WhatsApp" بلا تعليقات.
+async function toOpus(buf) {
+  const ogg = await ffmpeg(
+    buf,
+    ['-vn', '-map_metadata', '-1', '-map_chapters', '-1', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k',
+      '-application', 'voip', '-frame_duration', '120', '-page_duration', '600000000', '-fflags', '+bitexact', '-flags:a', '+bitexact', '-f', 'ogg'],
+    'ogg',
+  );
+  return whatsappOpusTags(ogg);
+}
+
+// ── Ogg: قراءة الصفحات، إعادة كتابة OpusTags، المدة الحقيقية ──
+const OGG_CRC = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let r = i << 24;
+    for (let j = 0; j < 8; j++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1;
+    t[i] = r >>> 0;
+  }
+  return t;
+})();
+function oggCrc(b) {
+  let c = 0;
+  for (let i = 0; i < b.length; i++) c = ((c << 8) ^ OGG_CRC[((c >>> 24) ^ b[i]) & 0xff]) >>> 0;
+  return c >>> 0;
+}
+function oggPages(b) {
+  const pages = [];
+  let o = 0;
+  while (o + 27 <= b.length && b.toString('latin1', o, o + 4) === 'OggS') {
+    const n = b[o + 26];
+    let len = 0;
+    for (let i = 0; i < n; i++) len += b[o + 27 + i];
+    pages.push({ start: o, hlen: 27 + n, len, flags: b[o + 5] });
+    o += 27 + n + len;
+  }
+  return o === b.length ? pages : null;
+}
+function whatsappOpusTags(ogg) {
+  const pages = oggPages(ogg);
+  if (!pages || pages.length < 3) return ogg;
+  const p = pages[1];
+  const body = ogg.subarray(p.start + p.hlen, p.start + p.hlen + p.len);
+  if (body.toString('latin1', 0, 8) !== 'OpusTags' || pages[2].flags & 1) return ogg; // الوسوم تمتد لصفحة ثانية: نتركها
+  const vendor = Buffer.from('WhatsApp');
+  const nb = Buffer.alloc(8 + 4 + vendor.length + 4);
+  nb.write('OpusTags', 0, 'latin1');
+  nb.writeUInt32LE(vendor.length, 8);
+  vendor.copy(nb, 12);
+  nb.writeUInt32LE(0, 12 + vendor.length);
+  const hdr = Buffer.from(ogg.subarray(p.start, p.start + 27));
+  hdr[26] = 1;
+  const page = Buffer.concat([hdr, Buffer.from([nb.length]), nb]);
+  page.writeUInt32LE(0, 22);
+  page.writeUInt32LE(oggCrc(page), 22);
+  return Buffer.concat([ogg.subarray(0, p.start), page, ogg.subarray(p.start + p.hlen + p.len)]);
+}
+/** مدة Ogg/Opus بالثواني من موضع آخر صفحة ناقص pre-skip (لا تقدير من الحجم). */
+function opusSeconds(ogg) {
+  const pages = oggPages(ogg);
+  if (!pages?.length) return Math.max(1, Math.round((ogg.length * 8) / 32000));
+  const head = ogg.subarray(pages[0].start + pages[0].hlen);
+  const preSkip = head.toString('latin1', 0, 8) === 'OpusHead' ? head.readUInt16LE(10) : 0;
+  const last = pages[pages.length - 1];
+  const gran = Number(ogg.readBigUInt64LE(last.start + 6));
+  return Math.max(1, Math.round((gran - preSkip) / 48000));
+}
 const toAac = (buf) => ffmpeg(buf, ['-vn', '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', '-f', 'mp4'], 'm4a');
 const toMp4 = (buf) =>
   ffmpeg(buf, ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1280,iw)':-2", '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', '-f', 'mp4'], 'mp4');
@@ -944,16 +1029,20 @@ async function videoForWhatsApp(buf, mime) {
 }
 
 async function audioSeconds(buf) {
-  // مدة تقريبية من حجم OGG/Opus 32kbps (واتساب يعرضها فقط)
-  return Math.max(1, Math.round((buf.length * 8) / 32000));
+  return opusSeconds(buf);
 }
 
 // ─────────────────────────── الإرسال ───────────────────────────
+const DEFAULT_CC = (process.env.DEFAULT_CC || '964').replace(/\D/g, '') || '964';
 function toJid(chat) {
-  const c = String(chat || '');
+  const c = String(chat || '').replace(/[٠-٩]/g, (x) => '٠١٢٣٤٥٦٧٨٩'.indexOf(x));
   if (c.includes('@')) return jidNormalizedUser(c);
-  const d = c.replace(/\D/g, '');
-  return d.length >= 8 ? `${d}@s.whatsapp.net` : null;
+  let d = c.replace(/\D/g, '');
+  if (!c.trim().startsWith('+')) {
+    if (d.startsWith('00')) d = d.slice(2);
+    else if (d.startsWith('0')) d = DEFAULT_CC + d.slice(1); // 0770… ⇒ 964770…
+  }
+  return d.length >= 8 && d.length <= 15 ? `${d}@s.whatsapp.net` : null;
 }
 
 async function ensureConnected() {
@@ -984,7 +1073,18 @@ async function sendText(chat, text, quoted) {
   const m = await sock.sendMessage(jid, { text: String(text) }, quotedFor(jid, quoted));
   recentlySent.set(m.key.id, Date.now());
   keepSent(m);
-  return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid };
+  return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid, lite: toLite(m) };
+}
+
+/** ما أرسله جهاز يظهر في أجهزتك الأخرى أيضاً (كواتساب): يدخل السجل المشترك.
+ *  sentTemp يجعل الجهاز المرسل يتجاهله (عنده نسخته المؤقتة التي تتحول بـ «sent»). */
+const sharedIds = new Set();
+function shareSent(r, temp) {
+  const lite = r?.lite;
+  if (!lite || sharedIds.has(lite.id)) return; // إعادة الطلب نفسه (once) لا تكرر
+  sharedIds.add(lite.id);
+  if (sharedIds.size > 2000) sharedIds.delete(sharedIds.values().next().value);
+  enqueue({ t: 'msg', m: { ...lite, chat: r.chat ? canon(r.chat) : lite.chat, sentTemp: temp || null } });
 }
 
 async function sendMedia(chat, type, buf, mime, caption, fileName) {
@@ -1008,7 +1108,7 @@ async function sendMedia(chat, type, buf, mime, caption, fileName) {
   keepSent(m);
   const lite = toLite(m);
   if (lite) rememberMedia(m, lite);
-  return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid };
+  return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid, lite };
 }
 
 setInterval(() => {
@@ -1148,6 +1248,31 @@ export const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
 
+    if (route === 'POST /api/push-test') {
+      if (!subs.length) return json(res, 200, { ok: false, error: 'no_subs', stats: pushStats });
+      const payload = JSON.stringify({ title: 'رسائل المالك', body: 'إشعار تجريبي — الإشعارات تعمل ✓', chat: null });
+      const delay = Math.min(15, Math.max(0, Number(url.searchParams.get('delay') || 0)));
+      if (delay) {
+        // الآيفون يوقف التطبيق حين يُغلق؛ الخادم ينتظر ثم يرسل
+        setTimeout(() => pushAll(payload).catch(() => {}), delay * 1000);
+        return json(res, 200, { ok: true, scheduled: delay, subs: subs.length });
+      }
+      const n = await pushAll(payload);
+      return json(res, 200, { ok: n > 0, delivered: n, subs: subs.length, stats: pushStats });
+    }
+
+    if (route === 'GET /api/check-number') {
+      // هل الرقم على واتساب؟ (قبل فتح محادثة جديدة)
+      const jid = toJid(url.searchParams.get('n') || '');
+      if (!jid || !sock || !connected) return json(res, 200, { ok: true, known: false, jid });
+      try {
+        const [r] = (await Promise.race([sock.onWhatsApp(jid), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 8000))])) || [];
+        return json(res, 200, { ok: true, known: true, exists: !!r?.exists, jid: r?.jid ? canon(r.jid, r.lid) : jid });
+      } catch {
+        return json(res, 200, { ok: true, known: false, jid });
+      }
+    }
+
     if (route === 'GET /api/state') return json(res, 200, { ok: true, rev, blob: store ? encrypt({ rev, store }) : null });
 
     if (route === 'POST /api/state') {
@@ -1216,7 +1341,10 @@ export const server = http.createServer(async (req, res) => {
       if (!buf.length) return json(res, 400, { ok: false, error: 'empty' });
       const temp = url.searchParams.get('temp') || '';
       const r = await once(temp, () => sendMedia(chat, type, buf, req.headers['content-type'], caption, name));
-      return json(res, 200, { ok: true, ...r });
+      const out = { ok: true, id: r.id, ts: r.ts, chat: r.chat };
+      json(res, 200, out);
+      shareSent(r, temp);
+      return;
     }
 
     return json(res, 404, { ok: false, error: 'not_found' });
@@ -1270,13 +1398,10 @@ wss.on('connection', (ws) => {
           send(ws, { t: 'synced', seq: q.seq });
           break;
         }
-        case 'ackq': {
-          const upTo = Number(msg.upTo || 0);
-          const before = q.items.length;
-          q.items = q.items.filter((x) => x.seq > upTo);
-          if (q.items.length !== before) saveLater('queue.enc', () => q);
+        case 'ackq':
+          // كان يحذف ما استلمه هذا الجهاز — فلا يجده جهاز ثانٍ. السجل يبقى الآن لكل الأجهزة،
+          // وكل جهاز يتذكر موضعه (after) بنفسه؛ الحجم محدود بـ QUEUE_MAX.
           break;
-        }
         case 'vis':
           c.visible = !!msg.v;
           c.visAt = Date.now();
@@ -1297,7 +1422,8 @@ wss.on('connection', (ws) => {
           break;
         case 'send': {
           const r = await once(msg.temp, () => sendText(msg.chat, msg.text, msg.quoted));
-          send(ws, { t: 'sent', temp: msg.temp, ...r });
+          send(ws, { t: 'sent', temp: msg.temp, id: r.id, ts: r.ts, chat: r.chat });
+          shareSent(r, msg.temp);
           break;
         }
         case 'react':

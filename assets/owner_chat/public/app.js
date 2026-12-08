@@ -422,6 +422,8 @@ async function applyBatch(items) {
         }
         const k = `${m.chat}|${m.id}`;
         if (S.thread.has(k) || (await P(msgs.count(k)))) continue;
+        // ما أرسله هذا الجهاز نفسه: عنده نسخته المؤقتة، و«sent» يحوّلها (لا نكررها)
+        if (m.sentTemp && (S.thread.has(`${m.chat}|${m.sentTemp}`) || (await P(msgs.count(`${m.chat}|${m.sentTemp}`))))) continue;
         const rec = { ...m, k, status: m.fromMe ? Math.max(1, S.pendingAck.get(k) || 0) : 0, rd: !!ev.history || m.fromMe };
         S.pendingAck.delete(k);
         msgs.put(rec);
@@ -937,6 +939,18 @@ function badge() {
 
 const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
 
+/** إشعار تجريبي من الخادم: يثبت أن السلسلة كلها تعمل (الخادم ← Apple ← الآيفون). */
+async function testPush() {
+  try {
+    await enablePush(false); // يجدّد الاشتراك إن تغيّر
+    const r = await apiJson('/api/push-test?delay=6', { method: 'POST' });
+    if (!r.ok) return toast(r.error === 'no_subs' ? 'لا اشتراك على الخادم — اضغط تفعيل الإشعارات' : 'تعذّر الاختبار', 5000);
+    toast('اخرج إلى الشاشة الرئيسية الآن — يصل الإشعار بعد 6 ثوانٍ', 5000);
+  } catch (e) {
+    toast(`تعذّر الاختبار (${e.message || e})`);
+  }
+}
+
 async function enablePush(fromTap) {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !window.Notification) {
     if (fromTap) toast(isIOS() && !standalone() ? 'أضف التطبيق إلى الشاشة الرئيسية أولاً، ثم افتحه من أيقونته' : 'هذا المتصفح لا يدعم الإشعارات');
@@ -1253,19 +1267,48 @@ function chatRow(c) {
   );
 }
 
-function normalizePhone(raw) {
-  let d = latinDigits(raw).replace(/[^\d+]/g, '');
-  if (d.startsWith('+')) d = d.slice(1);
-  else if (d.startsWith('00')) d = d.slice(2);
-  else if (d.startsWith('0')) {
-    // رقم محلي ⇒ رمز دولة الحساب المرتبط
-    const me = S.st.me || '';
-    const cc = ['964', '966', '971', '962', '963', '961', '965', '968', '974', '973', '970', '967', '20', '90', '98', '1', '44', '49'].find((x) => me.startsWith(x));
-    if (!cc) return null;
-    d = cc + d.slice(1);
-  }
-  d = d.replace(/\D/g, '');
+// رموز الدول: العراق افتراضياً، ويُحفظ آخر اختيار على هذا الجهاز
+const COUNTRIES = [
+  ['964', 'العراق'], ['966', 'السعودية'], ['971', 'الإمارات'], ['962', 'الأردن'], ['963', 'سوريا'], ['961', 'لبنان'],
+  ['965', 'الكويت'], ['968', 'عُمان'], ['974', 'قطر'], ['973', 'البحرين'], ['970', 'فلسطين'], ['967', 'اليمن'],
+  ['20', 'مصر'], ['90', 'تركيا'], ['98', 'إيران'], ['44', 'بريطانيا'], ['49', 'ألمانيا'], ['1', 'أمريكا وكندا'],
+];
+function countryCode() {
+  try {
+    const v = localStorage.getItem('oc_cc');
+    if (v && COUNTRIES.some(([c]) => c === v)) return v;
+  } catch {}
+  return '964';
+}
+function setCountryCode(cc) {
+  try {
+    localStorage.setItem('oc_cc', cc);
+  } catch {}
+}
+
+/** الرقم كما يكتبه الناس ⇒ رقم دولي بلا +. ‎0770… مع العراق ⇒ 964770…؛ ‎+ أو 00 ⇒ دولي كما هو. */
+function normalizePhone(raw, cc = countryCode()) {
+  const t = latinDigits(String(raw || '')).trim();
+  let d = t.replace(/\D/g, '');
+  if (t.startsWith('+')) {
+    // دولي
+  } else if (d.startsWith('00')) d = d.slice(2);
+  else if (d.startsWith('0')) d = cc + d.slice(1);
+  else if (!d.startsWith(cc) || d.length <= 10) d = cc + d; // 770… بلا صفر
+  if (cc === '964' && d.startsWith('964') && d.length !== 13) return null; // العراق: ‎964 + 10 أرقام
   return d.length >= 8 && d.length <= 15 ? d : null;
+}
+const prettyPhone = (d) => (d.startsWith('964') && d.length === 13 ? `+964 ${d.slice(3, 6)} ${d.slice(6, 9)} ${d.slice(9)}` : `+${d}`);
+
+function countrySelect(onChange) {
+  const sel = h('select', { class: 'input', 'aria-label': 'الدولة', style: 'direction:rtl;text-align:right' },
+    ...COUNTRIES.map(([c, n]) => h('option', { value: c }, `${n} ‎+${c}`)));
+  sel.value = countryCode();
+  sel.addEventListener('change', () => {
+    setCountryCode(sel.value);
+    onChange?.();
+  });
+  return sel;
 }
 
 function sheet(...kids) {
@@ -1275,15 +1318,38 @@ function sheet(...kids) {
 }
 
 function newChatSheet() {
-  const input = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: '+964 7xx xxx xxxx', 'aria-label': 'رقم الهاتف' });
-  const go2 = () => {
-    const d = normalizePhone(input.value);
-    if (!d) return toast('اكتب الرقم مع رمز الدولة، مثل +9647xxxxxxxxx');
+  const hint = h('div', { class: 'nc-hint', style: 'min-height:20px;margin-top:6px;color:var(--muted);font-size:14px;direction:ltr;text-align:left' });
+  const input = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: '0770 123 4567', 'aria-label': 'رقم الهاتف' });
+  const sel = countrySelect(() => paint());
+  const paint = () => {
+    const d = normalizePhone(input.value, sel.value);
+    hint.textContent = input.value.trim() ? (d ? prettyPhone(d) : 'رقم غير مكتمل') : '';
+  };
+  input.addEventListener('input', paint);
+  let busy = false;
+  const go2 = async () => {
+    const d = normalizePhone(input.value, sel.value);
+    if (!d) return toast(sel.value === '964' ? 'اكتب الرقم مثل 0770 123 4567' : 'الرقم غير مكتمل');
+    if (busy) return;
+    busy = true;
+    let jid = `${d}@s.whatsapp.net`;
+    try {
+      hint.textContent = `${prettyPhone(d)} — جارٍ التحقق…`;
+      const r = await apiJson(`/api/check-number?n=${d}`);
+      if (r?.known && !r.exists) {
+        busy = false;
+        hint.textContent = `${prettyPhone(d)} — ليس على واتساب`;
+        return toast('هذا الرقم ليس على واتساب');
+      }
+      if (r?.jid) jid = r.jid;
+    } catch {
+      // بلا اتصال: نفتحها، والإرسال ينتظر في الطابور
+    }
     s.remove();
-    openChat(`${d}@s.whatsapp.net`);
+    openChat(jid);
   };
   const s = sheet(
-    h('div', { style: 'padding:8px 8px 4px' }, h('b', {}, 'محادثة جديدة'), input),
+    h('div', { style: 'padding:8px 8px 4px' }, h('b', {}, 'محادثة جديدة'), sel, input, hint),
     h('button', { onclick: go2 }, 'فتح المحادثة'),
     h('button', { onclick: () => s.remove() }, 'إلغاء'),
   );
@@ -1732,7 +1798,7 @@ function paintSettings() {
     } else {
       qr.append(h('span', { class: 'spin dark' }));
     }
-    const phone = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: 'رقم الحساب مع رمز الدولة', 'aria-label': 'رقم الحساب' });
+    const phone = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: 'رقم الحساب، مثل 0770 123 4567', 'aria-label': 'رقم الحساب' });
     cards.push(h('section', { class: 'card' },
       h('h2', {}, 'ربط رقم واتساب الأعمال'),
       h('p', {}, 'يصبح هذا التطبيق «جهازاً مرتبطاً» مثل واتساب ويب. يبقى الهاتف هو الجهاز الأساسي للرقم.'),
@@ -1746,8 +1812,8 @@ function paintSettings() {
         h('p', {}, 'مفيد إن كان الهاتف بعيداً عن الآيفون. يظهر رمز من 8 خانات تكتبه في إشعار واتساب على الهاتف.'),
         phone,
         h('button', { class: 'btn ghost block', disabled: !S.wsOpen, onclick: () => {
-          const d = normalizePhone(phone.value.startsWith('0') && !phone.value.startsWith('00') ? `+${phone.value.slice(1)}` : phone.value);
-          if (!d) return toast('اكتب الرقم مع رمز الدولة');
+          const d = normalizePhone(phone.value);
+          if (!d) return toast('اكتب رقم الحساب، مثل 0770 123 4567');
           S.pairCode = null;
           S.linking = true;
           wsSend({ t: 'pair', phone: d });
@@ -1757,10 +1823,16 @@ function paintSettings() {
   }
 
   const pushTxt = { on: 'مفعّلة على هذا الجهاز ✓', off: 'غير مفعّلة', denied: 'ممنوعة من إعدادات الآيفون', unsupported: 'تحتاج إضافة التطبيق إلى الشاشة الرئيسية', error: 'تعذّر التفعيل' }[S.push] || '';
+  const ps = st.diag?.push;
   cards.push(h('section', { class: 'card' },
     h('h2', {}, 'الإشعارات'),
     h('p', {}, pushTxt),
-    S.push !== 'on' ? h('button', { class: 'btn block', onclick: () => enablePush(true) }, 'تفعيل الإشعارات') : null));
+    st.diag ? h('p', { style: 'color:var(--muted);font-size:14px' },
+      `أجهزة مشتركة: ${st.diag.subs ?? 0} · أُرسل ${ps?.sent ?? 0}${ps?.failed ? ` · فشل ${ps.failed}` : ''}`,
+      ps?.lastError ? h('br') : null, ps?.lastError ? `آخر خطأ: ${ps.lastError}` : null) : null,
+    S.push !== 'on'
+      ? h('button', { class: 'btn block', onclick: () => enablePush(true) }, 'تفعيل الإشعارات')
+      : h('button', { class: 'btn ghost block', onclick: testPush }, 'إرسال إشعار تجريبي')));
 
   const kvs = h('div', {});
   cards.push(h('section', { class: 'card' }, h('h2', {}, 'التخزين على هذا الجهاز'), kvs,

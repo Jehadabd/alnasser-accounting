@@ -1,5 +1,5 @@
 // رسائل المالك — عامل الخدمة: إشعارات + تشغيل الواجهة دون إنترنت
-const CACHE = 'owner-chat-v3';
+const CACHE = 'owner-chat-v4';
 const SHELL = ['./', 'index.html', 'config.js', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -39,8 +39,8 @@ self.addEventListener('push', (e) => {
     d = { title: 'رسالة جديدة', body: e.data ? e.data.text() : '' };
   }
   e.waitUntil(
-    self.registration.showNotification(d.title || 'رسالة جديدة', {
-      body: d.body || '',
+    self.registration.showNotification(d.title || 'رسائل المالك', {
+      body: d.body || 'وصلتك رسالة جديدة',
       tag: d.chat || 'owner-chat',
       renotify: true,
       icon: 'icon-192.png',
