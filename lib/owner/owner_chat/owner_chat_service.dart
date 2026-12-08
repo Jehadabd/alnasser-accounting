@@ -132,6 +132,11 @@ class OwnerChatService {
       if (j is! Map || j['app'] != 'owner-chat') {
         return const OwnerChatCheckResult(OwnerChatCheck.notOurServer, 'العنوان يرد، لكنه ليس خادم «رسائل المالك»');
       }
+      if (j['error'] == 'no-key') {
+        await prefs.remove(_kOkUrl);
+        return const OwnerChatCheckResult(OwnerChatCheck.badKey,
+            'الخادم يعمل لكن متغير ACCESS_KEY غير موضوع في الاستضافة — اضغط «نسخ .env» والصقه في متغيرات البيئة (Import .env) ثم أعد النشر');
+      }
       final k = await key();
       final auth = await http.get(Uri.parse('$base/api/vapid'), headers: {'x-key': k}).timeout(const Duration(seconds: 12));
       if (auth.statusCode == 401) {

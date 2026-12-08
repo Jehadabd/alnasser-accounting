@@ -69,8 +69,20 @@ const HISTORY_PER_CHAT = 40;
 const HISTORY_MAX = 4000;
 
 if (ACCESS_KEY.length < 24) {
-  console.error('ACCESS_KEY مطلوب (24 حرفاً على الأقل) — انسخه من شاشة «رسائل المالك» في برنامج الناصر');
-  process.exit(1);
+  // بلا مفتاح لا يعمل شيء — لكن لا نخرج: الخروج يُظهر في المنصة «فشل النشر» بلا سبب.
+  // نبقى نرد على /ping بسبب واضح يقرؤه برنامج الناصر، وعلى غيره برسالة نصية.
+  const msg = 'ACCESS_KEY مفقود أو أقصر من 24 حرفاً — أضفه في متغيرات البيئة على الاستضافة (زر «نسخ .env» في شاشة «رسائل المالك») ثم أعد النشر';
+  console.error(msg);
+  http.createServer((req, res) => {
+    const ping = (req.url || '').split('?')[0] === '/ping';
+    res.writeHead(ping ? 200 : 503, {
+      'content-type': ping ? 'application/json' : 'text/plain; charset=utf-8',
+      'access-control-allow-origin': '*',
+      'cache-control': 'no-store',
+    });
+    res.end(ping ? JSON.stringify({ ok: false, app: 'owner-chat', v: VERSION, error: 'no-key' }) : msg);
+  }).listen(PORT, HOST);
+  await new Promise(() => {}); // يوقف تقييم باقي الملف؛ الخادم الصغير يبقى يعمل
 }
 fs.mkdirSync(STATE_DIR, { recursive: true });
 
