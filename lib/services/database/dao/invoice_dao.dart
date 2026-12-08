@@ -82,10 +82,12 @@ class InvoiceDao {
       whereClause += paymentType == 'نقد' ? " AND payment_type = 'نقد'" : " AND COALESCE(payment_type, '') != 'نقد'";
     }
 
-    if (searchId != null && searchId.isNotEmpty) {
+    // 🔢 رقم الفاتورة: «١٢٣» = «123»، بلا مسافات
+    final no = normalizeInvoiceNo(searchId ?? '');
+    if (no.isNotEmpty) {
       // ✅ البحث برقم الفاتورة التجاري فقط (invoice_number)؛ الـ id الداخلي للتتبع التقني حصراً
       whereClause += ' AND invoice_number LIKE ?';
-      args.add('%$searchId%');
+      args.add('%$no%');
     }
 
     if (productId != null) {
@@ -95,16 +97,36 @@ class InvoiceDao {
       args.addAll([productId, productName ?? '']);
     }
     
-    final maps = await db.query(
-      'invoices',
-      where: whereClause,
-      whereArgs: args,
-      orderBy: 'invoice_date DESC, id DESC',
-      limit: limit,
-      offset: offset,
+    // 🎯 بالرقم: المطابق تماماً أولاً، ثم ما يبدأ به، ثم ما يحتويه — ثم الأحدث.
+    //    كان الترتيب بالتاريخ وحده: «12026128» تُطابقه كل «12026128xx» الأحدث منه،
+    //    فتنزل الفاتورة المطلوبة نفسها إلى آخر القائمة (بعد 100 فاتورة وأكثر).
+    final orderArgs = <Object?>[];
+    var orderBy = 'invoice_date DESC, id DESC';
+    if (no.isNotEmpty) {
+      orderBy = 'CASE WHEN invoice_number = ? THEN 0 WHEN invoice_number LIKE ? THEN 1 ELSE 2 END, $orderBy';
+      orderArgs.addAll([no, '$no%']);
+    }
+    final maps = await db.rawQuery(
+      'SELECT * FROM invoices WHERE $whereClause ORDER BY $orderBy LIMIT ? OFFSET ?',
+      [...args, ...orderArgs, limit, offset],
     );
     
     return List.generate(maps.length, (i) => Invoice.fromMap(maps[i]));
+  }
+
+  /// رقم فاتورة كما كتبه المستخدم ⇒ كما يُخزَّن: أرقام عربية/فارسية إلى لاتينية، بلا مسافات.
+  static String normalizeInvoiceNo(String input) {
+    final b = StringBuffer();
+    for (final r in input.runes) {
+      if (r >= 0x0660 && r <= 0x0669) {
+        b.writeCharCode(0x30 + r - 0x0660); // ٠-٩
+      } else if (r >= 0x06F0 && r <= 0x06F9) {
+        b.writeCharCode(0x30 + r - 0x06F0); // ۰-۹
+      } else if (String.fromCharCode(r).trim().isNotEmpty) {
+        b.writeCharCode(r);
+      }
+    }
+    return b.toString();
   }
   
   // 📄 جلب تعديلات الفواتير لعدة فواتير دفعة واحدة
