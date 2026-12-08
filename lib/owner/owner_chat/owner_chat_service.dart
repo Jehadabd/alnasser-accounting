@@ -1,6 +1,7 @@
 // lib/owner/owner_chat/owner_chat_service.dart
 //
 // 👑💬 «رسائل المالك»: رقم واتساب للأعمال على الآيفون كتطبيق ثالث (ميزة حساب المالك فقط).
+// المحرك على Render المجاني (من مستودع GitHub)، والواجهة عليه أو على Netlify / Vercel / Firebase.
 //
 // برنامج الناصر هنا «ناشر» فقط:
 //   • يولّد مفتاح الدخول (عشوائي، في التخزين الآمن — لا يُشحن مع البرنامج ولا يُكتب في الملاحظات).
@@ -38,8 +39,7 @@ class OwnerChatService {
   static const _kKey = 'owner_chat_key';
   static const _kUrl = 'owner_chat_url';
   static const _kOkUrl = 'owner_chat_ok_url';
-  static const _kHfToken = 'owner_chat_hf_token';
-  static const _kHfSpace = 'owner_chat_hf_space';
+  static const _kUiUrl = 'owner_chat_ui_url';
 
   /// ملفات الخادم وتطبيق الويب كما في assets/owner_chat (يجب أن تطابق pubspec.yaml).
   static const files = [
@@ -52,7 +52,17 @@ class OwnerChatService {
     'public/app.css',
     'public/sw.js',
     'public/manifest.webmanifest',
+    'public/config.js', // عنوان المحرك (فارغ = الخادم نفسه)
     'public/icons.json', // الأيقونات نصاً: يقدّمها الخادم كصور (بعض الاستضافات ترفض الملفات الثنائية)
+  ];
+
+  /// ملفات واجهة الآيفون وحدها (للاستضافات الثابتة: Netlify / Vercel / Firebase).
+  static const uiFiles = [
+    'index.html',
+    'app.js',
+    'app.css',
+    'sw.js',
+    'manifest.webmanifest',
   ];
 
   // ───────────── المفتاح ─────────────
@@ -177,164 +187,315 @@ class OwnerChatService {
     return f;
   }
 
-  // ───────────── Hugging Face Spaces (رفع وتشغيل تلقائي) ─────────────
-  // مجاني بلا بطاقة: حاوية Docker (معالجان، 16GB). قرصها يُمسح عند إعادة التشغيل، فالخادم يحفظ
-  // حالته مشفّرة في مستودع بيانات خاص على الحساب نفسه (STORE_REPO) ويستعيدها وحده.
+  // ───────────── GitHub + Render (المحرك مجاناً بلا بطاقة) ─────────────
+  // البرنامج يرفع الكود إلى مستودع GitHub عام (لا أسرار فيه) وينشئ مستودعاً خاصاً لحالة الخادم،
+  // ثم يفتح «Deploy to Render» على المستودع: Render يقرأ render.yaml ويطلب قيمتين فقط
+  // (ACCESS_KEY و GH_TOKEN) ثم يبني ويشغّل. كل ضغطة لاحقة = التزام جديد ⇒ Render يعيد النشر وحده.
 
-  static const _hub = 'https://huggingface.co';
-  static const spaceName = 'alnaser-owner-chat';
-  static const storeName = 'alnaser-owner-chat-state';
+  static const _gh = 'https://api.github.com';
+  static const codeRepo = 'alnaser-owner-chat';
+  static const stateRepo = 'alnaser-owner-chat-state';
+  static const _kGhToken = 'owner_chat_gh_token';
+  static const _kGhLogin = 'owner_chat_gh_login';
 
-  static Future<String> hfToken() async => await _secure.read(key: _kHfToken) ?? '';
-  static Future<void> setHfToken(String t) => _secure.write(key: _kHfToken, value: t.trim());
-  static Future<String> hfSpace() async => (await SharedPreferences.getInstance()).getString(_kHfSpace) ?? '';
+  static Future<String> ghToken() async => await _secure.read(key: _kGhToken) ?? '';
+  static Future<String> ghLogin() async => (await SharedPreferences.getInstance()).getString(_kGhLogin) ?? '';
 
-  /// اسم النطاق كما يبنيه Hugging Face: user/name ⇒ user-name.hf.space (حروف صغيرة، والرموز «-»).
+  static String renderDeployUrl(String login) => 'https://render.com/deploy?repo=https://github.com/$login/$codeRepo';
+
+  /// العنوان المتوقع على Render (إن لم يكن الاسم محجوزاً يضيف Render لاحقة؛ الفحص يكشف ذلك).
+  static String renderGuessUrl() => 'https://$codeRepo.onrender.com';
+
+  /// إعداد Render (Blueprint): خطة مجانية، Docker، فرانكفورت (الأقرب للعراق)، والأسرار تُطلب عند الإنشاء.
   @visibleForTesting
-  static String hfHost(String spaceId) =>
-      'https://${spaceId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '')}.hf.space';
+  static String renderYaml(String login) => '# أنشأه برنامج الناصر — رسائل المالك\n'
+      'services:\n'
+      '  - type: web\n'
+      '    name: $codeRepo\n'
+      '    runtime: docker\n'
+      '    plan: free\n'
+      '    region: frankfurt\n'
+      '    dockerfilePath: ./Dockerfile\n'
+      '    healthCheckPath: /ping\n'
+      '    autoDeploy: true\n'
+      '    envVars:\n'
+      '      - key: ACCESS_KEY\n'
+      '        sync: false\n'
+      '      - key: GH_TOKEN\n'
+      '        sync: false\n'
+      '      - key: STATE_REPO\n'
+      '        value: $login/$stateRepo\n';
 
-  /// README الخاص بالمساحة: رأس YAML يخبر Hugging Face أنها Docker على المنفذ 8080.
-  @visibleForTesting
-  static String hfReadme() => '---\n'
-      'title: Alnaser Owner Chat\n'
-      'emoji: 💬\n'
-      'colorFrom: green\n'
-      'colorTo: gray\n'
-      'sdk: docker\n'
-      'app_port: 8080\n'
-      'pinned: false\n'
-      '---\n\n'
-      'خادم «رسائل المالك» — برنامج الناصر. التفاصيل في DOCS.md.\n';
+  static Map<String, String> _ghH(String t) => {
+        'authorization': 'Bearer $t',
+        'accept': 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+        'user-agent': 'alnaser-accounting',
+      };
 
-  static Map<String, String> _auth(String token) => {'authorization': 'Bearer $token'};
-
-  static Future<http.Response> _post(String path, String token, Object body, {Duration timeout = const Duration(seconds: 60)}) =>
-      http
-          .post(Uri.parse('$_hub$path'), headers: {..._auth(token), 'content-type': 'application/json'}, body: jsonEncode(body))
-          .timeout(timeout);
-
-  static String _err(http.Response r) {
+  static String _ghErr(http.Response r) {
     try {
       final j = jsonDecode(r.body);
-      if (j is Map && j['error'] != null) return '${r.statusCode}: ${j['error']}';
+      if (j is Map && j['message'] != null) return '${r.statusCode}: ${j['message']}';
     } catch (_) {}
-    return '${r.statusCode}: ${r.body.length > 160 ? r.body.substring(0, 160) : r.body}';
+    return '${r.statusCode}';
   }
 
-  /// يرفع الخادم ويشغّله على Hugging Face ثم ينتظر حتى يعمل. يعيد عنوانه.
-  /// [step] يُستدعى بكل خطوة (نص عربي) للعرض.
-  static Future<String> deployHf(String token, void Function(String) step) async {
+  static Future<Map<String, dynamic>> _ghJson(String method, String path, String token, [Object? body]) async {
+    final uri = Uri.parse('$_gh$path');
+    final h = {..._ghH(token), 'content-type': 'application/json'};
+    final b = body == null ? null : jsonEncode(body);
+    final r = await (switch (method) {
+      'GET' => http.get(uri, headers: h),
+      'PATCH' => http.patch(uri, headers: h, body: b),
+      _ => http.post(uri, headers: h, body: b),
+    })
+        .timeout(const Duration(seconds: 60));
+    if (r.statusCode >= 300) throw OwnerChatDeployException('GitHub $method $path (${_ghErr(r)})');
+    return r.body.isEmpty ? <String, dynamic>{} : (jsonDecode(r.body) as Map).cast<String, dynamic>();
+  }
+
+  /// ملفات المستودع العام: الخادم + الواجهة + render.yaml.
+  static Future<Map<String, List<int>>> _repoFiles(String login) async {
+    final out = <String, List<int>>{};
+    for (final f in files) {
+      out[f] = await _asset(f);
+    }
+    out['render.yaml'] = utf8.encode(renderYaml(login));
+    return out;
+  }
+
+  /// يرفع الكود إلى GitHub ويعيد رابط «Deploy to Render». [step] لعرض التقدم.
+  static Future<String> deployGithub(String token, void Function(String) step) async {
     token = token.trim();
-    if (!token.startsWith('hf_')) throw const OwnerChatDeployException('الرمز يبدأ بـ hf_ — انسخه من صفحة Access Tokens');
-    await setHfToken(token);
+    if (!RegExp(r'^(ghp_|github_pat_)').hasMatch(token)) {
+      throw const OwnerChatDeployException('رمز GitHub يبدأ بـ ghp_ — أنشئه من Settings ← Developer settings ← Tokens (classic)');
+    }
+    await _secure.write(key: _kGhToken, value: token);
 
-    step('التحقق من الحساب…');
-    final who = await http.get(Uri.parse('$_hub/api/whoami-v2'), headers: _auth(token)).timeout(const Duration(seconds: 30));
-    if (who.statusCode == 401) throw const OwnerChatDeployException('الرمز غير صحيح أو منتهٍ');
-    if (who.statusCode != 200) throw OwnerChatDeployException('تعذّر التحقق من الحساب (${_err(who)})');
-    final user = (jsonDecode(who.body) as Map)['name'] as String?;
-    if (user == null || user.isEmpty) throw const OwnerChatDeployException('لم يُعرف اسم الحساب');
-    final spaceId = '$user/$spaceName';
-    final storeId = '$user/$storeName';
+    step('التحقق من حساب GitHub…');
+    final me = await http.get(Uri.parse('$_gh/user'), headers: _ghH(token)).timeout(const Duration(seconds: 30));
+    if (me.statusCode == 401) throw const OwnerChatDeployException('رمز GitHub غير صحيح أو منتهٍ');
+    if (me.statusCode != 200) throw OwnerChatDeployException('تعذّر التحقق من الحساب (${_ghErr(me)})');
+    final scopes = me.headers['x-oauth-scopes'];
+    if (scopes != null && !scopes.split(',').map((e) => e.trim()).contains('repo')) {
+      throw const OwnerChatDeployException('الرمز بلا صلاحية repo — أنشئ رمزاً (classic) وضع علامة على repo');
+    }
+    final login = (jsonDecode(me.body) as Map)['login'] as String;
+    await (await SharedPreferences.getInstance()).setString(_kGhLogin, login);
 
-    step('تجهيز المساحة $spaceId…');
+    step('تجهيز المستودعين: $login/$codeRepo (عام، كود فقط) و $login/$stateRepo (خاص، حالة الخادم)…');
     for (final body in [
-      {'name': spaceName, 'type': 'space', 'sdk': 'docker', 'private': false},
-      {'name': storeName, 'type': 'dataset', 'private': true},
+      {'name': codeRepo, 'private': false, 'auto_init': true, 'description': 'رسائل المالك — برنامج الناصر (لا أسرار هنا)'},
+      {'name': stateRepo, 'private': true, 'auto_init': true, 'description': 'حالة خادم رسائل المالك (مشفّرة)'},
     ]) {
-      final r = await _post('/api/repos/create', token, body);
-      if (r.statusCode != 200 && r.statusCode != 201 && r.statusCode != 409) {
-        if (r.statusCode == 403) throw const OwnerChatDeployException('الرمز للقراءة فقط — أنشئ رمزاً بصلاحية Write');
-        throw OwnerChatDeployException('تعذّر إنشاء ${body['name']} (${_err(r)})');
+      final r = await http
+          .post(Uri.parse('$_gh/user/repos'), headers: {..._ghH(token), 'content-type': 'application/json'}, body: jsonEncode(body))
+          .timeout(const Duration(seconds: 60));
+      if (r.statusCode != 201 && r.statusCode != 422) {
+        throw OwnerChatDeployException('تعذّر إنشاء ${body['name']} (${_ghErr(r)})');
       }
     }
 
-    // العنوان كما يعرفه Hugging Face (وإلا نبنيه بقاعدته)
-    var host = hfHost(spaceId);
-    try {
-      final info = await http.get(Uri.parse('$_hub/api/spaces/$spaceId'), headers: _auth(token)).timeout(const Duration(seconds: 30));
-      final j = jsonDecode(info.body);
-      if (j is Map) {
-        final h = j['host'] ?? (j['subdomain'] != null ? 'https://${j['subdomain']}.hf.space' : null);
-        if (h is String && h.startsWith('https://')) host = h.replaceAll(RegExp(r'/+$'), '');
-      }
-    } catch (_) {}
-
-    step('حفظ الأسرار في المساحة (المفتاح، مستودع الحالة)…');
-    final secrets = {
-      'ACCESS_KEY': await key(),
-      'HF_TOKEN': token,
-      'STORE_REPO': storeId,
-      'PUBLIC_URL': host,
-    };
-    for (final e in secrets.entries) {
-      final r = await _post('/api/spaces/$spaceId/secrets', token, {'key': e.key, 'value': e.value});
-      if (r.statusCode != 200 && r.statusCode != 201) throw OwnerChatDeployException('تعذّر حفظ ${e.key} (${_err(r)})');
-    }
-
-    step('رفع الملفات…');
-    final files = <Map<String, String>>[];
-    for (final f in files0) {
-      final data = await rootBundle.load('assets/owner_chat/$f');
-      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-      final path = f == 'README.md' ? 'DOCS.md' : f;
-      files.add({'path': path, 'content': base64Encode(bytes), 'encoding': 'base64'});
-    }
-    files.add({'path': 'README.md', 'content': base64Encode(utf8.encode(hfReadme())), 'encoding': 'base64'});
-    final c = await _post('/api/spaces/$spaceId/commit/main', token, {'summary': 'رسائل المالك', 'files': files},
-        timeout: const Duration(minutes: 3));
-    if (c.statusCode != 200 && c.statusCode != 201) throw OwnerChatDeployException('تعذّر رفع الملفات (${_err(c)})');
-    await (await SharedPreferences.getInstance()).setString(_kHfSpace, spaceId);
-
-    step('البناء والتشغيل على Hugging Face (أول مرة 3–6 دقائق)…');
-    final end = DateTime.now().add(const Duration(minutes: 15));
-    String last = '';
-    var restarted = false;
-    while (DateTime.now().isBefore(end)) {
-      await Future<void>.delayed(const Duration(seconds: 6));
+    step('رفع الملفات إلى GitHub…');
+    final repo = '/repos/$login/$codeRepo';
+    String? parent;
+    for (var i = 0; i < 5 && parent == null; i++) {
       try {
-        final r = await http.get(Uri.parse('$_hub/api/spaces/$spaceId/runtime'), headers: _auth(token)).timeout(const Duration(seconds: 20));
-        final stage = '${(jsonDecode(r.body) as Map)['stage'] ?? ''}';
-        if (stage != last) {
-          last = stage;
-          step('الحالة: ${_stageAr(stage)}');
-        }
-        if (stage == 'RUNNING') {
-          final chk = await check(host);
-          if (chk.ok) return host;
-        } else if (stage.endsWith('_ERROR')) {
-          throw OwnerChatDeployException('فشل ${_stageAr(stage)} — افتح سجلات المساحة: $_hub/spaces/$spaceId?logs=build');
-        } else if ((stage == 'SLEEPING' || stage == 'PAUSED' || stage == 'STOPPED') && !restarted) {
-          restarted = true;
-          await _post('/api/spaces/$spaceId/restart', token, const {});
-        }
-      } on OwnerChatDeployException {
-        rethrow;
+        parent = ((await _ghJson('GET', '$repo/git/ref/heads/main', token))['object'] as Map)['sha'] as String;
       } catch (_) {
-        // انقطاع لحظي: نعيد المحاولة
+        await Future<void>.delayed(const Duration(seconds: 2)); // المستودع الجديد يحتاج لحظات
       }
     }
-    throw OwnerChatDeployException('لم يكتمل التشغيل خلال 15 دقيقة — آخر حالة: ${_stageAr(last)}. افتح $_hub/spaces/$spaceId');
+    final tree = <Map<String, String>>[];
+    for (final e in (await _repoFiles(login)).entries) {
+      final blob = await _ghJson('POST', '$repo/git/blobs', token, {'content': base64Encode(e.value), 'encoding': 'base64'});
+      tree.add({'path': e.key, 'mode': '100644', 'type': 'blob', 'sha': blob['sha'] as String});
+    }
+    final t = await _ghJson('POST', '$repo/git/trees', token, {'tree': tree});
+    final c = await _ghJson('POST', '$repo/git/commits', token, {
+      'message': 'رسائل المالك — تحديث من برنامج الناصر',
+      'tree': t['sha'],
+      'parents': [if (parent != null) parent],
+    });
+    if (parent == null) {
+      await _ghJson('POST', '$repo/git/refs', token, {'ref': 'refs/heads/main', 'sha': c['sha']});
+    } else {
+      await _ghJson('PATCH', '$repo/git/refs/heads/main', token, {'sha': c['sha'], 'force': true});
+    }
+    step('✓ رُفع الكود إلى github.com/$login/$codeRepo');
+    return renderDeployUrl(login);
   }
 
-  /// ملفات الرفع إلى Hugging Face (README.md الخاص بنا يُرفع باسم DOCS.md).
-  static List<String> get files0 => files;
+  // ───────────── تجهيز مجلد لكل منصة (زر «تجهيز الملفات وفتح الموقع») ─────────────
 
-  static String _stageAr(String s) => const {
-        'NO_APP_FILE': 'بانتظار الملفات',
-        'BUILDING': 'يُبنى',
-        'APP_STARTING': 'يبدأ التشغيل',
-        'RUNNING': 'يعمل',
-        'RUNNING_BUILDING': 'يعمل ويُعاد بناؤه',
-        'BUILD_ERROR': 'البناء',
-        'RUNTIME_ERROR': 'التشغيل',
-        'CONFIG_ERROR': 'الإعدادات',
-        'SLEEPING': 'نائم',
-        'PAUSED': 'متوقف مؤقتاً',
-        'STOPPED': 'متوقف',
-      }[s] ??
-      s;
+  /// رابط واجهة الآيفون إن استُضيفت وحدها (Netlify / Vercel / Firebase). فارغ = على المحرك نفسه.
+  static Future<String> uiUrl() async => (await SharedPreferences.getInstance()).getString(_kUiUrl) ?? '';
+
+  /// يحفظ رابط الواجهة بعد فحص أنها واجهتنا فعلاً. يعيد null عند النجاح أو رسالة الخطأ.
+  static Future<String?> setUiUrl(String raw) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (raw.trim().isEmpty) {
+      await prefs.remove(_kUiUrl);
+      return null;
+    }
+    final base = normalizeUrl(raw);
+    if (base == null) return 'العنوان غير صحيح';
+    try {
+      final r = await http.get(Uri.parse('$base/config.js')).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200 || !r.body.contains('OC_ENGINE')) {
+        return 'هذا الموقع لا يحتوي واجهة رسائل المالك (config.js غير موجود) — تأكد أنك رفعت محتوى المجلد نفسه';
+      }
+      final engine = await verifiedUrl();
+      if (engine.isNotEmpty && !r.body.contains(engine)) {
+        return 'الواجهة المرفوعة تشير إلى محرك آخر — جهّز الملفات من جديد وارفعها';
+      }
+    } catch (e) {
+      return 'لا يرد الموقع (${e.runtimeType})';
+    }
+    await prefs.setString(_kUiUrl, base);
+    return null;
+  }
+
+  /// رابط الآيفون النهائي: الواجهة المستقلة إن وُجدت، وإلا المحرك.
+  static Future<String> iphoneBase() async {
+    final ui = await uiUrl();
+    return ui.isNotEmpty ? ui : await verifiedUrl();
+  }
+
+  static Future<Directory> _outDir(String name) async {
+    Directory? base;
+    if (!kIsWeb && Platform.isWindows) {
+      final home = Platform.environment['USERPROFILE'];
+      if (home != null) {
+        final d = Directory(p.join(home, 'Downloads'));
+        if (await d.exists()) base = d;
+      }
+    }
+    if (base == null) {
+      try {
+        base = await getDownloadsDirectory();
+      } catch (_) {}
+    }
+    base ??= await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(base.path, name));
+    if (await dir.exists()) await dir.delete(recursive: true); // مجلد نظيف كل مرة
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  static Future<List<int>> _asset(String f) async {
+    final data = await rootBundle.load('assets/owner_chat/$f');
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  }
+
+  static Future<void> _write(Directory dir, String rel, List<int> bytes) async {
+    final f = File(p.joinAll([dir.path, ...rel.split('/')]));
+    await f.parent.create(recursive: true);
+    await f.writeAsBytes(bytes, flush: true);
+  }
+
+  static const _swNoCache = 'no-cache';
+
+  /// يجهّز مجلد المنصة في «التنزيلات» ويعيده. للواجهة الثابتة يلزم محرك مفحوص أولاً.
+  static Future<Directory> prepareFolder(OcPlatform pf) async {
+    final dir = await _outDir(pf.folder);
+    if (pf.runsEngine) {
+      for (final f in files) {
+        await _write(dir, f, await _asset(f));
+      }
+      if (pf == OcPlatform.render || pf == OcPlatform.northflank) {
+        final login = await ghLogin();
+        await _write(dir, 'render.yaml', utf8.encode(renderYaml(login.isEmpty ? 'YOUR_GITHUB_USER' : login)));
+      } else {
+        await _write(dir, '.env', utf8.encode('ACCESS_KEY=${await key()}\n'));
+      }
+      return dir;
+    }
+    final engine = await verifiedUrl();
+    if (engine.isEmpty) {
+      throw const OwnerChatDeployException('شغّل المحرك أولاً (Render) وانتظر نجاح الفحص — الواجهة تحتاج عنوانه');
+    }
+    for (final f in uiFiles) {
+      await _write(dir, f, await _asset('public/$f'));
+    }
+    await _write(dir, 'config.js', utf8.encode(uiConfig(engine)));
+    // الأيقونات صوراً حقيقية (الاستضافة الثابتة لا تشغّل الخادم الذي يفكّها من icons.json)
+    final icons = jsonDecode(utf8.decode(await _asset('public/icons.json'))) as Map<String, dynamic>;
+    for (final e in icons.entries) {
+      await _write(dir, e.key, base64Decode(e.value as String));
+    }
+    switch (pf) {
+      case OcPlatform.netlify:
+        await _write(dir, '_headers', utf8.encode(netlifyHeaders()));
+      case OcPlatform.vercel:
+        await _write(dir, 'vercel.json', utf8.encode(vercelJson()));
+      case OcPlatform.firebase:
+        await _write(dir, 'firebase.json', utf8.encode(firebaseJson()));
+      default:
+        break;
+    }
+    return dir;
+  }
+
+  @visibleForTesting
+  static String uiConfig(String engine) => '// أنشأه برنامج الناصر: واجهة الآيفون هنا، والمحرك على العنوان التالي\n'
+      'window.OC_ENGINE = ${jsonEncode(engine)};\n';
+
+  @visibleForTesting
+  static String netlifyHeaders() => '/sw.js\n  Cache-Control: $_swNoCache\n'
+      '/config.js\n  Cache-Control: $_swNoCache\n'
+      '/*\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n';
+
+  @visibleForTesting
+  static String vercelJson() => const JsonEncoder.withIndent('  ').convert({
+        'headers': [
+          {
+            'source': '/(sw.js|config.js)',
+            'headers': [
+              {'key': 'Cache-Control', 'value': _swNoCache}
+            ]
+          },
+          {
+            'source': '/(.*)',
+            'headers': [
+              {'key': 'Referrer-Policy', 'value': 'no-referrer'},
+              {'key': 'X-Content-Type-Options', 'value': 'nosniff'}
+            ]
+          }
+        ]
+      });
+
+  @visibleForTesting
+  static String firebaseJson() => const JsonEncoder.withIndent('  ').convert({
+        'hosting': {
+          'public': '.',
+          'ignore': ['firebase.json', '.firebaserc', '**/.*'],
+          'headers': [
+            {
+              'source': '/@(sw.js|config.js)',
+              'headers': [
+                {'key': 'Cache-Control', 'value': _swNoCache}
+              ]
+            },
+            {
+              'source': '**',
+              'headers': [
+                {'key': 'Referrer-Policy', 'value': 'no-referrer'},
+                {'key': 'X-Content-Type-Options', 'value': 'nosniff'}
+              ]
+            }
+          ]
+        }
+      });
+}
+
+enum OcPlatform { render, northflank, netlify, vercel, firebase, docker }
+
+extension OcPlatformX on OcPlatform {
+  /// true = تشغّل المحرك (اتصال واتساب الدائم). false = واجهة الآيفون فقط.
+  bool get runsEngine => this == OcPlatform.render || this == OcPlatform.northflank || this == OcPlatform.docker;
+  String get folder => 'owner_chat_$name';
 }
 
 class OwnerChatDeployException implements Exception {

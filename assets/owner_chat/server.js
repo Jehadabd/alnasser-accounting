@@ -11,12 +11,14 @@
 //   • الإشعارات Web Push (iOS 16.4+ للتطبيق المضاف إلى الشاشة الرئيسية).
 //   • البصمة: الآيفون يسجّل AAC ⇒ تُحوَّل إلى OGG/Opus (بصمة واتساب)، والواردة
 //     OGG/Opus ⇒ AAC ليشغّلها الآيفون. ffmpeg من ffmpeg-static.
-//   • استضافة قرصها يُمسح (Hugging Face Spaces وأمثالها): مع HF_TOKEN و STORE_REPO تُحفظ
-//     الحالة كلها (الربط، الطابور، مفتاح الإشعارات…) مشفّرةً في مستودع خاص، وتُستعاد عند
-//     الإقلاع دون الآيفون. ومع PUBLIC_URL يزور الخادم نفسه كل 20 دقيقة فلا ينام.
+//   • استضافة قرصها يُمسح (Render المجاني وأمثاله): مع GH_TOKEN و STATE_REPO تُحفظ الحالة كلها
+//     (الربط، الطابور، مفتاح الإشعارات…) مشفّرةً في مستودع GitHub خاص — كل حفظ يحل محل
+//     السابق (التزام بلا أب) فلا يكبر السجل — وتُستعاد عند الإقلاع دون الآيفون.
+//     (HF_TOKEN + STORE_REPO على مستودع بيانات Hugging Face بديل مدعوم.)
+//   • لا ينام: يزور رابطه العام (PUBLIC_URL أو RENDER_EXTERNAL_URL) كل 10 دقائق.
 //
 // المتغيرات: ACCESS_KEY (إلزامي، 24+ حرفاً)، PORT (8080)، HOST (0.0.0.0)، STATE_DIR (./data)،
-//            HF_TOKEN + STORE_REPO (اختياري)، PUBLIC_URL (اختياري؛ في Hugging Face يُعرف وحده)
+//            GH_TOKEN + STATE_REPO (اختياري)، PUBLIC_URL (اختياري؛ في Render يُعرف وحده)
 
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -107,13 +109,17 @@ function writeNow(name, get) {
   }
 }
 
+const pendingUrgent = {}; // العجلة تبقى حتى يُكتب الملف (حفظ عادي لاحق لا يلغيها)
 function saveLater(name, get, ms = 400, urgent = false) {
   clearTimeout(timers[name]);
   pendingSaves[name] = get;
+  pendingUrgent[name] = pendingUrgent[name] || urgent;
   timers[name] = setTimeout(() => {
+    const u = pendingUrgent[name];
     delete pendingSaves[name];
+    delete pendingUrgent[name];
     writeNow(name, get);
-    remoteMark(urgent);
+    remoteMark(u);
   }, ms);
 }
 
@@ -127,16 +133,64 @@ function flushSaves() {
 }
 
 // ─────────────────────────── الحفظ البعيد (استضافة بلا قرص دائم) ───────────────────────────
+const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+const GH_TOKEN = (process.env.GH_TOKEN || '').trim();
+const STATE_REPO = (process.env.STATE_REPO || '').trim(); // owner/name — مستودع GitHub خاص
+const GH = (process.env.GH_API || 'https://api.github.com').replace(/\/+$/, '');
 const HF_TOKEN = (process.env.HF_TOKEN || '').trim();
-const STORE_REPO = (process.env.STORE_REPO || '').trim(); // user/name — مستودع بيانات خاص
-const REMOTE = !!(HF_TOKEN && /^[\w.-]+\/[\w.-]+$/.test(STORE_REPO));
+const STORE_REPO = (process.env.STORE_REPO || '').trim(); // user/name — مستودع بيانات Hugging Face
 const HUB = (process.env.HF_ENDPOINT || 'https://huggingface.co').replace(/\/+$/, '');
+const STORE_KIND = GH_TOKEN && REPO_RE.test(STATE_REPO) ? 'github' : HF_TOKEN && REPO_RE.test(STORE_REPO) ? 'hf' : null;
+const REMOTE = !!STORE_KIND;
+const ghHeaders = () => ({
+  authorization: `Bearer ${GH_TOKEN}`,
+  accept: 'application/vnd.github+json',
+  'x-github-api-version': '2022-11-28',
+  'user-agent': 'alnaser-owner-chat',
+});
+
+/** GitHub: قراءة state.json الخام. null = لا يوجد. */
+async function ghRead() {
+  const r = await fetch(`${GH}/repos/${STATE_REPO}/contents/state.json`, {
+    headers: { ...ghHeaders(), accept: 'application/vnd.github.raw' },
+    signal: AbortSignal.timeout(30000),
+  });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`GitHub ${r.status}`);
+  return r.text();
+}
+
+async function ghCall(method, p, body) {
+  const r = await fetch(`${GH}/repos/${STATE_REPO}${p}`, {
+    method,
+    headers: { ...ghHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`GitHub ${r.status} ${j.message || ''}`.trim());
+  return j;
+}
+
+/** GitHub: يكتب state.json في التزام بلا أب ويحرّك main إليه (السجل لا يكبر). */
+async function ghWrite(text) {
+  const blob = await ghCall('POST', '/git/blobs', { content: Buffer.from(text).toString('base64'), encoding: 'base64' });
+  const tree = await ghCall('POST', '/git/trees', { tree: [{ path: 'state.json', mode: '100644', type: 'blob', sha: blob.sha }] });
+  const commit = await ghCall('POST', '/git/commits', { message: 'state', tree: tree.sha, parents: [] });
+  try {
+    await ghCall('PATCH', '/git/refs/heads/main', { sha: commit.sha, force: true });
+  } catch (e) {
+    if (!/ 404| 422/.test(e.message)) throw e;
+    await ghCall('POST', '/git/refs', { ref: 'refs/heads/main', sha: commit.sha });
+  }
+}
 const STATE_FILES = ['session.enc', 'queue.enc', 'names.enc', 'push.enc', 'vapid.enc', 'media.enc'];
 const REMOTE_EVERY = 10 * 60000;
 let remoteDirty = false;
 let remoteBusy = false;
 let remoteLast = 0;
 let remoteT = null;
+let remoteDue = 0; // موعد الرفع المجدول (لا يؤجَّل موعد أقرب)
 let remoteSquashAt = 0;
 const remote = { ok: null, at: 0, error: null };
 
@@ -144,13 +198,19 @@ async function remoteRestore() {
   if (!REMOTE) return;
   if (STATE_FILES.some((n) => fs.existsSync(file(n)))) return; // القرص باقٍ
   try {
-    const r = await fetch(`${HUB}/datasets/${STORE_REPO}/resolve/main/state.json`, {
-      headers: { authorization: `Bearer ${HF_TOKEN}` },
-      signal: AbortSignal.timeout(30000),
-    });
-    if (r.status === 404) return console.log('لا حالة محفوظة بعد (أول تشغيل)');
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const j = await r.json();
+    let text = null;
+    if (STORE_KIND === 'github') {
+      text = await ghRead();
+    } else {
+      const r = await fetch(`${HUB}/datasets/${STORE_REPO}/resolve/main/state.json`, {
+        headers: { authorization: `Bearer ${HF_TOKEN}` },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (r.ok) text = await r.text();
+      else if (r.status !== 404) throw new Error(`HTTP ${r.status}`);
+    }
+    if (!text) return console.log('لا حالة محفوظة بعد (أول تشغيل)');
+    const j = JSON.parse(text);
     let n = 0;
     for (const [name, content] of Object.entries(j.files || {})) {
       if (STATE_FILES.includes(name) && typeof content === 'string') {
@@ -171,9 +231,15 @@ async function remoteRestore() {
 function remoteMark(urgent) {
   if (!REMOTE) return;
   remoteDirty = true;
+  const now = Date.now();
+  const due = urgent ? now + 3000 : Math.max(now + 15000, remoteLast + REMOTE_EVERY);
+  if (remoteT && remoteDue <= due) return; // رفع أقرب مجدول أصلاً
   clearTimeout(remoteT);
-  const wait = urgent ? 3000 : Math.max(15000, REMOTE_EVERY - (Date.now() - remoteLast));
-  remoteT = setTimeout(() => remotePush().catch(() => {}), wait);
+  remoteDue = due;
+  remoteT = setTimeout(() => {
+    remoteT = null;
+    remotePush().catch(() => {});
+  }, due - now);
 }
 
 async function remotePush() {
@@ -189,18 +255,22 @@ async function remotePush() {
       delete files['media.enc']; // مراجع الوسائط وحدها قد تكبر؛ الباقي صغير
       body = JSON.stringify({ v: 1, at: Date.now(), files });
     }
-    const r = await fetch(`${HUB}/api/datasets/${STORE_REPO}/commit/main`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${HF_TOKEN}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ summary: 'state', files: [{ path: 'state.json', content: Buffer.from(body).toString('base64'), encoding: 'base64' }] }),
-      signal: AbortSignal.timeout(60000),
-    });
-    if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 160)}`);
+    if (STORE_KIND === 'github') {
+      await ghWrite(body);
+    } else {
+      const r = await fetch(`${HUB}/api/datasets/${STORE_REPO}/commit/main`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${HF_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ summary: 'state', files: [{ path: 'state.json', content: Buffer.from(body).toString('base64'), encoding: 'base64' }] }),
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 160)}`);
+    }
     remoteLast = Date.now();
     remote.ok = true;
     remote.at = remoteLast;
     remote.error = null;
-    if (Date.now() - remoteSquashAt > 24 * 3600000) {
+    if (STORE_KIND === 'hf' && Date.now() - remoteSquashAt > 24 * 3600000) {
       // سجل المستودع لا يكبر: يُدمج يومياً في التزام واحد
       remoteSquashAt = Date.now();
       fetch(`${HUB}/api/datasets/${STORE_REPO}/super-squash/main`, {
@@ -215,7 +285,11 @@ async function remotePush() {
     remote.error = String(e.message || e);
     console.error('تعذّر حفظ الحالة في المستودع:', remote.error);
     clearTimeout(remoteT);
-    remoteT = setTimeout(() => remotePush().catch(() => {}), 60000);
+    remoteDue = Date.now() + 60000;
+    remoteT = setTimeout(() => {
+      remoteT = null;
+      remotePush().catch(() => {});
+    }, 60000);
   } finally {
     remoteBusy = false;
   }
@@ -664,6 +738,41 @@ const toAac = (buf) => ffmpeg(buf, ['-vn', '-c:a', 'aac', '-b:a', '64k', '-movfl
 const toMp4 = (buf) =>
   ffmpeg(buf, ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1280,iw)':-2", '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', '-f', 'mp4'], 'mp4');
 
+/** معلومات الملف من ffmpeg (بلا إخراج): نحتاج ترميز الفيديو فقط. */
+function probe(buf) {
+  return new Promise((resolve) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-'));
+    const inp = path.join(dir, 'in');
+    fs.writeFileSync(inp, buf);
+    const p = spawn(ffmpegPath || 'ffmpeg', ['-hide_banner', '-i', inp]);
+    let err = '';
+    p.stderr.on('data', (d) => (err += d));
+    const done = () => {
+      fs.rmSync(dir, { recursive: true, force: true });
+      resolve(err);
+    };
+    p.on('error', done);
+    p.on('close', done);
+  });
+}
+
+// فيديو الآيفون غالباً H.264 داخل ‎.mov: يكفي نقله إلى mp4 دون إعادة ترميز (ثوانٍ حتى على معالج
+// ضعيف كـ Render المجاني). إعادة الترميز (بطيئة) فقط إن كان HEVC أو غيره.
+const remuxMp4 = (buf) => ffmpeg(buf, ['-c', 'copy', '-movflags', '+faststart', '-f', 'mp4'], 'mp4');
+async function videoForWhatsApp(buf, mime) {
+  const info = await probe(buf);
+  const h264 = /Video: h264/.test(info);
+  if (h264 && /mp4/i.test(mime || '') && !/Video: hevc/.test(info)) return buf;
+  if (h264) {
+    try {
+      return await remuxMp4(buf);
+    } catch {
+      // نكمل إلى إعادة الترميز
+    }
+  }
+  return toMp4(buf);
+}
+
 async function audioSeconds(buf) {
   // مدة تقريبية من حجم OGG/Opus 32kbps (واتساب يعرضها فقط)
   return Math.max(1, Math.round((buf.length * 8) / 32000));
@@ -717,7 +826,7 @@ async function sendMedia(chat, type, buf, mime, caption, fileName) {
   } else if (type === 'image') {
     content = { image: buf, caption: caption || undefined, mimetype: mime || 'image/jpeg' };
   } else if (type === 'video') {
-    const mp4 = /mp4/i.test(mime || '') ? buf : await toMp4(buf); // mov من الآيفون ⇒ mp4 H.264
+    const mp4 = await videoForWhatsApp(buf, mime);
     content = { video: mp4, caption: caption || undefined, mimetype: 'video/mp4' };
   } else {
     content = { document: buf, mimetype: mime || 'application/octet-stream', fileName: fileName || 'ملف', caption: caption || undefined };
@@ -836,6 +945,18 @@ function serveStatic(url, res) {
 export const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
+    // واجهة الآيفون قد تُستضاف على موقع آخر (Netlify / Vercel / Firebase): يُسمح لها بالطلب،
+    // والحماية بالمفتاح نفسه (x-key) لا بالموقع.
+    if (url.pathname.startsWith('/api/') || url.pathname === '/ping') {
+      res.setHeader('access-control-allow-origin', '*');
+      res.setHeader('access-control-allow-headers', 'x-key, content-type');
+      res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+      res.setHeader('access-control-max-age', '86400');
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204);
+        return res.end();
+      }
+    }
     if (req.method === 'GET' && url.pathname === '/ping') return json(res, 200, { ok: true, app: 'owner-chat', v: VERSION });
     if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
       if (serveStatic(url, res)) return;
@@ -1035,12 +1156,16 @@ wss.on('connection', (ws) => {
   }
 }
 
-// لا ينام: زيارة الرابط العام كل 20 دقيقة (الاستضافات المجانية تنام بلا زيارات)
-const PUBLIC_URL = (process.env.PUBLIC_URL || (process.env.SPACE_HOST ? `https://${process.env.SPACE_HOST}` : '')).replace(/\/+$/, '');
+// لا ينام: زيارة الرابط العام كل 10 دقائق (Render المجاني ينام بعد 15 دقيقة بلا طلبات)
+const PUBLIC_URL = (
+  process.env.PUBLIC_URL ||
+  process.env.RENDER_EXTERNAL_URL ||
+  (process.env.SPACE_HOST ? `https://${process.env.SPACE_HOST}` : '')
+).replace(/\/+$/, '');
 if (PUBLIC_URL) {
   setInterval(() => {
-    fetch(`${PUBLIC_URL}/ping`, { signal: AbortSignal.timeout(20000) }).catch(() => {});
-  }, 20 * 60000).unref();
+    fetch(`${PUBLIC_URL}/ping?keepalive=1`, { signal: AbortSignal.timeout(20000) }).catch(() => {});
+  }, 10 * 60000).unref();
 }
 
 // إغلاق منظّم (إعادة تشغيل الاستضافة): يُحفظ كل شيء قبل الخروج
@@ -1052,6 +1177,7 @@ async function shutdown(sig) {
   flushSaves();
   if (REMOTE && remoteDirty) {
     clearTimeout(remoteT);
+    remoteT = null;
     await Promise.race([remotePush(), new Promise((r) => setTimeout(r, 8000))]);
   }
   process.exit(0);

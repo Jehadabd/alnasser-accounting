@@ -1,7 +1,11 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
+
+// المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
+const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
+const engineUrl = (p) => `${ENGINE}${p}`;
 
 // ───────────────────────── أدوات عامة ─────────────────────────
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -215,7 +219,7 @@ function readKey() {
 }
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { 'x-key': S.key, ...(opts.headers || {}) }, cache: 'no-store', referrerPolicy: 'no-referrer' });
+  const r = await fetch(engineUrl(path), { ...opts, headers: { 'x-key': S.key, ...(opts.headers || {}) }, cache: 'no-store', referrerPolicy: 'no-referrer' });
   if (r.status === 401) {
     showKeyScreen('المفتاح غير صحيح أو تغيّر في الخادم.');
     throw new Error('bad_key');
@@ -227,8 +231,8 @@ const apiJson = async (path, opts) => (await api(path, opts)).json();
 // ───────────────────────── الاتصال الحي ─────────────────────────
 function connect() {
   if (!S.key || S.ws) return;
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws?k=${encodeURIComponent(S.key)}`);
+  const u = new URL(ENGINE);
+  const ws = new WebSocket(`${u.protocol === 'https:' ? 'wss' : 'ws'}://${u.host}/ws?k=${encodeURIComponent(S.key)}`);
   S.ws = ws;
   S.synced = false;
   ws.onopen = () => {
@@ -1837,7 +1841,7 @@ function showKeyScreen(msg) {
   const go2 = async () => {
     const k = input.value.trim().replace(/^.*[#&]k=/, '');
     if (k.length < 24) return toast('المفتاح قصير');
-    const r = await fetch('/api/vapid', { headers: { 'x-key': k }, cache: 'no-store' }).catch(() => null);
+    const r = await fetch(engineUrl('/api/vapid'), { headers: { 'x-key': k }, cache: 'no-store' }).catch(() => null);
     if (!r) return toast('لا اتصال بالخادم');
     if (r.status === 401) return toast('المفتاح غير صحيح');
     try {

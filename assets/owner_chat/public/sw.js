@@ -1,6 +1,6 @@
 // رسائل المالك — عامل الخدمة: إشعارات + تشغيل الواجهة دون إنترنت
-const CACHE = 'owner-chat-v1';
-const SHELL = ['./', 'index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'owner-chat-v2';
+const SHELL = ['./', 'index.html', 'config.js', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

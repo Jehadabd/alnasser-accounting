@@ -50,27 +50,38 @@ void main() {
     expect(server, contains("app: 'owner-chat'"));
   });
 
-  test('عنوان مساحة Hugging Face يُبنى بقاعدتها', () {
-    expect(OwnerChatService.hfHost('Jihad_Ali/alnaser-owner-chat'), 'https://jihad-ali-alnaser-owner-chat.hf.space');
-    expect(OwnerChatService.hfHost('abc/alnaser-owner-chat'), 'https://abc-alnaser-owner-chat.hf.space');
+  test('render.yaml: مجاني، Docker، الأسرار تُطلب عند الإنشاء، ومستودع الحالة باسم الحساب', () {
+    final y = OwnerChatService.renderYaml('jihad');
+    expect(y, contains('    plan: free\n'));
+    expect(y, contains('    runtime: docker\n'));
+    expect(y, contains('    healthCheckPath: /ping\n'));
+    expect(y, contains('      - key: ACCESS_KEY\n        sync: false\n'));
+    expect(y, contains('      - key: GH_TOKEN\n        sync: false\n'));
+    expect(y, contains('        value: jihad/alnaser-owner-chat-state\n'));
+    expect(y, isNot(contains(RegExp(r'ghp_|github_pat_')))); // لا أسرار في المستودع العام
   });
 
-  test('README المساحة يعلن Docker على المنفذ 8080 (ما يقرأه Hugging Face)', () {
-    final r = OwnerChatService.hfReadme();
-    expect(r.startsWith('---\n'), isTrue);
-    expect(r, contains('sdk: docker\n'));
-    expect(r, contains('app_port: 8080\n'));
+  test('رابط Deploy to Render يشير إلى مستودع الكود', () {
+    expect(OwnerChatService.renderDeployUrl('jihad'), 'https://render.com/deploy?repo=https://github.com/jihad/alnaser-owner-chat');
   });
 
-  test('الأيقونات تُرفع نصاً (icons.json) لا صوراً ثنائية', () async {
+  test('الأيقونات تُرفع نصاً (icons.json) لا صوراً ثنائية، و config.js موجود', () async {
     expect(OwnerChatService.files.where((f) => f.endsWith('.png')), isEmpty);
     final zip = ZipDecoder().decodeBytes(await OwnerChatService.buildZip());
     final icons = jsonDecode(utf8.decode(zip.findFile('public/icons.json')!.content as List<int>)) as Map;
     expect(icons.keys, containsAll(['icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png']));
+    expect(utf8.decode(zip.findFile('public/config.js')!.content as List<int>), contains("window.OC_ENGINE = '';"));
   });
 
-  test('رمز ليس من Hugging Face يُرفض قبل أي اتصال', () async {
-    await expectLater(OwnerChatService.deployHf('abc', (_) {}), throwsA(isA<OwnerChatDeployException>()));
-    expect(await OwnerChatService.hfToken(), '');
+  test('ملفات الواجهة المستقلة تشير إلى المحرك، وإعدادات المنصات لا تخزّن sw.js', () {
+    expect(OwnerChatService.uiConfig('https://x.onrender.com'), contains('window.OC_ENGINE = "https://x.onrender.com";'));
+    expect(OwnerChatService.netlifyHeaders(), contains('/sw.js\n  Cache-Control: no-cache'));
+    expect((jsonDecode(OwnerChatService.vercelJson()) as Map)['headers'], isNotEmpty);
+    expect(((jsonDecode(OwnerChatService.firebaseJson()) as Map)['hosting'] as Map)['public'], '.');
+  });
+
+  test('رمز ليس من GitHub يُرفض قبل أي اتصال ولا يُحفظ', () async {
+    await expectLater(OwnerChatService.deployGithub('hf_abc', (_) {}), throwsA(isA<OwnerChatDeployException>()));
+    expect(await OwnerChatService.ghToken(), '');
   });
 }
