@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.1.0';
+const VERSION = '1.3.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -942,6 +942,16 @@ function badge() {
 }
 
 const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+
+async function loadLogs() {
+  try {
+    const r = await apiJson('/api/logs');
+    S.logs = (r.lines || []).slice(-150).reverse().join('\n') || 'السجل فارغ';
+  } catch (e) {
+    S.logs = `تعذّر جلب السجل (${e.message || e})`;
+  }
+  render(true);
+}
 
 /** إشعار تجريبي من الخادم: يثبت أن السلسلة كلها تعمل (الخادم ← Apple ← الآيفون). */
 async function testPush() {
@@ -2022,6 +2032,14 @@ function paintSettings() {
         wsSend({ t: 'unlink' });
       }) }, 'فك الربط')));
   }
+
+  cards.push(h('section', { class: 'card' },
+    h('h2', {}, 'سجل الخادم'),
+    h('p', { style: 'color:var(--muted);font-size:14px' }, 'ما يحدث في الخادم الآن: الرسائل الواصلة من واتساب، الانقطاعات، والأخطاء. لا نصوص رسائل فيه.'),
+    S.logs ? h('pre', { class: 'logs', dir: 'ltr' }, S.logs) : null,
+    h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
+      h('button', { class: 'btn ghost block', onclick: loadLogs }, S.logs ? 'تحديث السجل' : 'عرض السجل'),
+      S.logs ? h('button', { class: 'btn ghost block', onclick: () => navigator.clipboard?.writeText(S.logs).then(() => toast('نُسخ السجل'), () => toast('تعذّر النسخ')) }, 'نسخ') : null)));
 
   cards.push(h('section', { class: 'card' },
     h('h2', {}, 'حول'),

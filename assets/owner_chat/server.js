@@ -57,7 +57,24 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
+
+// ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
+// من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
+const LOG_MAX = 400;
+const logRing = [];
+function ringPush(level, args) {
+  const line = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.message : JSON.stringify(a))).join(' ');
+  logRing.push(`${new Date().toISOString().slice(11, 19)} ${level === 'error' ? '✖' : level === 'warn' ? '!' : '·'} ${line.slice(0, 400)}`);
+  if (logRing.length > LOG_MAX) logRing.splice(0, logRing.length - LOG_MAX);
+}
+for (const level of ['log', 'warn', 'error']) {
+  const orig = console[level].bind(console);
+  console[level] = (...a) => {
+    ringPush(level, a);
+    orig(...a);
+  };
+}
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 8080);
 const ACCESS_KEY = (process.env.ACCESS_KEY || '').trim();
@@ -429,7 +446,7 @@ function enqueue(ev) {
 
 // تشخيص يظهر في سجل الاستضافة: هل تصل الرسائل؟ هل تُفك؟
 const pushStats = { sent: 0, failed: 0, lastError: null, lastAt: 0 };
-const diag = { wa: null, lib: null, incoming: 0, history: 0, shown: 0, undecryptable: 0, lastIn: 0, lastUndecryptable: 0, logged: '', ptt: null };
+const diag = { wa: null, lib: null, incoming: 0, history: 0, shown: 0, undecryptable: 0, lastIn: 0, lastUndecryptable: 0, logged: '', ptt: null, events: 0 };
 try {
   diag.lib = JSON.parse(fs.readFileSync(path.join(HERE, 'node_modules', 'baileys', 'package.json'), 'utf8')).version;
 } catch {
@@ -712,10 +729,15 @@ async function connect() {
     }
   }
   diag.wa = version ? version.join('.') : 'المضمّن';
+  // تحذيرات وأخطاء المكتبة (فك التشفير، الجلسات، الرفع) إلى سجل الاستضافة وسجل التطبيق معاً
+  const waLog = pino(
+    { level: process.env.WA_LOG || 'warn', base: undefined, timestamp: false },
+    { write: (str) => { try { const o = JSON.parse(str); const lvl = o.level >= 50 ? 'error' : 'warn'; const msg = `واتساب: ${o.msg || ''} ${o.err?.message || o.error?.message || ''}`.trim(); (lvl === 'error' ? console.error : console.warn)(msg); } catch { console.warn(String(str).slice(0, 300)); } } },
+  );
   const s = makeWASocket({
     auth: authState(),
     version,
-    logger: pino({ level: process.env.WA_LOG || 'error' }), // أخطاء المكتبة (فك التشفير…) تظهر في سجل الاستضافة
+    logger: waLog,
     printQRInTerminal: false,
     // جهاز «Chrome» عادي كواتساب ويب (كخادم رسائل الزبائن): واتساب للأعمال يسأل عندها عن اسم
     // الموظف عند الربط، ويُعامل الجهاز كجهاز ويب كامل. (الاسم المخصص كان يُسقط هذا السؤال.)
@@ -751,6 +773,7 @@ async function connect() {
       connected = false;
       sock = null;
       const code = u.lastDisconnect?.error?.output?.statusCode;
+      console.log(`انقطع الاتصال بواتساب: ${code ?? '?'} ${String(u.lastDisconnect?.error?.message || '').slice(0, 120)}`);
       if (code === DisconnectReason.loggedOut) {
         console.log('فُكّ الربط من الهاتف — الجلسة حُذفت');
         store = null;
@@ -779,7 +802,13 @@ async function connect() {
   });
 
   s.ev.on('messages.upsert', async ({ messages, type }) => {
+    diag.events++;
     for (const m of messages) {
+      // سطر لكل رسالة واصلة: نوعها ومن أي صنف من المعرّفات — بلا نص ولا رقم كامل
+      const kk = m?.key || {};
+      const kind = (j) => (!j ? '-' : j.endsWith('@lid') ? 'lid' : j.endsWith('@g.us') ? 'group' : j.endsWith('@s.whatsapp.net') ? 'pn' : j.split('@')[1] || '?');
+      const ct = m?.message ? getContentType(normalizeMessageContent(m.message) || {}) || '?' : 'none';
+      if (type === 'notify' || type === 'append') console.log(`وصل: ${type} من ${kind(kk.remoteJid)}${kk.remoteJidAlt ? `+${kind(kk.remoteJidAlt)}` : ''} ${kk.fromMe ? 'مني' : 'إلي'} ${ct}${m?.messageStubType ? ` stub=${m.messageStubType}:${m.messageStubParameters?.[0] || ''}` : ''}`);
       const k = m?.key;
       if (k && isLid(k.remoteJid) && !isPn(k.remoteJidAlt)) await resolveLid(k.remoteJid);
       handleMessage(m, { history: type !== 'notify' && type !== 'append' });
@@ -1256,7 +1285,10 @@ export const server = http.createServer(async (req, res) => {
         return res.end();
       }
     }
-    if (req.method === 'GET' && url.pathname === '/ping') return json(res, 200, { ok: true, app: 'owner-chat', v: VERSION });
+    if (req.method === 'GET' && url.pathname === '/ping') {
+      // أرقام فقط (لا أسماء ولا نصوص): تكفي لمعرفة هل يصل شيء من واتساب دون مفتاح
+      return json(res, 200, { ok: true, app: 'owner-chat', v: VERSION, lib: diag.lib, linked: linked(), connected, in: diag.incoming, bad: diag.undecryptable, ev: diag.events });
+    }
     if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
       if (serveStatic(url, res)) return;
       return json(res, 404, { ok: false });
@@ -1273,6 +1305,8 @@ export const server = http.createServer(async (req, res) => {
       saveLater('push.enc', () => subs, 400, true);
       return json(res, 200, { ok: true });
     }
+
+    if (route === 'GET /api/logs') return json(res, 200, { ok: true, v: VERSION, lines: logRing });
 
     if (route === 'POST /api/push-test') {
       if (!subs.length) return json(res, 200, { ok: false, error: 'no_subs', stats: pushStats });
