@@ -327,197 +327,6 @@ class OwnerChatService {
     return renderDeployUrl(login);
   }
 
-  // ───────────── Northflank: كل شيء تلقائياً (رمز GitHub + رمز Northflank) ─────────────
-  // يرفع الكود إلى GitHub، ثم عبر واجهة Northflank: مشروع ← خدمة من المستودع (Dockerfile، المنفذ 8080
-  // عاماً، المتغيرات) ← ينتظر البناء والتشغيل ← يجلب الرابط ‎(…code.run) ويفحصه. لا خطوات يدوية بعده.
-
-  static const _nf = 'https://api.northflank.com/v1';
-  static const _kNfToken = 'owner_chat_nf_token';
-  static const nfProject = 'alnaser-owner-chat';
-  static const nfService = 'owner-chat';
-
-  static Future<String> nfToken() async => await _secure.read(key: _kNfToken) ?? '';
-
-  static String _nfErr(http.Response r) {
-    try {
-      final j = jsonDecode(r.body);
-      final e = j is Map ? (j['error'] ?? j) : null;
-      if (e is Map && e['message'] != null) {
-        final details = e['details'];
-        return '${r.statusCode}: ${e['message']}${details != null ? ' ${jsonEncode(details)}' : ''}';
-      }
-    } catch (_) {}
-    return '${r.statusCode}: ${r.body.length > 200 ? r.body.substring(0, 200) : r.body}';
-  }
-
-  static Future<http.Response> _nfCall(String method, String path, String token, [Object? body]) {
-    final uri = Uri.parse('$_nf$path');
-    final h = {'authorization': 'Bearer $token', 'content-type': 'application/json'};
-    final b = body == null ? null : jsonEncode(body);
-    return (switch (method) {
-      'GET' => http.get(uri, headers: h),
-      _ => http.post(uri, headers: h, body: b),
-    })
-        .timeout(const Duration(seconds: 60));
-  }
-
-  /// يشرح خطأ Northflank بالعربية (الأسباب الشائعة أولاً).
-  static Never _nfFail(String what, http.Response r) {
-    final m = _nfErr(r);
-    if (r.statusCode == 401) throw const OwnerChatDeployException('رمز Northflank غير صحيح أو منتهٍ');
-    if (r.statusCode == 403) {
-      throw OwnerChatDeployException('رمز Northflank بلا صلاحيات كافية — أنشئ دور API بكل الصلاحيات ثم رمزاً منه ($m)');
-    }
-    if (RegExp(r'card|payment|billing method', caseSensitive: false).hasMatch(m)) {
-      throw const OwnerChatDeployException('Northflank يطلب بطاقة لهذا الحساب — استخدم Render (مجاني بلا بطاقة)');
-    }
-    throw OwnerChatDeployException('$what ($m)');
-  }
-
-  /// الإعداد الكامل على Northflank. يعيد عنوان الخادم بعد نجاح الفحص.
-  static Future<String> deployNorthflank(String ghTok, String nfTok, void Function(String) step) async {
-    nfTok = nfTok.trim();
-    if (nfTok.length < 20) throw const OwnerChatDeployException('الصق رمز Northflank (من صفحة API tokens)');
-    await _secure.write(key: _kNfToken, value: nfTok);
-
-    await deployGithub(ghTok, step);
-    final login = await ghLogin();
-    final ghTokSaved = await ghToken();
-
-    step('Northflank: إنشاء المشروع $nfProject…');
-    var pid = nfProject;
-    http.Response? pr;
-    for (final region in ['europe-west', 'us-central', null]) {
-      pr = await _nfCall('POST', '/projects', nfTok, {
-        'name': nfProject,
-        'description': 'رسائل المالك — برنامج الناصر',
-        if (region != null) 'region': region,
-      });
-      if (pr.statusCode < 300 || pr.statusCode == 409) break;
-      if (pr.statusCode == 401 || pr.statusCode == 403) _nfFail('تعذّر إنشاء المشروع', pr);
-    }
-    if (pr!.statusCode >= 300 && pr.statusCode != 409) _nfFail('تعذّر إنشاء المشروع', pr);
-    try {
-      final id = ((jsonDecode(pr.body) as Map)['data'] as Map?)?['id'];
-      if (id is String && id.isNotEmpty) pid = id;
-    } catch (_) {}
-
-    final env = {
-      'ACCESS_KEY': await key(),
-      'GH_TOKEN': ghTokSaved,
-      'STATE_REPO': '$login/$stateRepo',
-    };
-    step('Northflank: إنشاء الخدمة من github.com/$login/$codeRepo…');
-    http.Response? sr;
-    for (final plan in ['nf-compute-20', 'nf-compute-10']) {
-      sr = await _nfCall('POST', '/projects/$pid/services/combined', nfTok, {
-        'name': nfService,
-        'description': 'محرك رسائل المالك',
-        'billing': {'deploymentPlan': plan},
-        'deployment': {'instances': 1},
-        'vcsData': {
-          'projectUrl': 'https://github.com/$login/$codeRepo',
-          'projectType': 'github',
-          'projectBranch': 'main',
-        },
-        'buildSettings': {
-          'dockerfile': {'buildEngine': 'buildkit', 'dockerFilePath': '/Dockerfile', 'dockerWorkDir': '/'},
-        },
-        'ports': [
-          {'name': 'p01', 'internalPort': 8080, 'public': true, 'protocol': 'HTTP'},
-        ],
-        'runtimeEnvironment': env,
-      });
-      if (sr.statusCode < 300 || sr.statusCode == 409) break;
-      if (sr.statusCode == 401 || sr.statusCode == 403) _nfFail('تعذّر إنشاء الخدمة', sr);
-      // الخطة غير متاحة في الحساب المجاني ⇒ الأصغر
-    }
-    if (sr!.statusCode == 409) {
-      step('الخدمة موجودة: تحديث المتغيرات وإعادة البناء من آخر التزام…');
-      final u = await _nfCall('POST', '/projects/$pid/services/$nfService/runtime-environment', nfTok, {'runtimeEnvironment': env});
-      if (u.statusCode >= 300) _nfFail('تعذّر تحديث المتغيرات', u);
-      await _nfCall('POST', '/projects/$pid/services/$nfService/build', nfTok, {'branch': 'main'});
-    } else if (sr.statusCode >= 300) {
-      _nfFail('تعذّر إنشاء الخدمة', sr);
-    }
-
-    step('البناء والتشغيل على Northflank (أول مرة 5–8 دقائق)…');
-    final end = DateTime.now().add(const Duration(minutes: 15));
-    var lastState = '';
-    String? host;
-    while (DateTime.now().isBefore(end)) {
-      await Future<void>.delayed(const Duration(seconds: 8));
-      try {
-        final r = await _nfCall('GET', '/projects/$pid/services/$nfService', nfTok);
-        if (r.statusCode >= 300) continue;
-        final d = ((jsonDecode(r.body) as Map)['data'] as Map?) ?? const {};
-        // الرابط العام ‎(…code.run): من ports[].dns، وإلا أي نص بهذا الشكل في الرد، وإلا قائمة المنافذ
-        host ??= findCodeRunHost(d);
-        if (host == null) {
-          final pr2 = await _nfCall('GET', '/projects/$pid/services/$nfService/ports', nfTok);
-          if (pr2.statusCode < 300) host = findCodeRunHost(jsonDecode(pr2.body));
-        }
-        final st = (d['status'] as Map?) ?? const {};
-        final build = '${(st['build'] as Map?)?['status'] ?? ''}';
-        final dep = '${(st['deployment'] as Map?)?['status'] ?? ''}';
-        final state = '$build/$dep';
-        if (state != lastState) {
-          lastState = state;
-          step('الحالة: بناء ${_nfAr(build)} — تشغيل ${_nfAr(dep)}');
-        }
-        if (build == 'FAILURE') {
-          throw OwnerChatDeployException('فشل البناء — افتح سجلات البناء: https://app.northflank.com/p/$pid/services/$nfService/builds');
-        }
-        if (host != null) {
-          final chk = await check(host);
-          if (chk.ok) {
-            step('✓ يعمل: $host');
-            return host;
-          }
-        }
-      } on OwnerChatDeployException {
-        rethrow;
-      } catch (_) {
-        // انقطاع لحظي
-      }
-    }
-    throw OwnerChatDeployException('لم يكتمل التشغيل خلال 15 دقيقة (آخر حالة: $lastState). '
-        'افتح https://app.northflank.com/p/$pid/services/$nfService');
-  }
-
-  /// يبحث في رد Northflank عن الرابط العام للخدمة (أي نص ينتهي بـ ‎.code.run).
-  @visibleForTesting
-  static String? findCodeRunHost(Object? j) {
-    final re = RegExp(r'^(https://)?[a-z0-9-]+(\.[a-z0-9-]+)*\.code\.run/?$');
-    String? hit;
-    void walk(Object? o) {
-      if (hit != null) return;
-      if (o is String && re.hasMatch(o)) {
-        hit = (o.startsWith('https://') ? o : 'https://$o').replaceAll(RegExp(r'/+$'), '');
-      } else if (o is Map) {
-        if (o['dns'] is String && re.hasMatch(o['dns'] as String)) return walk(o['dns']);
-        o.values.forEach(walk);
-      } else if (o is List) {
-        o.forEach(walk);
-      }
-    }
-
-    walk(j);
-    return hit;
-  }
-
-  static String _nfAr(String s) => const {
-        'QUEUED': 'في الانتظار',
-        'PENDING': 'في الانتظار',
-        'BUILDING': 'جارٍ',
-        'IN_PROGRESS': 'جارٍ',
-        'SUCCESS': 'تم',
-        'COMPLETED': 'تم',
-        'FAILURE': 'فشل',
-        '': '…',
-      }[s] ??
-      s;
-
   // ───────────── تجهيز مجلد لكل منصة (زر «تجهيز الملفات وفتح الموقع») ─────────────
 
   /// رابط واجهة الآيفون إن استُضيفت وحدها (Netlify / Vercel / Firebase). فارغ = على المحرك نفسه.
@@ -595,7 +404,7 @@ class OwnerChatService {
       for (final f in files) {
         await _write(dir, f, await _asset(f));
       }
-      if (pf == OcPlatform.render || pf == OcPlatform.northflank) {
+      if (pf == OcPlatform.render) {
         final login = await ghLogin();
         await _write(dir, 'render.yaml', utf8.encode(renderYaml(login.isEmpty ? 'YOUR_GITHUB_USER' : login)));
       } else {
@@ -681,11 +490,11 @@ class OwnerChatService {
       });
 }
 
-enum OcPlatform { render, northflank, netlify, vercel, firebase, docker }
+enum OcPlatform { render, netlify, vercel, firebase, docker }
 
 extension OcPlatformX on OcPlatform {
   /// true = تشغّل المحرك (اتصال واتساب الدائم). false = واجهة الآيفون فقط.
-  bool get runsEngine => this == OcPlatform.render || this == OcPlatform.northflank || this == OcPlatform.docker;
+  bool get runsEngine => this == OcPlatform.render || this == OcPlatform.docker;
   String get folder => 'owner_chat_$name';
 }
 

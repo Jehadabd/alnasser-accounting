@@ -84,23 +84,4 @@ void main() {
     await expectLater(OwnerChatService.deployGithub('hf_abc', (_) {}), throwsA(isA<OwnerChatDeployException>()));
     expect(await OwnerChatService.ghToken(), '');
   });
-
-  test('رمز Northflank فارغ/قصير يُرفض قبل أي اتصال ولا يُحفظ', () async {
-    await expectLater(OwnerChatService.deployNorthflank('ghp_x', 'abc', (_) {}), throwsA(isA<OwnerChatDeployException>()));
-    expect(await OwnerChatService.nfToken(), '');
-  });
-
-  test('رابط Northflank يُستخرج من الرد أياً كان موضعه', () {
-    expect(
-      OwnerChatService.findCodeRunHost({
-        'data': {
-          'ports': [
-            {'name': 'p01', 'dns': 'p01--owner-chat--abc123.code.run'}
-          ]
-        }
-      }),
-      'https://p01--owner-chat--abc123.code.run',
-    );
-    expect(OwnerChatService.findCodeRunHost({'x': 'https://example.com'}), isNull);
-  });
 }

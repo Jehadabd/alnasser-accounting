@@ -6,14 +6,13 @@
 //   • Render (من GitHub): المحرك + الواجهة — مجاني بلا بطاقة. البرنامج يرفع الكود إلى GitHub ويفتح
 //     «Deploy to Render» جاهزاً؛ أو يدوياً من المتصفح.
 //     (Hugging Face أُزيل: منذ يوليو 2026 صارت مساحات Docker تحتاج اشتراك PRO.)
-//   • Northflank (من GitHub): المحرك + الواجهة — خطة Sandbox تعمل دائماً بلا نوم، لكن المصادر
-//     متضاربة في طلب البطاقة (إن طلبها: Render).
-//   • فُحصت واستُبعدت: Koyeb (بطاقة + ينام بعد ساعة)، Railway (المجاني دولار واحد وينام؛ الدائم
-//     بـ 5$)، Oracle (بطاقة).
+//   • فُحصت واستُبعدت: Northflank (يطلب بطاقة لرمز API وللمشروع المجاني — ظهر فعلاً 8 ديسمبر 2026)،
+//     Koyeb (بطاقة + ينام بعد ساعة)، Railway (المجاني دولار واحد وينام؛ الدائم بـ 5$)، Oracle (بطاقة).
 //   • Netlify / Vercel / Firebase: واجهة الآيفون فقط (ملفات ثابتة). المحرك يبقى على Render:
 //     هذه المنصات لا تُبقي اتصال واتساب مفتوحاً (ملفات ثابتة أو دوال تنتهي بعد ثوانٍ).
 //   • استضافة أخرى (Docker / Node): الحزمة الكاملة مع المفتاح.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -84,7 +83,6 @@ final _guides = <OcPlatform, _Guide>{
       'افتح render.com ← Sign in with GitHub ← New ← Blueprint ← اختر alnaser-owner-chat.',
       'املأ ACCESS_KEY (زر «نسخ المفتاح» أسفل الشاشة) و GH_TOKEN (رمز GitHub بصلاحية repo) ← Apply.',
       'انتظر حتى تصبح الخدمة Live (5–8 دقائق) ← انسخ رابطها ‎(…onrender.com) ← الخطوة ٢ ← فحص.',
-      'الطريقة التلقائية أعلاه تفعل الخطوات 1–5 بضغطة واحدة.',
     ],
     files: [
       'Dockerfile — بناء الحاوية',
@@ -93,30 +91,6 @@ final _guides = <OcPlatform, _Guide>{
       'render.yaml — إعداد Render (مجاني، فرانكفورت، الأسرار تُطلب عند الإنشاء)',
       'README.md — الشرح',
       'public/ — واجهة الآيفون كاملة',
-    ],
-  ),
-  OcPlatform.northflank: const _Guide(
-    name: 'Northflank',
-    icon: Icons.hub_rounded,
-    color: Color(0xFF0F766E),
-    tagline: 'المحرك + الواجهة — لا ينام',
-    what: 'خطة Sandbox المجانية تعمل دائماً بلا نوم. أربع خطوات لكل منها زر يفتح صفحتها، ثم زر واحد يفعل الباقي كله تلقائياً. '
-        'إن طلب Northflank بطاقة فاتركه واستخدم Render.',
-    site: 'https://app.northflank.com/signup',
-    siteLabel: 'app.northflank.com',
-    steps: [
-      'الصق رمز GitHub ← «رفع إلى GitHub وفتح Northflank» (نفس رمز Render إن أنشأته).',
-      'سجّل في Northflank بحساب GitHub ← Create project ← المنطقة: Europe.',
-      'Create new ← Service ← Combined service ← Repository: alnaser-owner-chat (اسمح لـ Northflank بالوصول إليه) ← Branch: main.',
-      'Build options: Dockerfile ← المسار ‎/Dockerfile.',
-      'Resources: أصغر خطة مجانية (Sandbox).',
-      'Networking: Port 8080 ← HTTP ← Public ✓.',
-      'Environment variables: ‎ACCESS_KEY و GH_TOKEN و STATE_REPO (أزرار النسخ أدناه) ← Create service.',
-      'بعد Running انسخ الرابط العام ‎(…code.run) ← الخطوة ٢ ← فحص. التحديث لاحقاً: الزر نفسه، و Northflank يبني مع كل التزام.',
-    ],
-    files: [
-      'لا ترفع شيئاً يدوياً: الزر يرفع الكود إلى github.com/حسابك/alnaser-owner-chat',
-      'Dockerfile · package.json · server.js · public/ — يقرؤها Northflank من المستودع',
     ],
   ),
   OcPlatform.netlify: const _Guide(
@@ -227,11 +201,10 @@ class OwnerChatHosting extends StatefulWidget {
 }
 
 class _OwnerChatHostingState extends State<OwnerChatHosting> {
-  OcPlatform _pf = OcPlatform.northflank;
-  final _nfToken = TextEditingController();
-  bool _nfSigned = false; // «سجّلت في Northflank» (يُحفظ)
-  bool _showNf = false;
-  bool _auto = true;
+  OcPlatform _pf = OcPlatform.render;
+  Timer? _watch; // بعد فتح Render: يراقب عنوان الخادم حتى يعمل فيملأ الخطوة ٢ وحده
+  int _watchLeft = 0;
+  bool _pushed = false; // رُفع الكود إلى GitHub (يُحفظ)
   final _ghToken = TextEditingController();
   final _ui = TextEditingController();
   bool _showToken = false;
@@ -251,12 +224,10 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
       final t = await OwnerChatService.ghToken();
       final lg = await OwnerChatService.ghLogin();
       final ui = await OwnerChatService.uiUrl();
-      final nf = await OwnerChatService.nfToken();
-      final signed = (await SharedPreferences.getInstance()).getBool('owner_chat_nf_signed') ?? false;
+      final pushed = (await SharedPreferences.getInstance()).getBool('owner_chat_gh_pushed') ?? false;
       if (!mounted) return;
       setState(() {
-        _nfToken.text = nf;
-        _nfSigned = signed || nf.isNotEmpty;
+        _pushed = pushed;
         _ghToken.text = t;
         _login = lg;
         _renderUrl = lg.isEmpty ? null : OwnerChatService.renderDeployUrl(lg);
@@ -268,7 +239,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
   @override
   void dispose() {
     _ghToken.dispose();
-    _nfToken.dispose();
+    _watch?.cancel();
     _ui.dispose();
     super.dispose();
   }
@@ -281,7 +252,8 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
     }
   }
 
-  Future<void> _deploy() async {
+  /// الخطوة ٣: رفع الكود إلى GitHub (المستودعان + render.yaml).
+  Future<void> _push() async {
     FocusScope.of(context).unfocus();
     setState(() {
       _deploying = true;
@@ -293,21 +265,16 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         if (mounted) setState(() => _log.add(m));
       });
       final lg = await OwnerChatService.ghLogin();
+      (await SharedPreferences.getInstance()).setBool('owner_chat_gh_pushed', true);
       if (!mounted) return;
       setState(() {
         _login = lg;
         _renderUrl = url;
-        final nf = _pf == OcPlatform.northflank;
-        final live = widget.engineUrl.contains(nf ? 'code.run' : 'onrender.com');
-        _log.add(live
-            ? '${nf ? 'Northflank' : 'Render'} يعيد البناء وحده خلال دقائق مع الالتزام الجديد.'
-            : nf
-                ? 'يُفتح Northflank الآن: أكمل الخطوات وانسخ القيم أدناه.'
-                : 'يُفتح Render الآن: املأ القيمتين أدناه ثم Apply.');
+        _pushed = true;
+        _log.add(widget.engineUrl.contains('onrender.com')
+            ? 'Render يعيد النشر وحده خلال دقائق مع هذا التحديث.'
+            : 'التالي: الخطوة ٤ — افتح Render.');
       });
-      final nf = _pf == OcPlatform.northflank;
-      if (!widget.engineUrl.contains(nf ? 'code.run' : 'onrender.com')) await _open(nf ? 'https://app.northflank.com/signup' : url);
-      widget.onChanged();
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
@@ -315,38 +282,32 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
     }
   }
 
-  Future<void> _deployNf() async {
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _deploying = true;
-      _error = null;
-      _log.clear();
+  /// الخطوة ٤ ثم ٥: يفتح صفحة النشر، ثم يراقب العنوان المتوقع كل 15 ثانية (حتى 25 دقيقة).
+  Future<void> _openRender({bool manual = false}) async {
+    await _open(manual ? 'https://dashboard.render.com/web/new' : (_renderUrl ?? OwnerChatService.renderDeployUrl(_login)));
+    _watch?.cancel();
+    setState(() => _watchLeft = 100);
+    _watch = Timer.periodic(const Duration(seconds: 15), (t) async {
+      if (!mounted || widget.engineUrl.isNotEmpty || _watchLeft <= 0) {
+        t.cancel();
+        if (mounted) setState(() => _watchLeft = 0);
+        return;
+      }
+      setState(() => _watchLeft--);
+      final r = await OwnerChatService.check(OwnerChatService.renderGuessUrl());
+      if (r.ok && mounted) {
+        t.cancel();
+        setState(() => _watchLeft = 0);
+        widget.onChanged();
+      }
     });
-    try {
-      await OwnerChatService.deployNorthflank(_ghToken.text, _nfToken.text, (m) {
-        if (mounted) setState(() => _log.add(m));
-      });
-      final lg = await OwnerChatService.ghLogin();
-      if (!mounted) return;
-      setState(() {
-        _login = lg;
-        _log.add('✓ انتهى — امسح رمز الآيفون في الخطوة ٣ أسفل الشاشة');
-      });
-      widget.onChanged();
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _deploying = false);
-    }
   }
 
-  /// خطوات Northflank: لكل خطوة زر يفتح صفحتها، ثم زر واحد يفعل الباقي كله.
-  Widget _nfWizard() {
+  /// معالج Render: لكل خطوة زر يفتح صفحتها، والعنوان يُكتشف وحده في النهاية.
+  Widget _renderWizard() {
     final ghDone = _login.isNotEmpty || _ghToken.text.trim().isNotEmpty;
     final ghTokDone = _ghToken.text.trim().startsWith('ghp_') || _ghToken.text.trim().startsWith('github_pat_');
-    final nfTokDone = _nfToken.text.trim().length >= 20;
-    final live = widget.engineUrl.contains('code.run');
-    final ready = ghTokDone && nfTokDone && !_deploying;
+    final live = widget.engineUrl.contains('onrender.com');
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _WizStep(
         n: 1,
@@ -369,55 +330,78 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
       ),
       _WizStep(
         n: 3,
-        done: _nfSigned,
-        title: 'حساب Northflank',
-        text: 'سجّل بحساب GitHub واسمح له بالوصول إلى المستودعات. إن طلب بطاقة فتوقف واختر Render.',
-        link: 'https://app.northflank.com/signup',
-        linkLabel: 'فتح Northflank',
-        onLink: (u) async {
-          await _open(u);
-          if (!_nfSigned) {
-            setState(() => _nfSigned = true);
-            (await SharedPreferences.getInstance()).setBool('owner_chat_nf_signed', true);
-          }
-        },
+        done: _pushed,
+        title: 'رفع الكود إلى GitHub',
+        text: 'ينشئ github.com/حسابك/alnaser-owner-chat (عام، كود فقط) و alnaser-owner-chat-state (خاص، لحالة الخادم) ويرفع الملفات ومعها render.yaml.',
+        action: FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: _green),
+          onPressed: ghTokDone && !_deploying ? _push : null,
+          icon: _deploying
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Icon(Icons.cloud_upload_rounded),
+          label: Text(_pushed ? 'رفع مرة أخرى (تحديث)' : 'رفع الآن'),
+        ),
       ),
+      if (_log.isNotEmpty || _error != null) Padding(padding: const EdgeInsetsDirectional.only(start: 42, bottom: 14), child: _logBox()),
       _WizStep(
         n: 4,
-        done: nfTokDone,
-        title: 'رمز Northflank',
-        text: 'في الصفحة: إن لم يوجد دور API ← Create API role ← الاسم alnaser ← فعّل كل الصلاحيات ← Save. '
-            'ثم Create API token ← اختر الدور ← Create ← انسخ الرمز والصقه هنا.',
-        link: 'https://app.northflank.com/s/account/api/tokens',
-        linkLabel: 'صفحة رموز API',
-        onLink: _open,
-        field: _tokenField(_nfToken, 'رمز Northflank', _showNf, () => setState(() => _showNf = !_showNf)),
+        done: live,
+        title: 'النشر على Render — رابط واحد',
+        text: 'يفتح صفحة Deploy to Render على مستودعك جاهزة (مجاني، بلا بطاقة، فرانكفورت). سجّل بـ GitHub ← الصق القيمتين ← Deploy Blueprint.',
+        action: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          FutureBuilder<String>(
+            future: OwnerChatService.key(),
+            builder: (_, s) => _copyRow('ACCESS_KEY', 'مفتاح الدخول', s.data ?? ''),
+          ),
+          _copyRow('GH_TOKEN', 'رمز GitHub نفسه (لحفظ حالة الخادم)', _ghToken.text.trim()),
+          const SizedBox(height: 4),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF6D28D9), padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14)),
+              onPressed: _pushed && _login.isNotEmpty ? _openRender : null,
+              icon: const Icon(Icons.rocket_launch_rounded),
+              label: const Text('فتح صفحة النشر على Render'),
+            ),
+          ),
+          const SizedBox(height: 10),
+          // بعض الحسابات يطلب منها Render بطاقة في مسار Blueprint نفسه؛ الخدمة اليدوية المجانية لا تطلبها
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(bottom: 6),
+            title: const Text('طلب Render بطاقة؟ لا تُدخلها — انشر يدوياً بلا Blueprint',
+                style: TextStyle(fontWeight: FontWeight.w700, color: kSetRed, fontSize: 13.5)),
+            children: [
+              const _Num(1, 'اضغط الزر أدناه: يفتح «New Web Service» في Render.'),
+              const _Num(2, 'Public Git Repository ← الصق رابط المستودع (زر النسخ) ← Connect.'),
+              const _Num(3, 'Name: اتركه alnaser-owner-chat ← Language: Docker ← Region: Frankfurt ← Instance Type: Free.'),
+              const _Num(4, 'Environment Variables ← Add: الثلاثة أدناه (أزرار النسخ) ← Deploy Web Service.'),
+              _copyRow('REPO', 'رابط المستودع', _login.isEmpty ? '' : 'https://github.com/$_login/${OwnerChatService.codeRepo}'),
+              _copyRow('STATE_REPO', 'مستودع الحالة', _login.isEmpty ? '' : '$_login/${OwnerChatService.stateRepo}'),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  onPressed: _pushed && _login.isNotEmpty ? () => _openRender(manual: true) : null,
+                  icon: const Icon(Icons.add_circle_outline_rounded),
+                  label: const Text('فتح New Web Service على Render'),
+                ),
+              ),
+            ],
+          ),
+        ]),
       ),
       _WizStep(
         n: 5,
         done: live,
-        title: 'تشغيل كل شيء تلقائياً',
-        text: 'يرفع الكود إلى GitHub، وينشئ المشروع والخدمة في Northflank (Dockerfile، المنفذ 8080، المتغيرات)، '
-            'وينتظر البناء، ويجلب الرابط ويفحصه، فيظهر رمز الآيفون. للتحديث لاحقاً: الزر نفسه.',
-        action: FilledButton.icon(
-          style: FilledButton.styleFrom(backgroundColor: _green, padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16)),
-          onPressed: ready ? _deployNf : null,
-          icon: _deploying
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-              : const Icon(Icons.rocket_launch_rounded),
-          label: Text(live ? 'تحديث الخادم' : 'تشغيل كل شيء تلقائياً'),
-        ),
+        title: 'التشغيل — يُكتشف وحده',
+        text: live
+            ? 'يعمل: ${widget.engineUrl} — امسح رمز الآيفون في الخطوة ٣ أسفل الشاشة.'
+            : _watchLeft > 0
+                ? 'أراقب ${OwnerChatService.renderGuessUrl()} كل 15 ثانية… حين يعمل (5–8 دقائق) يمتلئ العنوان ويظهر رمز الآيفون وحده.'
+                : 'بعد فتح Render يراقب البرنامج العنوان حتى يعمل. إن أعطاك Render رابطاً مختلفاً فالصقه في الخطوة ٢ أسفل الشاشة.',
         last: true,
+        action: _watchLeft > 0 && !live ? const LinearProgressIndicator(minHeight: 3) : null,
       ),
-      if (!ready && !_deploying)
-        const Padding(
-          padding: EdgeInsets.only(top: 4),
-          child: Text('الزر يتفعّل بعد لصق الرمزين (الخطوتان 2 و 4).', style: TextStyle(color: kSetMuted, fontSize: 12.5)),
-        ),
-      if (_log.isNotEmpty || _error != null) ...[const SizedBox(height: 10), _logBox()],
-      const SizedBox(height: 8),
-      const SetBanner('الرمزان يُحفظان في التخزين الآمن على هذه الحاسبة. لا تُظهرهما في صورة؛ إن ظهر أحدهما احذفه وأنشئ غيره.',
-          kind: SetBannerKind.info),
     ]);
   }
 
@@ -592,19 +576,8 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         ),
       ],
       if (g.warn != null) ...[const SizedBox(height: 8), SetBanner(g.warn!, kind: SetBannerKind.warn)],
-      if (_pf == OcPlatform.render) ...[
-        const SizedBox(height: 12),
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: true, icon: Icon(Icons.auto_mode_rounded), label: Text('تلقائي (رمز GitHub)')),
-            ButtonSegment(value: false, icon: Icon(Icons.pan_tool_alt_rounded), label: Text('يدوي من المتصفح')),
-          ],
-          selected: {_auto},
-          onSelectionChanged: _deploying ? null : (v) => setState(() => _auto = v.first),
-        ),
-      ],
       const SizedBox(height: 12),
-      if (_pf == OcPlatform.northflank) _nfWizard() else if (_pf == OcPlatform.render && _auto) _renderAutoPane() else ...[
+      if (_pf == OcPlatform.render) _renderWizard() else ...[
         _Section('الخطوات', [for (var i = 0; i < g.steps.length; i++) _Num(i + 1, g.steps[i])]),
         if (g.commands.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -721,149 +694,6 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
           ),
         ]),
       );
-
-  Widget _renderAutoPane({List<String>? steps}) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (steps != null) ...[
-          Row(children: [
-            const Expanded(child: Text('رمز GitHub (classic) بصلاحية repo:', style: TextStyle(fontWeight: FontWeight.w700))),
-            TextButton.icon(
-              onPressed: () => _open('https://github.com/settings/tokens/new?scopes=repo&description=alnaser-owner-chat'),
-              icon: const Icon(Icons.open_in_new_rounded, size: 16),
-              label: const Text('إنشاء الرمز'),
-            ),
-          ]),
-          _Section('الخطوات', [for (var i = 0; i < steps.length; i++) _Num(i + 1, steps[i])]),
-        ] else
-        _Section('الخطوات', [
-          const _Num(1, 'حساب GitHub (حسابك نفسه لموقع التطبيقات، أو حساب جديد مجاني).'),
-          Row(children: [
-            const Expanded(
-              child: _Num(2, 'رمز (classic) بصلاحية repo: الصفحة تفتح جاهزة ← Expiration: ‎No expiration ← Generate token ← انسخه (يظهر مرة واحدة).'),
-            ),
-            TextButton.icon(
-              onPressed: () => _open('https://github.com/settings/tokens/new?scopes=repo&description=alnaser-owner-chat'),
-              icon: const Icon(Icons.open_in_new_rounded, size: 16),
-              label: const Text('فتح الصفحة'),
-            ),
-          ]),
-          const _Num(3, 'الصقه هنا ← «رفع إلى GitHub وفتح Render». البرنامج ينشئ المستودعين ويرفع الكود ويفتح Render جاهزاً.'),
-          const _Num(4, 'في Render: Sign in with GitHub ← تظهر صفحة Blueprint باسم alnaser-owner-chat ← املأ ACCESS_KEY و GH_TOKEN '
-              '(زرّا النسخ أدناه) ← Deploy / Apply. إن طلب Render الوصول إلى GitHub فاسمح له بمستودع alnaser-owner-chat.'),
-          const _Num(5, 'انتظر حتى تصبح الخدمة Live (5–8 دقائق) ← انسخ رابطها من أعلى صفحتها ‎(…onrender.com) ← الخطوة ٢ ← فحص.'),
-          const _Num(6, 'لتحديث الخادم بعد تحديث البرنامج: الزر نفسه — Render يعيد النشر وحده.'),
-        ]),
-        const SizedBox(height: 10),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
-            child: TextField(
-              controller: _ghToken,
-              obscureText: !_showToken,
-              textDirection: TextDirection.ltr,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                hintText: 'ghp_…',
-                hintTextDirection: TextDirection.ltr,
-                prefixIcon: const Icon(Icons.vpn_key_rounded),
-                suffixIcon: IconButton(
-                  tooltip: _showToken ? 'إخفاء' : 'إظهار',
-                  icon: Icon(_showToken ? Icons.visibility_off_rounded : Icons.visibility_rounded),
-                  onPressed: () => setState(() => _showToken = !_showToken),
-                ),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: _green, padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14)),
-              onPressed: _deploying ? null : _deploy,
-              icon: _deploying
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.rocket_launch_rounded),
-              label: Text(_pf == OcPlatform.northflank
-                  ? (widget.engineUrl.contains('code.run') ? 'تحديث الخادم' : 'رفع إلى GitHub وفتح Northflank')
-                  : (widget.engineUrl.contains('onrender.com') ? 'تحديث الخادم' : 'رفع إلى GitHub وفتح Render')),
-            ),
-          ),
-        ]),
-        const SizedBox(height: 6),
-        const SetBanner(
-          'الرمز يُحفظ في التخزين الآمن على هذه الحاسبة، وتلصقه في Render (GH_TOKEN) ليحفظ الخادم حالته. '
-          'لا تُظهره في صورة ولا ترسله لأحد؛ إن ظهر احذفه من GitHub وأنشئ غيره.',
-          kind: SetBannerKind.info,
-        ),
-        if (_log.isNotEmpty || _error != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(12), border: Border.all(color: kSetBorder)),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              for (var i = 0; i < _log.length; i++)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Icon(
-                      i == _log.length - 1 && _deploying ? Icons.more_horiz_rounded : Icons.check_circle_rounded,
-                      size: 18,
-                      color: i == _log.length - 1 && _deploying ? kSetMuted : kSetGreen,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text(_log[i], style: const TextStyle(height: 1.4))),
-                  ]),
-                ),
-              if (_error != null) ...[const SizedBox(height: 6), SetBanner('هنا وقع خطأ: $_error', kind: SetBannerKind.error)],
-            ]),
-          ),
-        ],
-        if (_renderUrl != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF5F3FF),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFDDD6FE)),
-            ),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text('القيم التي ${_pf == OcPlatform.northflank ? 'تضعها في Northflank' : 'يطلبها Render'}', style: const TextStyle(fontWeight: FontWeight.w800)),
-              const SizedBox(height: 8),
-              FutureBuilder<String>(
-                future: OwnerChatService.key(),
-                builder: (_, s) => _copyRow('ACCESS_KEY', 'مفتاح الدخول', s.data ?? ''),
-              ),
-              _copyRow('GH_TOKEN', 'رمز GitHub نفسه (لحفظ حالة الخادم)', _ghToken.text.trim()),
-              if (_pf == OcPlatform.northflank)
-                _copyRow('STATE_REPO', 'مستودع الحالة الخاص', '$_login/${OwnerChatService.stateRepo}')
-              else
-                Text('STATE_REPO يُملأ وحده: $_login/${OwnerChatService.stateRepo}',
-                    textDirection: TextDirection.rtl, style: const TextStyle(color: kSetMuted, fontSize: 12.5)),
-              const SizedBox(height: 8),
-              Wrap(spacing: 8, children: [
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF6D28D9)),
-                  onPressed: () => _open(_pf == OcPlatform.northflank ? 'https://app.northflank.com' : _renderUrl!),
-                  icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                  label: Text(_pf == OcPlatform.northflank ? 'فتح Northflank' : 'فتح Render'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _open('https://github.com/$_login/${OwnerChatService.codeRepo}'),
-                  icon: const Icon(Icons.code_rounded, size: 18),
-                  label: const Text('المستودع على GitHub'),
-                ),
-                if (_pf != OcPlatform.northflank)
-                  OutlinedButton.icon(
-                    onPressed: () => _open('https://dashboard.render.com'),
-                    icon: const Icon(Icons.dashboard_rounded, size: 18),
-                    label: const Text('لوحة Render (السجلات)'),
-                  ),
-              ]),
-            ]),
-          ),
-        ],
-      ]);
 }
 
 /// خطوة في المعالج: رقم (✓ عند اكتمالها) + شرح + زر يفتح صفحتها + حقل أو زر تنفيذ.
@@ -941,6 +771,7 @@ class _Excluded extends StatelessWidget {
         title: Text('منصات فُحصت ولا تناسب', style: TextStyle(fontWeight: FontWeight.w700, color: kSetMuted, fontSize: 14)),
         children: [
           _Bullet('Hugging Face — منذ يوليو 2026 تشغيل Docker يحتاج اشتراك PRO مدفوعاً.'),
+          _Bullet('Northflank — يطلب بطاقة دفع لإنشاء رمز API وحتى للمشروع المجاني.'),
           _Bullet('Koyeb — يطلب بطاقة، والخادم المجاني ينام بعد ساعة بلا زيارات ولا يمكن تعطيل ذلك.'),
           _Bullet('Railway — المجاني دولار واحد شهرياً وخدماته تنام؛ التشغيل الدائم بخطة 5\$ شهرياً (التجربة الأولى 30 يوماً فقط).'),
           _Bullet('Oracle Cloud — يطلب بطاقة.'),
