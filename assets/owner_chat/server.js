@@ -43,6 +43,7 @@ import makeWASocket, {
   normalizeMessageContent,
   proto,
 } from 'baileys';
+import * as BaileysNS from 'baileys';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -56,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 8080);
 const ACCESS_KEY = (process.env.ACCESS_KEY || '').trim();
@@ -141,10 +142,11 @@ function writeNow(name, get) {
 }
 
 const pendingUrgent = {}; // العجلة تبقى حتى يُكتب الملف (حفظ عادي لاحق لا يلغيها)
+const urgencyRank = (u) => (u === true ? 2 : u === 'soon' ? 1 : 0);
 function saveLater(name, get, ms = 400, urgent = false) {
   clearTimeout(timers[name]);
   pendingSaves[name] = get;
-  pendingUrgent[name] = pendingUrgent[name] || urgent;
+  if (urgencyRank(urgent) > urgencyRank(pendingUrgent[name])) pendingUrgent[name] = urgent;
   timers[name] = setTimeout(() => {
     const u = pendingUrgent[name];
     delete pendingSaves[name];
@@ -263,7 +265,9 @@ function remoteMark(urgent) {
   if (!REMOTE) return;
   remoteDirty = true;
   const now = Date.now();
-  const due = urgent ? now + 3000 : Math.max(now + 15000, remoteLast + REMOTE_EVERY);
+  // true: خلال 3 ثوانٍ (ربط، فك ربط) · 'soon': خلال دقيقة (مفاتيح التشفير تتغير مع كل رسالة؛
+  // نسخة قديمة منها بعد إعادة تشغيل تجعل رسائل واردة لا تُفك) · غير ذلك: كل 10 دقائق
+  const due = urgent === true ? now + 3000 : urgent === 'soon' ? now + 60000 : Math.max(now + 15000, remoteLast + REMOTE_EVERY);
   if (remoteT && remoteDue <= due) return; // رفع أقرب مجدول أصلاً
   clearTimeout(remoteT);
   remoteDue = due;
@@ -362,7 +366,7 @@ const myNumber = () => (myJid() || '').split('@')[0] || null;
 
 function sessionChanged(urgent = false) {
   rev++;
-  saveLater('session.enc', () => (store ? { rev, store } : null), 300, urgent);
+  saveLater('session.enc', () => (store ? { rev, store } : null), 300, urgent || 'soon');
   revBroadcastLater();
 }
 
@@ -423,6 +427,21 @@ function enqueue(ev) {
   broadcast(item);
 }
 
+// تشخيص يظهر في سجل الاستضافة: هل تصل الرسائل؟ هل تُفك؟
+const diag = { wa: null, lib: null, incoming: 0, history: 0, shown: 0, undecryptable: 0, lastIn: 0, lastUndecryptable: 0, logged: '' };
+try {
+  diag.lib = JSON.parse(fs.readFileSync(path.join(HERE, 'node_modules', 'baileys', 'package.json'), 'utf8')).version;
+} catch {
+  diag.lib = '?';
+}
+setInterval(() => {
+  const line = `وارد ${diag.incoming} · معروض ${diag.shown} · سجل ${diag.history} · لم يُفك ${diag.undecryptable} · ذاكرة ${Math.round(process.memoryUsage().rss / 1048576)}MB`;
+  if (line !== diag.logged) {
+    diag.logged = line;
+    console.log(`تشخيص: ${line}`);
+  }
+}, 5 * 60000).unref();
+
 function status() {
   return {
     t: 'status',
@@ -435,15 +454,83 @@ function status() {
     error: lastError,
     rev,
     store: REMOTE ? { ok: remote.ok, at: remote.at, error: remote.error } : null,
+    diag: { wa: diag.wa, lib: diag.lib, incoming: diag.incoming, shown: diag.shown, undecryptable: diag.undecryptable, history: diag.history },
   };
 }
 const pushStatus = () => broadcast(status());
+
+// ─────────────────────────── الهوية: رقم الهاتف ⇄ LID ───────────────────────────
+// واتساب يعنون كثيراً من المحادثات الآن بمعرّف ‎…@lid بدل الرقم. نعرض المحادثة دائماً برقمها
+// (‎…@s.whatsapp.net) متى عُرف، حتى لا تنقسم محادثة واحدة إلى اثنتين ويبقى الاسم والإشعار صحيحين.
+const isLid = (j) => typeof j === 'string' && j.endsWith('@lid');
+const isPn = (j) => typeof j === 'string' && j.endsWith('@s.whatsapp.net');
+const norm = (j) => (j ? jidNormalizedUser(j) : j);
+function lidMap() {
+  if (!store) return {};
+  store.lidPn = store.lidPn || {};
+  return store.lidPn;
+}
+function learnLid(lid, pn) {
+  lid = norm(lid);
+  pn = norm(pn);
+  if (!isLid(lid) || !isPn(pn)) return;
+  const map = lidMap();
+  if (map[lid] === pn) return;
+  map[lid] = pn;
+  sessionChanged();
+  if (names[lid] && !names[pn]) setName(pn, names[lid]);
+}
+/** المعرّف المعروض للمحادثة/المرسل: الرقم إن عُرف، وإلا كما هو. */
+function canon(j, alt) {
+  const n = norm(j);
+  if (!isLid(n)) return n;
+  if (isPn(norm(alt))) {
+    learnLid(n, alt);
+    return norm(alt);
+  }
+  return lidMap()[n] || n;
+}
+/** يحاول معرفة رقم LID مجهول من خريطة Baileys نفسها (بلا انتظار طويل). */
+async function resolveLid(lid) {
+  const n = norm(lid);
+  if (!isLid(n) || lidMap()[n]) return;
+  try {
+    const pn = await Promise.race([sock?.signalRepository?.lidMapping?.getPNForLID?.(n), new Promise((r) => setTimeout(r, 1500))]);
+    if (pn) learnLid(n, pn);
+  } catch {
+    // يبقى بمعرّف LID حتى يُعرف
+  }
+}
+function learnPairs(list) {
+  for (const x of Array.isArray(list) ? list : list ? [list] : []) {
+    if (!x) continue;
+    learnLid(x.lid || x.lidJid, x.pn || x.pnJid || x.phoneNumber || x.jid);
+    if (isLid(x.id)) learnLid(x.id, x.phoneNumber || x.pn || x.jid);
+    if (isPn(x.id) && x.lid) learnLid(x.lid, x.id);
+  }
+}
+
+// المفتاح الأصلي لكل رسالة واردة (بمعرّف LID أو الرقم كما جاء): إشعار القراءة والرد يحتاجانه
+const origKeys = new Map();
+function keepKey(m) {
+  if (!m?.key?.id || m.key.fromMe) return;
+  origKeys.set(m.key.id, m.key);
+  if (origKeys.size > 6000) origKeys.delete(origKeys.keys().next().value);
+}
+
+// ما أرسلناه حديثاً: واتساب يطلبه ثانيةً إن لم يستطع جهاز المستلم فكّه (getMessage)
+const sentMsgs = new Map();
+function keepSent(m) {
+  if (!m?.key?.id || !m.message) return;
+  sentMsgs.set(m.key.id, m.message);
+  if (sentMsgs.size > 500) sentMsgs.delete(sentMsgs.keys().next().value);
+}
 
 // ─────────────────────────── تحويل الرسائل ───────────────────────────
 function chatOf(m) {
   const j = m?.key?.remoteJid;
   if (!j || j === 'status@broadcast' || j.endsWith('@broadcast') || j.endsWith('@newsletter')) return null;
-  return jidNormalizedUser(j);
+  return canon(j, m.key.remoteJidAlt);
 }
 
 function setName(jid, name) {
@@ -466,7 +553,7 @@ function toLite(m) {
     chat,
     fromMe: !!m.key.fromMe,
     ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(),
-    author: chat.endsWith('@g.us') ? jidNormalizedUser(m.key.participant || '') : null,
+    author: chat.endsWith('@g.us') ? canon(m.key.participant || '', m.key.participantAlt) : null,
     authorName: m.pushName || null,
     quoted: body?.contextInfo?.stanzaId || null,
   };
@@ -552,8 +639,21 @@ async function notify(lite) {
 }
 
 function handleMessage(m, { history = false } = {}) {
+  if (!history && !m?.key?.fromMe) {
+    diag.incoming++;
+    diag.lastIn = Date.now();
+  }
+  if (m?.messageStubType === 2 && !m.message) {
+    // CIPHERTEXT: وصلت ولم تُفك (واتساب يطلب إعادة إرسالها تلقائياً وتصل بعدها)
+    diag.undecryptable++;
+    if (Date.now() - diag.lastUndecryptable > 60000) console.error(`رسالة لم تُفك بعد (${m.messageStubParameters?.[0] || 'سبب غير معروف'}) — تنتظر إعادة الإرسال`);
+    diag.lastUndecryptable = Date.now();
+    return null;
+  }
+  keepKey(m);
   const lite = toLite(m);
   if (!lite) return null;
+  diag.shown++;
   if (!history && lite.fromMe && recentlySent.has(lite.id)) return null; // أرسله الآيفون نفسه
   if (!lite.fromMe && lite.authorName && !lite.author) setName(lite.chat, lite.authorName);
   rememberMedia(m, lite);
@@ -566,23 +666,32 @@ function handleMessage(m, { history = false } = {}) {
 async function connect() {
   if (!store || sock) return;
   qrSvg = null;
+  // إصدار واتساب ويب الحالي من واتساب نفسه: الإصدار القديم يرفضه واتساب (405) فتتوقف الرسائل الواردة
   let version;
-  try {
-    ({ version } = await fetchLatestBaileysVersion());
-  } catch {
-    // الإصدار المضمّن
+  for (const f of [BaileysNS.fetchLatestWaWebVersion, fetchLatestBaileysVersion]) {
+    if (typeof f !== 'function') continue;
+    try {
+      const r = await Promise.race([f({}), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 10000))]);
+      if (r?.version?.length) {
+        version = r.version;
+        break;
+      }
+    } catch {
+      // التالي
+    }
   }
+  diag.wa = version ? version.join('.') : 'المضمّن';
   const s = makeWASocket({
     auth: authState(),
     version,
-    logger: pino({ level: 'silent' }),
+    logger: pino({ level: process.env.WA_LOG || 'error' }), // أخطاء المكتبة (فك التشفير…) تظهر في سجل الاستضافة
     printQRInTerminal: false,
     browser: ['Alnaser Owner', 'Safari', VERSION],
     markOnlineOnConnect: false,
     emitOwnEvents: false, // ما يُرسل من هنا يصل الآيفون بردّ مباشر، لا كحدث مكرر
     syncFullHistory: false,
     generateHighQualityLinkPreview: false,
-    getMessage: async () => undefined,
+    getMessage: async (key) => sentMsgs.get(key?.id),
   });
   sock = s;
   s.ev.on('creds.update', () => sessionChanged(!s.__meSaved && !!store?.creds?.me && (s.__meSaved = true)));
@@ -602,7 +711,7 @@ async function connect() {
       replacedCount = 0;
       qrSvg = null;
       if (store?.creds?.me?.name && myJid()) setName(myJid(), store.creds.me.name);
-      console.log(`متصل بواتساب: ${myNumber()}`);
+      console.log(`متصل بواتساب: ${myNumber()} · واتساب ويب ${diag.wa} · baileys ${diag.lib}`);
       pushStatus();
     }
     if (u.connection === 'close') {
@@ -636,13 +745,18 @@ async function connect() {
     }
   });
 
-  s.ev.on('messages.upsert', ({ messages, type }) => {
-    for (const m of messages) handleMessage(m, { history: type !== 'notify' && type !== 'append' });
+  s.ev.on('messages.upsert', async ({ messages, type }) => {
+    for (const m of messages) {
+      const k = m?.key;
+      if (k && isLid(k.remoteJid) && !isPn(k.remoteJidAlt)) await resolveLid(k.remoteJid);
+      handleMessage(m, { history: type !== 'notify' && type !== 'append' });
+    }
   });
+  s.ev.on('lid-mapping.update', (x) => learnPairs(x?.mappings || x));
 
   s.ev.on('messages.update', (updates) => {
     for (const { key, update } of updates) {
-      const chat = key?.remoteJid ? jidNormalizedUser(key.remoteJid) : null;
+      const chat = key?.remoteJid ? canon(key.remoteJid, key.remoteJidAlt) : null;
       if (!chat) continue;
       if (update.status != null) {
         // 2 خادم ✓، 3 وصل ✓✓، 4/5 قُرئ ✓✓ أزرق
@@ -655,7 +769,7 @@ async function connect() {
 
   s.ev.on('message-receipt.update', (rs) => {
     for (const r of rs) {
-      const chat = r.key?.remoteJid ? jidNormalizedUser(r.key.remoteJid) : null;
+      const chat = r.key?.remoteJid ? canon(r.key.remoteJid, r.key.remoteJidAlt) : null;
       if (!chat || !r.key.fromMe) continue;
       const st = r.receipt?.readTimestamp || r.receipt?.playedTimestamp ? 3 : r.receipt?.receiptTimestamp ? 2 : 0;
       if (st) enqueue({ t: 'ack', id: r.key.id, chat, s: st });
@@ -663,13 +777,18 @@ async function connect() {
   });
 
   s.ev.on('contacts.upsert', (cs) => {
-    for (const c of cs) setName(jidNormalizedUser(c.id), c.name || c.notify || c.verifiedName);
+    learnPairs(cs);
+    for (const c of cs) setName(canon(c.id, c.phoneNumber), c.name || c.notify || c.verifiedName);
   });
   s.ev.on('contacts.update', (cs) => {
-    for (const c of cs) if (c.id) setName(jidNormalizedUser(c.id), c.name || c.notify || c.verifiedName);
+    learnPairs(cs);
+    for (const c of cs) if (c.id) setName(canon(c.id, c.phoneNumber), c.name || c.notify || c.verifiedName);
   });
   s.ev.on('chats.upsert', (cs) => {
-    for (const c of cs) if (c.id && c.name) setName(jidNormalizedUser(c.id), c.name);
+    for (const c of cs) {
+      if (c.pnJid && c.lidJid) learnLid(c.lidJid, c.pnJid);
+      if (c.id && c.name) setName(canon(c.id, c.pnJid), c.name);
+    }
   });
   s.ev.on('groups.upsert', (gs) => {
     for (const g of gs) setName(g.id, g.subject);
@@ -679,9 +798,14 @@ async function connect() {
   });
 
   // المحادثات الحديثة عند الربط (كما يظهر واتساب ويب): آخر 40 رسالة لكل محادثة
-  s.ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
-    for (const c of contacts || []) setName(jidNormalizedUser(c.id), c.name || c.notify || c.verifiedName);
-    for (const c of chats || []) if (c.id && c.name) setName(jidNormalizedUser(c.id), c.name);
+  s.ev.on('messaging-history.set', ({ chats, contacts, messages, lidPnMappings }) => {
+    learnPairs(lidPnMappings);
+    learnPairs(contacts);
+    for (const c of chats || []) if (c.pnJid && c.lidJid) learnLid(c.lidJid, c.pnJid);
+    for (const c of contacts || []) setName(canon(c.id, c.phoneNumber), c.name || c.notify || c.verifiedName);
+    for (const c of chats || []) if (c.id && c.name) setName(canon(c.id, c.pnJid), c.name);
+    diag.history += (messages || []).length;
+    console.log(`سجل المحادثات عند الربط: ${(chats || []).length} محادثة، ${(messages || []).length} رسالة`);
     const perChat = {};
     const sorted = [...(messages || [])].sort((a, b) => Number(b.messageTimestamp || 0) - Number(a.messageTimestamp || 0));
     let n = 0;
@@ -843,9 +967,10 @@ function quotedFor(jid, qt) {
   if (!qt?.id) return undefined;
   const ref = media[qt.id]?.m;
   if (ref) return { quoted: ref };
+  const ok = origKeys.get(String(qt.id));
   return {
     quoted: {
-      key: { remoteJid: jid, id: String(qt.id), fromMe: !!qt.fromMe, participant: qt.author || undefined },
+      key: ok || { remoteJid: jid, id: String(qt.id), fromMe: !!qt.fromMe, participant: qt.author || undefined },
       message: { conversation: String(qt.text || '').slice(0, 300) },
     },
   };
@@ -858,6 +983,7 @@ async function sendText(chat, text, quoted) {
   await ensureConnected();
   const m = await sock.sendMessage(jid, { text: String(text) }, quotedFor(jid, quoted));
   recentlySent.set(m.key.id, Date.now());
+  keepSent(m);
   return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid };
 }
 
@@ -879,6 +1005,7 @@ async function sendMedia(chat, type, buf, mime, caption, fileName) {
   }
   const m = await sock.sendMessage(jid, content);
   recentlySent.set(m.key.id, Date.now());
+  keepSent(m);
   const lite = toLite(m);
   if (lite) rememberMedia(m, lite);
   return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid };
@@ -911,7 +1038,7 @@ async function revokeForAll(chat, target) {
 async function markRead(chat, items) {
   if (!linked() || !sock || !Array.isArray(items) || !items.length) return;
   const jid = jidNormalizedUser(chat);
-  const keys = items.slice(0, 200).map((x) => ({ remoteJid: jid, id: String(x.id), participant: x.author || undefined, fromMe: false }));
+  const keys = items.slice(0, 200).map((x) => origKeys.get(String(x.id)) || { remoteJid: jid, id: String(x.id), participant: x.author || undefined, fromMe: false });
   try {
     await sock.readMessages(keys);
   } catch {

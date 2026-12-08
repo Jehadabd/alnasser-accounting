@@ -1793,6 +1793,8 @@ function paintSettings() {
     h('h2', {}, 'حول'),
     h('div', { class: 'kv' }, h('span', {}, 'التطبيق'), h('span', {}, VERSION)),
     h('div', { class: 'kv' }, h('span', {}, 'الخادم'), h('span', {}, st.v || '—')),
+    h('div', { class: 'kv' }, h('span', {}, 'واتساب ويب'), h('span', { style: 'direction:ltr' }, st.diag ? `${st.diag.wa || '—'} · baileys ${st.diag.lib || '—'}` : '—')),
+    h('div', { class: 'kv' }, h('span', {}, 'وارد منذ التشغيل'), h('span', {}, st.diag ? `${st.diag.incoming} · معروض ${st.diag.shown}${st.diag.undecryptable ? ` · لم يُفك ${st.diag.undecryptable}` : ''}` : '—')),
     h('div', { class: 'kv' }, h('span', {}, 'من'), h('span', { style: 'direction:rtl' }, 'برنامج الناصر — حساب المالك')),
     h('button', { class: 'btn danger block', onclick: () => confirmSheet('مسح كل المحادثات والوسائط من هذا الجهاز؟ لا يمكن التراجع.', 'مسح', wipeLocal) }, 'مسح المحادثات من هذا الجهاز')));
   const y = box.scrollTop;
