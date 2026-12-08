@@ -7,6 +7,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/voucher_print.dart';
+import '../widgets/print_mode_picker.dart';
 import 'invoice_designer_screen.dart';
 import 'invoice_layout.dart';
 import 'invoice_layout_store.dart';
@@ -165,18 +166,15 @@ class _VoucherDesignerScreenState extends State<VoucherDesignerScreen> {
             ),
             if (count > 0)
               Text('$count تصميم محفوظ', style: const TextStyle(fontSize: 12, color: _muted)),
-            SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'ask', label: Text('اسألني'), icon: Icon(Icons.help_outline, size: 16)),
-                ButtonSegment(value: 'always', label: Text('اطبع دائماً'), icon: Icon(Icons.print_rounded, size: 16)),
-                ButtonSegment(value: 'never', label: Text('لا تُظهر'), icon: Icon(Icons.block, size: 16)),
-              ],
-              selected: {mode},
-              showSelectedIcon: false,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              onSelectionChanged: (s) => _setMode(kind, s.first),
-            ),
           ]),
+          const SizedBox(height: 12),
+          const Row(children: [
+            Icon(Icons.save_outlined, size: 16, color: _muted),
+            SizedBox(width: 6),
+            Text('بعد الحفظ', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: _muted)),
+          ]),
+          const SizedBox(height: 6),
+          PrintModePicker(compact: true, value: mode, onChanged: (v) => _setMode(kind, v)),
         ]),
       ),
     );

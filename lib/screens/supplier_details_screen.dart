@@ -4,7 +4,7 @@
 //   • showSupplierFormDialog — إضافة/تعديل بيانات المورد.
 //   • confirmAndDeleteSupplier — حذف آمن (ممنوع لمن له أثر مالي).
 //   • SupplierDetailsScreen — الرصيد في الرأس، أزرار الإجراءات ظاهرة
-//     (فاتورة، دفعة، مرتجع، كشف، رصيد افتتاحي، المستندات)، آخر الفواتير
+//     (فاتورة، دفعة، مرتجع، كشف، تقارير المورد، رصيد افتتاحي، المستندات)، آخر الفواتير
 //     والمدفوعات بإجراءاتها (تعديل/إلغاء فاتورة، إلغاء سند)، والمندوبون.
 //   • SupplierDocumentsScreen — كل الفواتير والسندات بفلاتر وبحث.
 
@@ -31,6 +31,7 @@ import '../services/sync_perks.dart'; // ⭐ فاتورة الشراء بالذ�
 import '../owner/ai_invoice/ai_purchase_invoice_screen.dart';
 import 'delegate_details_screen.dart';
 import 'invoice_details_split_screen.dart';
+import 'suppliers/supplier_report_screen.dart';
 import 'suppliers/supplier_ui.dart';
 
 // ═══════════════════════════ إضافة / تعديل / حذف مورد ═══════════════════════════
@@ -562,6 +563,13 @@ class _SupplierDetailsScreenState extends State<SupplierDetailsScreen> {
         subtitle: 'بفترة، طباعة وExcel',
         color: AccColors.navy,
         onTap: _openStatement,
+      ),
+      SupActionCard(
+        icon: Icons.insights_rounded,
+        label: 'تقارير المورد',
+        subtitle: 'مشترياتك نقداً وديناً، ومبيعات بضاعته وربحها',
+        color: const Color(0xFF7C3AED),
+        onTap: () => _push(SupplierReportScreen(supplier: _supplier)),
       ),
       SupActionCard(
         icon: Icons.flag_rounded,

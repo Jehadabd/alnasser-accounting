@@ -11,11 +11,17 @@
 // التي يحفظ بها البرنامج (InvoiceDebtReconciler):
 //     مساهمة فاتورة الدين = الإجمالي − المسدد − التسويات النقدية (ولا تقل عن صفر)
 //     مساهمة فاتورة النقد أو المحذوفة أو المعلّقة = صفر
+//
+// 🔖 الفحص السريع (DeepCheckWatermark): نفس الفحوص بالصيغ نفسها، لكن على ما تغيّر
+// منذ آخر فحص فقط (فواتير، عملاء، موردون، مواد، قيود) + ما كانت فيه ملاحظة سابقاً.
+// تعديل فاتورة قديمة أو معاملة قديمة يدخل السجل لحظة حدوثه، فلا يفوته الفحص السريع.
+// runTracked يقرر: أول مرة، أو سجل غير موثوق، أو طلب صريح ⇒ فحص كامل.
 
 import 'package:intl/intl.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'deep_check_repair.dart';
+import 'deep_check_watermark.dart';
 import 'invoice_debt_reconciler.dart';
 import 'financial_black_box.dart';
 
@@ -36,8 +42,12 @@ class DeepFinding {
 }
 
 class DeepCheckReport {
-  DeepCheckReport(this.findings, this.passed, this.elapsed, this.at);
+  DeepCheckReport(this.findings, this.passed, this.elapsed, this.at, {this.full = true, this.scope = const {}});
   final List<DeepFinding> findings;
+
+  /// كامل = كل السجلات. سريع = ما تغيّر منذ آخر فحص فقط ([scope]: العدد لكل نوع).
+  final bool full;
+  final Map<String, int> scope;
 
   /// أسماء الفحوص التي مرّت بلا ملاحظة
   final List<String> passed;
@@ -48,7 +58,7 @@ class DeepCheckReport {
   int get warnings => findings.where((f) => f.severity == DeepSeverity.warning).length;
 
   String asText() {
-    final b = StringBuffer('🔬 الفحص العميق — ${at.toString().substring(0, 16)}\n');
+    final b = StringBuffer('🔬 الفحص العميق${full ? '' : ' (سريع: ما تغيّر منذ آخر فحص)'} — ${at.toString().substring(0, 16)}\n');
     b.writeln('أخطاء: $errors — تنبيهات: $warnings — فحوص سليمة: ${passed.length}');
     for (final f in findings) {
       final tag = switch (f.severity) {
@@ -74,8 +84,42 @@ class DeepCheckReport {
 }
 
 class FinancialDeepCheck {
-  FinancialDeepCheck(this.db);
+  FinancialDeepCheck(this.db, {this.scopeSnap});
   final DatabaseExecutor db;
+
+  /// null = فحص كامل. رقم = فحص سريع على سطور سجل التغيّرات حتى هذا الرقم.
+  final int? scopeSnap;
+  bool get _full => scopeSnap == null;
+
+  /// ما وُجدت فيه ملاحظة: يعود للسجل كي يُفحص في المرة التالية حتى يُحل.
+  final open = <(String, String)>{};
+  void _flag(String kind, Object? ref) {
+    if (ref != null && '$ref'.isNotEmpty) open.add((kind, '$ref'));
+  }
+
+  /// شرط «ضمن ما تغيّر» لعمود [expr] — فارغ في الفحص الكامل.
+  String _in(String kind, String expr, {bool text = false}) => _full
+      ? ''
+      : ' AND $expr IN (SELECT ${text ? 'ref' : 'CAST(ref AS INTEGER)'} FROM ${DeepCheckWatermark.dirty} '
+          "WHERE kind = '$kind' AND id <= $scopeSnap)";
+
+  /// 🔖 الفحص مع علامة «آخر فحص»: سريع إن كان السجل موثوقاً ولم يُطلب الكامل، وإلا كامل.
+  /// بعده يُمسح ما فُحص من السجل، وتعود إليه العناصر التي فيها ملاحظة.
+  static Future<DeepCheckReport> runTracked(Database db,
+      {bool forceFull = false, void Function(String step)? onStep}) async {
+    final info = await DeepCheckWatermark.info(db);
+    final full = forceFull || !info.complete;
+    final snap = await DeepCheckWatermark.begin(db);
+    try {
+      final c = FinancialDeepCheck(db, scopeSnap: full ? null : snap);
+      final r = await c.run(onStep: onStep);
+      await DeepCheckWatermark.finish(db, snap: snap, full: full, open: c.open);
+      return DeepCheckReport(r.findings, r.passed, r.elapsed, r.at, full: full, scope: full ? const {} : info.pending);
+    } catch (_) {
+      await DeepCheckWatermark.abort(db);
+      rethrow;
+    }
+  }
 
   // 🪙 بالفلس: فرق نصف فلس أو أكثر = فرق. كان 0.01 فيعدّ فلساً واحداً «صفراً»: دين فاتورة
   // متبقيها فلس يُرى «لم يصل سجل الديون» وهو مسجّل فيه، وفرق فلس حقيقي لا يُرى أبداً
@@ -134,12 +178,13 @@ class FinancialDeepCheck {
       SELECT c.id, c.name, COALESCE(c.current_total_debt, 0) AS rec,
              COALESCE((SELECT SUM(t.amount_changed) FROM transactions t
                        WHERE t.customer_id = c.id AND COALESCE(t.is_deleted, 0) = 0), 0) AS calc
-      FROM customers c WHERE COALESCE(c.is_deleted, 0) = 0''');
+      FROM customers c WHERE COALESCE(c.is_deleted, 0) = 0${_in('cust', 'c.id')}''');
     final bad = <String>[];
     for (final r in rows) {
       final rec = (r['rec'] as num).toDouble(), calc = (r['calc'] as num).toDouble();
       if ((rec - calc).abs() > _tol) {
         _mismatchedCustomers[r['id'] as int] = '${r['name']}';
+        _flag('cust', r['id']);
         bad.add('${r['name']}: المخزّن ${m(rec)} — مجموع المعاملات ${m(calc)} — الفرق ${m(rec - calc)}');
       }
     }
@@ -173,7 +218,7 @@ class FinancialDeepCheck {
                          AND COALESCE(t.is_deleted, 0) = 0
                          AND (t.transaction_type IS NULL OR t.transaction_type NOT IN ($ph))), 0) AS rec_other
       FROM invoices i
-      WHERE COALESCE(i.is_created_by_me, 1) = 1''',
+      WHERE COALESCE(i.is_created_by_me, 1) = 1${_in('inv', 'i.id')}''',
         [...InvoiceDebtReconciler.nonContributionTypes, ...InvoiceDebtReconciler.nonContributionTypes]);
 
     final missing = <String>[], wrong = <String>[], ghost = <String>[], other = <String>[], noCustomer = <String>[];
@@ -200,27 +245,27 @@ class FinancialDeepCheck {
       if (r['pt'] == 'دين' && r['del'] == 0 && r['st'] != 'معلقة' && exp > _tol &&
           (r['cid'] == null || (r['cid'] as int) <= 0)) {
         noCustomer.add('$label: دين ${m(exp)} بلا عميل مرتبط');
-        rNoCustomer.add(id);
+        rNoCustomer.add(id); _flag('inv', id);
         continue;
       }
       if (exp > _tol && cur.abs() <= _tol) {
         missing.add('$label: المتوقع ${m(exp)} — في سجل الديون صفر');
-        rMissing.add(id);
+        rMissing.add(id); _flag('inv', id);
       } else if ((exp - cur).abs() > _tol) {
         if (exp.abs() <= _tol) {
           final why = r['del'] == 1
               ? 'محذوفة'
               : (r['st'] == 'معلقة' ? 'معلّقة' : (r['pt'] == 'دين' ? 'دين مسددة بالكامل على الفاتورة' : 'نقد'));
           ghost.add('$label ($why): ما زال لها في سجل الديون ${m(cur)}');
-          rGhost.add(id);
+          rGhost.add(id); _flag('inv', id);
         } else {
           wrong.add('$label: المتوقع ${m(exp)} — المسجّل ${m(cur)} — الفرق ${m(cur - exp)}');
-          rWrong.add(id);
+          rWrong.add(id); _flag('inv', id);
         }
       }
       if (oth.abs() > _tol) {
         other.add('$label: ${m(oth)} مسجّلة على عميل غير عميل الفاتورة');
-        rOther.add(id);
+        rOther.add(id); _flag('inv', id);
       }
     }
     var any = false;
@@ -264,13 +309,16 @@ class FinancialDeepCheck {
     final rows = await db.rawQuery('''
       SELECT t.invoice_id AS inv, t.customer_id AS cid, c.name AS name, COUNT(*) AS n, SUM(t.amount_changed) AS s
       FROM transactions t LEFT JOIN customers c ON c.id = t.customer_id
-      WHERE t.transaction_type = ? AND COALESCE(t.is_deleted, 0) = 0 AND t.invoice_id IS NOT NULL
+      WHERE t.transaction_type = ? AND COALESCE(t.is_deleted, 0) = 0 AND t.invoice_id IS NOT NULL${_in('inv', 't.invoice_id')}
       GROUP BY t.invoice_id, t.customer_id
       HAVING SUM(CASE WHEN ABS(COALESCE(t.amount_changed, 0)) > 0.0001 THEN 1 ELSE 0 END) > 1''',
         [InvoiceDebtReconciler.adjustmentType]);
     if (rows.isEmpty) {
       _passed.add('لا صفوف تسوية مكررة لفاتورة واحدة');
       return;
+    }
+    for (final r in rows) {
+      _flag('inv', r['inv']);
     }
     _add(DeepSeverity.error, 'تكرار', '${rows.length} فاتورة لها أكثر من صف دين واحد للعميل نفسه',
         'أكثر من صف بمبلغ غير صفري لفاتورة واحدة وعميل واحد = دين قد يكون محسوباً مرتين '
@@ -284,12 +332,18 @@ class FinancialDeepCheck {
     final noCust = await db.rawQuery('''
       SELECT t.customer_id AS cid, COUNT(*) AS n, SUM(t.amount_changed) AS s
       FROM transactions t LEFT JOIN customers c ON c.id = t.customer_id
-      WHERE COALESCE(t.is_deleted, 0) = 0 AND (c.id IS NULL OR COALESCE(c.is_deleted, 0) = 1)
+      WHERE COALESCE(t.is_deleted, 0) = 0 AND (c.id IS NULL OR COALESCE(c.is_deleted, 0) = 1)${_in('cust', 't.customer_id')}
       GROUP BY t.customer_id''');
     final noInv = await db.rawQuery('''
       SELECT c.name AS name, t.invoice_id AS inv, t.amount_changed AS a, t.transaction_date AS d
       FROM transactions t LEFT JOIN invoices i ON i.id = t.invoice_id LEFT JOIN customers c ON c.id = t.customer_id
-      WHERE COALESCE(t.is_deleted, 0) = 0 AND t.invoice_id IS NOT NULL AND i.id IS NULL''');
+      WHERE COALESCE(t.is_deleted, 0) = 0 AND t.invoice_id IS NOT NULL AND i.id IS NULL${_in('inv', 't.invoice_id')}''');
+    for (final r in noCust) {
+      _flag('cust', r['cid']);
+    }
+    for (final r in noInv) {
+      _flag('inv', r['inv']);
+    }
     if (noCust.isEmpty && noInv.isEmpty) {
       _passed.add('كل معاملة لها عميل حيّ، وكل معاملة فاتورة لها فاتورة موجودة');
       return;
@@ -315,7 +369,10 @@ class FinancialDeepCheck {
       FROM invoices
       WHERE COALESCE(is_deleted, 0) = 0 AND payment_type = 'دين'
         AND (COALESCE(amount_paid_on_invoice, 0) < -0.01
-             OR COALESCE(amount_paid_on_invoice, 0) > COALESCE(total_amount, 0) + 0.01)''');
+             OR COALESCE(amount_paid_on_invoice, 0) > COALESCE(total_amount, 0) + 0.01)${_in('inv', 'id')}''');
+    for (final r in rows) {
+      _flag('inv', r['id']);
+    }
     if (rows.isEmpty) {
       _passed.add('لا فاتورة دين مسددها سالب أو أكبر من إجمالها');
       return;
@@ -336,11 +393,12 @@ class FinancialDeepCheck {
                   AND COALESCE(t.is_deleted, 0) = 0 AND COALESCE(t.currency, 'IQD') = 'IQD'), 0) AS ciqd,
         COALESCE((SELECT SUM(t.amount_changed) FROM supplier_transactions t WHERE t.supplier_id = s.id
                   AND COALESCE(t.is_deleted, 0) = 0 AND t.currency = 'USD'), 0) AS cusd
-      FROM suppliers s''');
+      FROM suppliers s WHERE 1 = 1${_in('sup', 's.id')}''');
     final bad = <String>[];
     for (final r in rows) {
       final a = (r['iqd'] as num).toDouble(), b = (r['ciqd'] as num).toDouble();
       final c = (r['usd'] as num).toDouble(), d = (r['cusd'] as num).toDouble();
+      if ((a - b).abs() > _tol || (usd && (c - d).abs() > _tol)) _flag('sup', r['id']);
       if ((a - b).abs() > _tol) bad.add('${r['name']}: دينار — المخزّن ${m(a)}، مجموع الحركات ${m(b)}');
       if (usd && (c - d).abs() > _tol) bad.add('${r['name']}: دولار — المخزّن ${m(c)}، مجموع الحركات ${m(d)}');
     }
@@ -355,7 +413,7 @@ class FinancialDeepCheck {
   Future<void> _stock() async {
     if (!await _hasTable('stock_movements') || !await _hasCol('invoice_items', 'product_sync_uuid')) return;
     final rows = await db.rawQuery('''
-      SELECT p.name, p.stock_quantity AS q,
+      SELECT p.name, p.sync_uuid AS u, p.stock_quantity AS q,
         COALESCE((SELECT SUM(m.delta) FROM stock_movements m WHERE m.product_sync_uuid = p.sync_uuid
                     AND (m.kind != 'opening' OR m.movement_uuid = 'opening_' || p.sync_uuid)), 0)
         - COALESCE((SELECT SUM(CASE WHEN COALESCE(ii.quantity_large_unit, 0) > 0
@@ -365,10 +423,11 @@ class FinancialDeepCheck {
                     WHERE ii.product_sync_uuid = p.sync_uuid AND COALESCE(i.is_deleted, 0) = 0
                       AND COALESCE(i.status, '') != 'معلقة'), 0) AS calc
       FROM products p WHERE COALESCE(p.is_deleted, 0) = 0 AND p.sync_uuid IS NOT NULL
-        AND EXISTS (SELECT 1 FROM stock_movements m0 WHERE m0.movement_uuid = 'opening_' || p.sync_uuid)''');
+        AND EXISTS (SELECT 1 FROM stock_movements m0 WHERE m0.movement_uuid = 'opening_' || p.sync_uuid)${_in('prod', 'p.sync_uuid', text: true)}''');
     final bad = <String>[];
     for (final r in rows) {
       final q = (r['q'] as num?)?.toDouble() ?? 0, c = (r['calc'] as num?)?.toDouble() ?? 0;
+      if ((q - c).abs() > 0.001) _flag('prod', r['u']);
       if ((q - c).abs() > 0.001) bad.add('${r['name']}: الكمية ${m(q)} — حسب الحركات ${m(c)}');
     }
     if (bad.isEmpty) {
@@ -385,8 +444,19 @@ class FinancialDeepCheck {
     final unb = await db.rawQuery('''
       SELECT e.id, e.source_type AS st, SUM(l.debit) AS d, SUM(l.credit) AS c
       FROM journal_entries e JOIN journal_lines l ON l.entry_id = e.id
+      WHERE 1 = 1${_in('je', 'e.id')}
       GROUP BY e.id HAVING ABS(SUM(l.debit) - SUM(l.credit)) > 0.004''');
-    final neg = await db.rawQuery('SELECT COUNT(*) AS n FROM journal_lines WHERE debit < 0 OR credit < 0');
+    final neg = await db.rawQuery(
+        'SELECT COUNT(*) AS n FROM journal_lines WHERE (debit < 0 OR credit < 0)${_in('je', 'entry_id')}');
+    for (final r in unb) {
+      _flag('je', r['id']);
+    }
+    if (((neg.first['n'] as num?) ?? 0) > 0) {
+      for (final r in await db.rawQuery(
+          'SELECT DISTINCT entry_id FROM journal_lines WHERE (debit < 0 OR credit < 0)${_in('je', 'entry_id')}')) {
+        _flag('je', r['entry_id']);
+      }
+    }
     final problems = <String>[
       for (final r in unb) 'قيد #${r['id']} (${r['st']}): مدين ${m(r['d'] as num?)} ≠ دائن ${m(r['c'] as num?)}',
       if (((neg.first['n'] as num?) ?? 0) > 0) '${neg.first['n']} سطر قيد بمبلغ سالب',

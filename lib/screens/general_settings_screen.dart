@@ -1,6 +1,7 @@
 import 'pos/pos_cart_layout_screen.dart'; // 🧩 أعمدة سلة الكاشير
 import '../services/database/core/pricing_stats_views.dart'; // 📊
 import '../services/admin_unlocks.dart'; // 🔓 أقسام يفتحها صاحب البرنامج
+import '../widgets/print_mode_picker.dart';
 import '../widgets/popup_screens.dart'; // 🪟
 import '../widgets/item_code_keyboard_tile.dart'; // ⌨️
 import '../widgets/scan_settings_tile.dart'; // 🔫
@@ -1397,25 +1398,20 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             iconColor: Colors.red.shade700,
             title: 'السندات: قبض، صرف، إشعار مدين ودائن',
             child: Column(children: [
-              const ListTile(
-                leading: Icon(Icons.help_outline_rounded, color: Colors.indigo),
-                title: Text('الإعداد العام لطباعة السندات بعد الحفظ'),
-                subtitle: Padding(
-                  padding: EdgeInsets.only(top: 4, bottom: 8),
-                  child: Text('يتبعه كل نوع سند لم تحدد له إعداداً في «مصمم السندات»، ومستند مرتجع المبيعات'),
-                ),
-              ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'ask', label: Text('اسألني'), icon: Icon(Icons.help_outline)),
-                    ButtonSegment(value: 'always', label: Text('اطبع دائماً'), icon: Icon(Icons.print_rounded)),
-                    ButtonSegment(value: 'never', label: Text('لا تُظهر'), icon: Icon(Icons.block)),
-                  ],
-                  selected: {_voucherMode == 'always' || _voucherMode == 'never' ? _voucherMode : 'ask'},
-                  onSelectionChanged: (s) => setState(() => _voucherMode = s.first),
-                ),
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('بعد حفظ أي سند: ماذا يحدث؟',
+                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: Color(0xFF1E293B))),
+                  const SizedBox(height: 3),
+                  const Text('الإعداد العام: يتبعه كل نوع سند لم تحدد له إعداداً في «مصمم السندات»، ومستند مرتجع المبيعات.',
+                      style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B), height: 1.45)),
+                  const SizedBox(height: 12),
+                  PrintModePicker(
+                    value: _voucherMode,
+                    onChanged: (v) => setState(() => _voucherMode = v),
+                  ),
+                ]),
               ),
               const Divider(height: 1),
               _buildActionTile(
