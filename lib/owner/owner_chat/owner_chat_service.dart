@@ -1,7 +1,7 @@
 // lib/owner/owner_chat/owner_chat_service.dart
 //
 // 👑💬 «رسائل المالك»: رقم واتساب للأعمال على الآيفون كتطبيق ثالث (ميزة حساب المالك فقط).
-// المحرك على Render المجاني (من مستودع GitHub)، والواجهة عليه أو على Netlify / Vercel / Firebase.
+// المحرك على Hostless أو Suga (مجاناً بلا بطاقة، من مستودع GitHub)، والواجهة عليه أو على Netlify / Vercel / Firebase.
 //
 // برنامج الناصر هنا «ناشر» فقط:
 //   • يولّد مفتاح الدخول (عشوائي، في التخزين الآمن — لا يُشحن مع البرنامج ولا يُكتب في الملاحظات).
@@ -187,10 +187,10 @@ class OwnerChatService {
     return f;
   }
 
-  // ───────────── GitHub + Render (المحرك مجاناً بلا بطاقة) ─────────────
-  // البرنامج يرفع الكود إلى مستودع GitHub عام (لا أسرار فيه) وينشئ مستودعاً خاصاً لحالة الخادم،
-  // ثم يفتح «Deploy to Render» على المستودع: Render يقرأ render.yaml ويطلب قيمتين فقط
-  // (ACCESS_KEY و GH_TOKEN) ثم يبني ويشغّل. كل ضغطة لاحقة = التزام جديد ⇒ Render يعيد النشر وحده.
+  // ───────────── GitHub ← استضافة تبني من المستودع (Hostless / Suga) ─────────────
+  // البرنامج يرفع الكود إلى مستودع GitHub عام (لا أسرار فيه) وينشئ مستودعاً خاصاً لحالة الخادم.
+  // الاستضافة تبني من المستودع (Dockerfile) وتعيد البناء مع كل رفع.
+  // (Render / Northflank / Hugging Face / Koyeb طلبت بطاقة أو صارت مدفوعة — ديسمبر 2026.)
 
   static const _gh = 'https://api.github.com';
   static const codeRepo = 'alnaser-owner-chat';
@@ -201,30 +201,7 @@ class OwnerChatService {
   static Future<String> ghToken() async => await _secure.read(key: _kGhToken) ?? '';
   static Future<String> ghLogin() async => (await SharedPreferences.getInstance()).getString(_kGhLogin) ?? '';
 
-  static String renderDeployUrl(String login) => 'https://render.com/deploy?repo=https://github.com/$login/$codeRepo';
-
-  /// العنوان المتوقع على Render (إن لم يكن الاسم محجوزاً يضيف Render لاحقة؛ الفحص يكشف ذلك).
-  static String renderGuessUrl() => 'https://$codeRepo.onrender.com';
-
-  /// إعداد Render (Blueprint): خطة مجانية، Docker، فرانكفورت (الأقرب للعراق)، والأسرار تُطلب عند الإنشاء.
-  @visibleForTesting
-  static String renderYaml(String login) => '# أنشأه برنامج الناصر — رسائل المالك\n'
-      'services:\n'
-      '  - type: web\n'
-      '    name: $codeRepo\n'
-      '    runtime: docker\n'
-      '    plan: free\n'
-      '    region: frankfurt\n'
-      '    dockerfilePath: ./Dockerfile\n'
-      '    healthCheckPath: /ping\n'
-      '    autoDeploy: true\n'
-      '    envVars:\n'
-      '      - key: ACCESS_KEY\n'
-      '        sync: false\n'
-      '      - key: GH_TOKEN\n'
-      '        sync: false\n'
-      '      - key: STATE_REPO\n'
-      '        value: $login/$stateRepo\n';
+  static String repoUrl(String login) => 'https://github.com/$login/$codeRepo';
 
   static Map<String, String> _ghH(String t) => {
         'authorization': 'Bearer $t',
@@ -255,17 +232,16 @@ class OwnerChatService {
     return r.body.isEmpty ? <String, dynamic>{} : (jsonDecode(r.body) as Map).cast<String, dynamic>();
   }
 
-  /// ملفات المستودع العام: الخادم + الواجهة + render.yaml.
-  static Future<Map<String, List<int>>> _repoFiles(String login) async {
+  /// ملفات المستودع العام: الخادم + الواجهة (لا أسرار).
+  static Future<Map<String, List<int>>> _repoFiles() async {
     final out = <String, List<int>>{};
     for (final f in files) {
       out[f] = await _asset(f);
     }
-    out['render.yaml'] = utf8.encode(renderYaml(login));
     return out;
   }
 
-  /// يرفع الكود إلى GitHub ويعيد رابط «Deploy to Render». [step] لعرض التقدم.
+  /// يرفع الكود إلى GitHub ويعيد رابط المستودع. [step] لعرض التقدم.
   static Future<String> deployGithub(String token, void Function(String) step) async {
     token = token.trim();
     if (!RegExp(r'^(ghp_|github_pat_)').hasMatch(token)) {
@@ -308,7 +284,7 @@ class OwnerChatService {
       }
     }
     final tree = <Map<String, String>>[];
-    for (final e in (await _repoFiles(login)).entries) {
+    for (final e in (await _repoFiles()).entries) {
       final blob = await _ghJson('POST', '$repo/git/blobs', token, {'content': base64Encode(e.value), 'encoding': 'base64'});
       tree.add({'path': e.key, 'mode': '100644', 'type': 'blob', 'sha': blob['sha'] as String});
     }
@@ -324,7 +300,7 @@ class OwnerChatService {
       await _ghJson('PATCH', '$repo/git/refs/heads/main', token, {'sha': c['sha'], 'force': true});
     }
     step('✓ رُفع الكود إلى github.com/$login/$codeRepo');
-    return renderDeployUrl(login);
+    return repoUrl(login);
   }
 
   // ───────────── تجهيز مجلد لكل منصة (زر «تجهيز الملفات وفتح الموقع») ─────────────
@@ -404,17 +380,12 @@ class OwnerChatService {
       for (final f in files) {
         await _write(dir, f, await _asset(f));
       }
-      if (pf == OcPlatform.render) {
-        final login = await ghLogin();
-        await _write(dir, 'render.yaml', utf8.encode(renderYaml(login.isEmpty ? 'YOUR_GITHUB_USER' : login)));
-      } else {
-        await _write(dir, '.env', utf8.encode('ACCESS_KEY=${await key()}\n'));
-      }
+      if (!pf.fromGithub) await _write(dir, '.env', utf8.encode('ACCESS_KEY=${await key()}\n'));
       return dir;
     }
     final engine = await verifiedUrl();
     if (engine.isEmpty) {
-      throw const OwnerChatDeployException('شغّل المحرك أولاً (Render) وانتظر نجاح الفحص — الواجهة تحتاج عنوانه');
+      throw const OwnerChatDeployException('شغّل المحرك أولاً (Hostless أو Suga) وانتظر نجاح الفحص — الواجهة تحتاج عنوانه');
     }
     for (final f in uiFiles) {
       await _write(dir, f, await _asset('public/$f'));
@@ -490,11 +461,14 @@ class OwnerChatService {
       });
 }
 
-enum OcPlatform { render, netlify, vercel, firebase, docker }
+enum OcPlatform { hostless, suga, netlify, vercel, firebase, docker }
 
 extension OcPlatformX on OcPlatform {
   /// true = تشغّل المحرك (اتصال واتساب الدائم). false = واجهة الآيفون فقط.
-  bool get runsEngine => this == OcPlatform.render || this == OcPlatform.docker;
+  bool get runsEngine => this == OcPlatform.hostless || this == OcPlatform.suga || this == OcPlatform.docker;
+
+  /// تبني من مستودع GitHub (الرفع إليه من البرنامج).
+  bool get fromGithub => this == OcPlatform.hostless || this == OcPlatform.suga;
   String get folder => 'owner_chat_$name';
 }
 

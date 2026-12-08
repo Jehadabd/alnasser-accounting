@@ -1,7 +1,7 @@
 // lib/owner/owner_chat/owner_chat_screen.dart
 //
 // 👑💬 شاشة «رسائل المالك» (حساب المالك فقط): ثلاث خطوات بالترتيب
-//   ١) الاستضافة والرفع: Render من GitHub بضغطة (موصى به)، Netlify/Vercel/Firebase للواجهة، أو حزمة لأي استضافة.
+//   ١) الاستضافة والرفع: Hostless أو Suga من GitHub (مجاناً بلا بطاقة)، Netlify/Vercel/Firebase للواجهة، أو حزمة لأي استضافة.
 //   ٢) عنوان الخادم وفحصه (يمتلئ وحده بعد الرفع التلقائي).   ٣) فتح رابط الآيفون بمسح الرمز.
 // بعد الرفع يعمل الخادم والحاسبة مطفأة.
 // لا تفتح المحادثات هنا (التطبيق على الآيفون)، ولا تلمس أي بيانات محاسبية.
@@ -43,12 +43,10 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
     final u = await OwnerChatService.url();
     final ok = await OwnerChatService.verifiedUrl();
     final base = await OwnerChatService.iphoneBase();
-    final login = await OwnerChatService.ghLogin();
     if (!mounted) return;
     setState(() {
       _key = k;
-      // بعد الرفع إلى GitHub: العنوان المتوقع على Render جاهز للفحص (إن اختلف يُلصق الصحيح)
-      _url.text = u.isEmpty && login.isNotEmpty ? OwnerChatService.renderGuessUrl() : u;
+      _url.text = u;
       _okUrl = ok;
       _iphoneBase = base;
     });
@@ -140,8 +138,8 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
               const SetBanner(
                 'حدود يجب معرفتها: الاستلام لجهاز واحد (لا تفتحه على آيفونين) — لا مكالمات — '
                 'إن بقي الهاتف الأساسي مطفأً قرابة 14 يوماً يفك واتساب الربط — للمحادثات العادية فقط لا للإرسال الجماعي — '
-                'رمز GitHub يُحفظ في التخزين الآمن، ويوضع في Render (GH_TOKEN) ليحفظ الخادم حالته في مستودعك الخاص — '
-                'Render المجاني: 750 ساعة شهرياً تكفي خدمة واحدة طوال الشهر، فلا تضع عليه خدمة مجانية أخرى.',
+                'رمز GitHub يُحفظ في التخزين الآمن، ويوضع في الاستضافة (GH_TOKEN) ليحفظ الخادم حالته في مستودعك الخاص — '
+                'لا تُدخل بطاقة بنكية في أي منصة: كل المنصات المعروضة هنا مجانية بلا بطاقة.',
                 kind: SetBannerKind.warn,
               ),
             ],
@@ -165,7 +163,7 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
     final r = _result;
     return SetCard(
       title: 'عنوان الخادم',
-      subtitle: 'الصق رابط الخدمة من Render (…onrender.com) أو عنوان استضافتك',
+      subtitle: 'يمتلئ من الخطوة 5 في البطاقة أعلاه، أو الصق عنوان استضافتك هنا',
       icon: Icons.dns_rounded,
       color: _green,
       trailing: _stepBadge(2, _okUrl.isNotEmpty),

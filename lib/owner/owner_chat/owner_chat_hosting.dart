@@ -3,16 +3,15 @@
 // 👑💬 «الاستضافة والرفع» في رسائل المالك — مثل «استضافة ورفع نسخة متصفح» في النسخ الاحتياطي:
 // لكل منصة شرح كامل + زر يجهّز الملفات المطلوبة في «التنزيلات» ويفتح الموقع لتكمل هناك.
 //
-//   • Render (من GitHub): المحرك + الواجهة — مجاني بلا بطاقة. البرنامج يرفع الكود إلى GitHub ويفتح
-//     «Deploy to Render» جاهزاً؛ أو يدوياً من المتصفح.
-//     (Hugging Face أُزيل: منذ يوليو 2026 صارت مساحات Docker تحتاج اشتراك PRO.)
-//   • فُحصت واستُبعدت: Northflank (يطلب بطاقة لرمز API وللمشروع المجاني — ظهر فعلاً 8 ديسمبر 2026)،
-//     Koyeb (بطاقة + ينام بعد ساعة)، Railway (المجاني دولار واحد وينام؛ الدائم بـ 5$)، Oracle (بطاقة).
-//   • Netlify / Vercel / Firebase: واجهة الآيفون فقط (ملفات ثابتة). المحرك يبقى على Render:
+//   • Hostless (موصى به) أو Suga: المحرك + الواجهة — مجاناً بلا بطاقة ويعملان دائماً، ويبنيان من
+//     مستودع GitHub الذي يرفع إليه البرنامج.
+//   • فُحصت واستُبعدت (ديسمبر 2026): Render و Northflank (طلبا بطاقة فعلاً على حساب المستخدم)،
+//     Hugging Face (Docker صار مدفوعاً)، Koyeb (بطاقة + ينام)، Railway (المجاني ينام / دولار واحد)،
+//     Back4app (الحاوية المجانية تتوقف بعد نحو ساعة)، Oracle (بطاقة).
+//   • Netlify / Vercel / Firebase: واجهة الآيفون فقط (ملفات ثابتة). المحرك يبقى على Hostless / Suga:
 //     هذه المنصات لا تُبقي اتصال واتساب مفتوحاً (ملفات ثابتة أو دوال تنتهي بعد ثوانٍ).
 //   • استضافة أخرى (Docker / Node): الحزمة الكاملة مع المفتاح.
 
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -65,40 +64,48 @@ const _uiFiles = [
 ];
 
 final _guides = <OcPlatform, _Guide>{
-  OcPlatform.render: const _Guide(
-    name: 'Render',
+  OcPlatform.hostless: const _Guide(
+    name: 'Hostless',
     icon: Icons.bolt_rounded,
-    color: Color(0xFF6D28D9),
+    color: Color(0xFF2563EB),
     tagline: 'المحرك + الواجهة — موصى به',
-    what: 'مجاني بلا بطاقة (512MB). الكود يُرفع إلى مستودع GitHub، و Render يبنيه ويشغّله ويعيد النشر مع كل تحديث. '
-        'الخادم يزور نفسه كل 10 دقائق فلا ينام، ويحفظ حالته مشفّرة في مستودع GitHub خاص فإعادة التشغيل لا تفك الربط.',
-    site: 'https://github.com/new',
-    siteLabel: 'github.com/new',
+    what: 'مجاني بلا بطاقة ولا ينام (0.3 معالج، 512MB). يبني الخادم من مستودعك على GitHub ويعيد البناء مع كل رفع. '
+        'منصة جديدة (خططها تبدأ 10 ديسمبر 2026): إن طلبت بطاقة فلا تُدخلها واختر Suga.',
+    site: 'https://hostless.cloud',
+    siteLabel: 'hostless.cloud',
     steps: [
-      'اضغط «تجهيز الملفات وفتح الموقع»: يُفتح مجلد owner_chat_render وصفحة مستودع جديد على GitHub.',
-      'مستودع جديد باسم alnaser-owner-chat ← Public ← Create repository.',
-      'uploading an existing file ← اسحب كل محتوى المجلد (ومعه مجلد public) ← Commit changes.',
-      'مستودع ثانٍ باسم alnaser-owner-chat-state ← Private ← فعّل Add a README ← Create (هنا تُحفظ حالة الخادم).',
-      'افتح render.yaml في المستودع الأول ← ✏️ ← غيّر YOUR_GITHUB_USER إلى اسم حسابك ← Commit.',
-      'افتح render.com ← Sign in with GitHub ← New ← Blueprint ← اختر alnaser-owner-chat.',
-      'املأ ACCESS_KEY (زر «نسخ المفتاح» أسفل الشاشة) و GH_TOKEN (رمز GitHub بصلاحية repo) ← Apply.',
-      'انتظر حتى تصبح الخدمة Live (5–8 دقائق) ← انسخ رابطها ‎(…onrender.com) ← الخطوة ٢ ← فحص.',
+      'Sign up بحساب GitHub (واسمح له بمستودع alnaser-owner-chat).',
+      'أنشئ تطبيقاً (App) من GitHub ← المستودع alnaser-owner-chat ← الفرع main ← البناء: Dockerfile.',
+      'المنفذ (Port): 8080.',
+      'المتغيرات (Environment variables): ACCESS_KEY و GH_TOKEN و STATE_REPO بأزرار النسخ أدناه.',
+      'Deploy ← انتظر حتى يعمل ← انسخ رابط https الذي يعطيك إياه ← الخطوة 5 هنا.',
     ],
-    files: [
-      'Dockerfile — بناء الحاوية',
-      'package.json — المكتبات',
-      'server.js — المحرك',
-      'render.yaml — إعداد Render (مجاني، فرانكفورت، الأسرار تُطلب عند الإنشاء)',
-      'README.md — الشرح',
-      'public/ — واجهة الآيفون كاملة',
+    files: ['لا ترفع شيئاً يدوياً: الخطوة 3 ترفع الكود إلى github.com/حسابك/alnaser-owner-chat'],
+  ),
+  OcPlatform.suga: const _Guide(
+    name: 'Suga',
+    icon: Icons.layers_rounded,
+    color: Color(0xFF7C3AED),
+    tagline: 'المحرك + الواجهة — احتياطي',
+    what: 'مجاني بلا بطاقة ويعمل دائماً، لكن موارده أصغر (0.1 معالج، 256MB للحساب كله): يكفي للرسائل والبصمات والصور، '
+        'وقد يبطؤ مع الفيديو الكبير.',
+    site: 'https://dashboard.suga.app/signup',
+    siteLabel: 'dashboard.suga.app',
+    steps: [
+      'Sign up بحساب GitHub.',
+      'New project ← اختر المستودع alnaser-owner-chat (ثبّت تطبيق Suga على GitHub إن طُلب) ← Create project.',
+      'في اللوحة (Canvas) اضغط الخدمة ← البناء من Dockerfile ← المنفذ 8080.',
+      'Environment variables: ACCESS_KEY و GH_TOKEN و STATE_REPO بأزرار النسخ أدناه.',
+      'Apply ← انتظر حتى تعمل ← انسخ الرابط من لوحة الخصائص ← الخطوة 5 هنا.',
     ],
+    files: ['لا ترفع شيئاً يدوياً: الخطوة 3 ترفع الكود إلى github.com/حسابك/alnaser-owner-chat'],
   ),
   OcPlatform.netlify: const _Guide(
     name: 'Netlify Drop',
     icon: Icons.cloud_upload_rounded,
     color: Color(0xFF0E9F9A),
     tagline: 'الواجهة فقط — السحب والإفلات',
-    what: 'يستضيف واجهة الآيفون على شبكة سريعة مجاناً بلا بطاقة. المحرك يبقى على Render (يجب أن يعمل أولاً).',
+    what: 'يستضيف واجهة الآيفون على شبكة سريعة مجاناً بلا بطاقة. المحرك يبقى على Hostless أو Suga (يجب أن يعمل أولاً).',
     site: 'https://app.netlify.com/drop',
     siteLabel: 'app.netlify.com/drop',
     steps: [
@@ -201,10 +208,12 @@ class OwnerChatHosting extends StatefulWidget {
 }
 
 class _OwnerChatHostingState extends State<OwnerChatHosting> {
-  OcPlatform _pf = OcPlatform.render;
-  Timer? _watch; // بعد فتح Render: يراقب عنوان الخادم حتى يعمل فيملأ الخطوة ٢ وحده
-  int _watchLeft = 0;
+  OcPlatform _pf = OcPlatform.hostless;
   bool _pushed = false; // رُفع الكود إلى GitHub (يُحفظ)
+  final _engine = TextEditingController(); // الخطوة 5: رابط الخادم من الاستضافة
+  bool _checking = false;
+  String? _checkMsg;
+  bool? _checkOk;
   final _ghToken = TextEditingController();
   final _ui = TextEditingController();
   bool _showToken = false;
@@ -215,7 +224,6 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
   String? _error;
   String? _prepared;
   String _login = '';
-  String? _renderUrl;
 
   @override
   void initState() {
@@ -230,7 +238,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         _pushed = pushed;
         _ghToken.text = t;
         _login = lg;
-        _renderUrl = lg.isEmpty ? null : OwnerChatService.renderDeployUrl(lg);
+        _engine.text = widget.engineUrl;
         _ui.text = ui;
       });
     }();
@@ -239,7 +247,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
   @override
   void dispose() {
     _ghToken.dispose();
-    _watch?.cancel();
+    _engine.dispose();
     _ui.dispose();
     super.dispose();
   }
@@ -252,7 +260,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
     }
   }
 
-  /// الخطوة ٣: رفع الكود إلى GitHub (المستودعان + render.yaml).
+  /// الخطوة 3: رفع الكود إلى GitHub (المستودعان).
   Future<void> _push() async {
     FocusScope.of(context).unfocus();
     setState(() {
@@ -261,7 +269,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
       _log.clear();
     });
     try {
-      final url = await OwnerChatService.deployGithub(_ghToken.text, (m) {
+      await OwnerChatService.deployGithub(_ghToken.text, (m) {
         if (mounted) setState(() => _log.add(m));
       });
       final lg = await OwnerChatService.ghLogin();
@@ -269,11 +277,10 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
       if (!mounted) return;
       setState(() {
         _login = lg;
-        _renderUrl = url;
         _pushed = true;
-        _log.add(widget.engineUrl.contains('onrender.com')
-            ? 'Render يعيد النشر وحده خلال دقائق مع هذا التحديث.'
-            : 'التالي: الخطوة ٤ — افتح Render.');
+        _log.add(widget.engineUrl.isNotEmpty
+            ? 'الاستضافة تعيد البناء وحدها خلال دقائق مع هذا التحديث.'
+            : 'التالي: الخطوة 4.');
       });
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -282,32 +289,27 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
     }
   }
 
-  /// الخطوة ٤ ثم ٥: يفتح صفحة النشر، ثم يراقب العنوان المتوقع كل 15 ثانية (حتى 25 دقيقة).
-  Future<void> _openRender({bool manual = false}) async {
-    await _open(manual ? 'https://dashboard.render.com/web/new' : (_renderUrl ?? OwnerChatService.renderDeployUrl(_login)));
-    _watch?.cancel();
-    setState(() => _watchLeft = 100);
-    _watch = Timer.periodic(const Duration(seconds: 15), (t) async {
-      if (!mounted || widget.engineUrl.isNotEmpty || _watchLeft <= 0) {
-        t.cancel();
-        if (mounted) setState(() => _watchLeft = 0);
-        return;
-      }
-      setState(() => _watchLeft--);
-      final r = await OwnerChatService.check(OwnerChatService.renderGuessUrl());
-      if (r.ok && mounted) {
-        t.cancel();
-        setState(() => _watchLeft = 0);
-        widget.onChanged();
-      }
+  Future<void> _checkEngine() async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _checking = true;
+      _checkMsg = null;
     });
+    final r = await OwnerChatService.check(_engine.text);
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _checkOk = r.ok;
+      _checkMsg = r.message;
+    });
+    widget.onChanged();
   }
 
-  /// معالج Render: لكل خطوة زر يفتح صفحتها، والعنوان يُكتشف وحده في النهاية.
-  Widget _renderWizard() {
+  /// معالج الاستضافة من GitHub: لكل خطوة زر يفتح صفحتها، والقيم بأزرار نسخ.
+  Widget _gitWizard(_Guide g) {
     final ghDone = _login.isNotEmpty || _ghToken.text.trim().isNotEmpty;
     final ghTokDone = _ghToken.text.trim().startsWith('ghp_') || _ghToken.text.trim().startsWith('github_pat_');
-    final live = widget.engineUrl.contains('onrender.com');
+    final live = widget.engineUrl.isNotEmpty;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _WizStep(
         n: 1,
@@ -332,7 +334,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         n: 3,
         done: _pushed,
         title: 'رفع الكود إلى GitHub',
-        text: 'ينشئ github.com/حسابك/alnaser-owner-chat (عام، كود فقط) و alnaser-owner-chat-state (خاص، لحالة الخادم) ويرفع الملفات ومعها render.yaml.',
+        text: 'ينشئ github.com/حسابك/alnaser-owner-chat (عام، كود فقط) و alnaser-owner-chat-state (خاص، لحالة الخادم) ويرفع الملفات.',
         action: FilledButton.icon(
           style: FilledButton.styleFrom(backgroundColor: _green),
           onPressed: ghTokDone && !_deploying ? _push : null,
@@ -346,61 +348,61 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
       _WizStep(
         n: 4,
         done: live,
-        title: 'النشر على Render — رابط واحد',
-        text: 'يفتح صفحة Deploy to Render على مستودعك جاهزة (مجاني، بلا بطاقة، فرانكفورت). سجّل بـ GitHub ← الصق القيمتين ← Deploy Blueprint.',
+        title: 'إنشاء الخادم على ${g.name}',
+        text: 'افتح الموقع واتبع الخطوات، والقيم تنسخها من هنا (اسم الزر هناك قد يختلف قليلاً):',
+        link: g.site,
+        linkLabel: 'فتح ${g.name}',
+        onLink: _open,
         action: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (var i = 0; i < g.steps.length; i++) _Num(i + 1, g.steps[i]),
+          const SizedBox(height: 6),
+          _copyRow('REPO', 'رابط المستودع', _login.isEmpty ? '' : OwnerChatService.repoUrl(_login)),
           FutureBuilder<String>(
             future: OwnerChatService.key(),
             builder: (_, s) => _copyRow('ACCESS_KEY', 'مفتاح الدخول', s.data ?? ''),
           ),
           _copyRow('GH_TOKEN', 'رمز GitHub نفسه (لحفظ حالة الخادم)', _ghToken.text.trim()),
-          const SizedBox(height: 4),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF6D28D9), padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14)),
-              onPressed: _pushed && _login.isNotEmpty ? _openRender : null,
-              icon: const Icon(Icons.rocket_launch_rounded),
-              label: const Text('فتح صفحة النشر على Render'),
-            ),
-          ),
-          const SizedBox(height: 10),
-          // بعض الحسابات يطلب منها Render بطاقة في مسار Blueprint نفسه؛ الخدمة اليدوية المجانية لا تطلبها
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            childrenPadding: const EdgeInsets.only(bottom: 6),
-            title: const Text('طلب Render بطاقة؟ لا تُدخلها — انشر يدوياً بلا Blueprint',
-                style: TextStyle(fontWeight: FontWeight.w700, color: kSetRed, fontSize: 13.5)),
-            children: [
-              const _Num(1, 'اضغط الزر أدناه: يفتح «New Web Service» في Render.'),
-              const _Num(2, 'Public Git Repository ← الصق رابط المستودع (زر النسخ) ← Connect.'),
-              const _Num(3, 'Name: اتركه alnaser-owner-chat ← Language: Docker ← Region: Frankfurt ← Instance Type: Free.'),
-              const _Num(4, 'Environment Variables ← Add: الثلاثة أدناه (أزرار النسخ) ← Deploy Web Service.'),
-              _copyRow('REPO', 'رابط المستودع', _login.isEmpty ? '' : 'https://github.com/$_login/${OwnerChatService.codeRepo}'),
-              _copyRow('STATE_REPO', 'مستودع الحالة', _login.isEmpty ? '' : '$_login/${OwnerChatService.stateRepo}'),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: OutlinedButton.icon(
-                  onPressed: _pushed && _login.isNotEmpty ? () => _openRender(manual: true) : null,
-                  icon: const Icon(Icons.add_circle_outline_rounded),
-                  label: const Text('فتح New Web Service على Render'),
-                ),
-              ),
-            ],
-          ),
+          _copyRow('STATE_REPO', 'مستودع الحالة الخاص', _login.isEmpty ? '' : '$_login/${OwnerChatService.stateRepo}'),
+          _copyRow('PORT', 'المنفذ', '8080'),
         ]),
       ),
       _WizStep(
         n: 5,
         done: live,
-        title: 'التشغيل — يُكتشف وحده',
-        text: live
-            ? 'يعمل: ${widget.engineUrl} — امسح رمز الآيفون في الخطوة ٣ أسفل الشاشة.'
-            : _watchLeft > 0
-                ? 'أراقب ${OwnerChatService.renderGuessUrl()} كل 15 ثانية… حين يعمل (5–8 دقائق) يمتلئ العنوان ويظهر رمز الآيفون وحده.'
-                : 'بعد فتح Render يراقب البرنامج العنوان حتى يعمل. إن أعطاك Render رابطاً مختلفاً فالصقه في الخطوة ٢ أسفل الشاشة.',
+        title: 'لصق رابط الخادم وفحصه',
+        text: live ? 'يعمل: ${widget.engineUrl} — امسح رمز الآيفون في الخطوة ٣ أسفل الشاشة.' : 'الصق رابط https الذي أعطتك إياه ${g.name} ← فحص.',
         last: true,
-        action: _watchLeft > 0 && !live ? const LinearProgressIndicator(minHeight: 3) : null,
+        field: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _engine,
+                textDirection: TextDirection.ltr,
+                keyboardType: TextInputType.url,
+                onSubmitted: (_) => _checkEngine(),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'https://…',
+                  hintTextDirection: TextDirection.ltr,
+                  prefixIcon: const Icon(Icons.link_rounded, size: 20),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: _green),
+              onPressed: _checking ? null : _checkEngine,
+              child: _checking
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('فحص'),
+            ),
+          ]),
+          if (_checkMsg != null) ...[
+            const SizedBox(height: 8),
+            SetBanner(_checkMsg!, kind: _checkOk == true ? SetBannerKind.ok : SetBannerKind.error),
+          ],
+        ]),
       ),
     ]);
   }
@@ -571,13 +573,13 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         const SizedBox(height: 8),
         const SetBanner(
           'هذه المنصة تستضيف واجهة الآيفون فقط. محرك واتساب لا يعمل عليها لأنها لا تُبقي اتصالاً مفتوحاً، '
-          'فيبقى المحرك على Render والواجهة هنا تتصل به.',
+          'فيبقى المحرك على Hostless أو Suga والواجهة هنا تتصل به.',
           kind: SetBannerKind.warn,
         ),
       ],
       if (g.warn != null) ...[const SizedBox(height: 8), SetBanner(g.warn!, kind: SetBannerKind.warn)],
       const SizedBox(height: 12),
-      if (_pf == OcPlatform.render) _renderWizard() else ...[
+      if (_pf.fromGithub) _gitWizard(g) else ...[
         _Section('الخطوات', [for (var i = 0; i < g.steps.length; i++) _Num(i + 1, g.steps[i])]),
         if (g.commands.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -610,7 +612,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         ]),
         if (needsEngine) ...[
           const SizedBox(height: 8),
-          const SetBanner('شغّل المحرك أولاً على Render حتى تنجح الخطوة ٢ — الواجهة تحتاج عنوانه.', kind: SetBannerKind.info),
+          const SetBanner('شغّل المحرك أولاً (Hostless أو Suga) حتى تنجح الخطوة ٢ — الواجهة تحتاج عنوانه.', kind: SetBannerKind.info),
         ],
         if (_prepared != null) ...[
           const SizedBox(height: 10),
@@ -687,7 +689,7 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
                 ? null
                 : () async {
                     await Clipboard.setData(ClipboardData(text: value));
-                    if (mounted) setToast(context, 'نُسخ $label — الصقه في Render');
+                    if (mounted) setToast(context, 'نُسخ $label');
                   },
             icon: const Icon(Icons.copy_rounded, size: 16),
             label: const Text('نسخ'),
@@ -772,8 +774,10 @@ class _Excluded extends StatelessWidget {
         children: [
           _Bullet('Hugging Face — منذ يوليو 2026 تشغيل Docker يحتاج اشتراك PRO مدفوعاً.'),
           _Bullet('Northflank — يطلب بطاقة دفع لإنشاء رمز API وحتى للمشروع المجاني.'),
+          _Bullet('Render — طلب بطاقة عند النشر (رغم أن خطته المجانية تُعلن بلا بطاقة).'),
+          _Bullet('Back4app — بلا بطاقة، لكن الحاوية المجانية تتوقف بعد نحو ساعة: للتجربة فقط.'),
           _Bullet('Koyeb — يطلب بطاقة، والخادم المجاني ينام بعد ساعة بلا زيارات ولا يمكن تعطيل ذلك.'),
-          _Bullet('Railway — المجاني دولار واحد شهرياً وخدماته تنام؛ التشغيل الدائم بخطة 5\$ شهرياً (التجربة الأولى 30 يوماً فقط).'),
+          _Bullet('Railway — بلا بطاقة، لكن المجاني دولار واحد شهرياً وخدماته تنام؛ التشغيل الدائم بخطة 5\$ شهرياً (التجربة الأولى 30 يوماً فقط).'),
           _Bullet('Oracle Cloud — يطلب بطاقة.'),
           _Bullet('Netlify / Vercel / Firebase — للواجهة فقط: لا تُبقي اتصال واتساب مفتوحاً.'),
         ],

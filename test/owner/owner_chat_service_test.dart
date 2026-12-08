@@ -50,19 +50,8 @@ void main() {
     expect(server, contains("app: 'owner-chat'"));
   });
 
-  test('render.yaml: مجاني، Docker، الأسرار تُطلب عند الإنشاء، ومستودع الحالة باسم الحساب', () {
-    final y = OwnerChatService.renderYaml('jihad');
-    expect(y, contains('    plan: free\n'));
-    expect(y, contains('    runtime: docker\n'));
-    expect(y, contains('    healthCheckPath: /ping\n'));
-    expect(y, contains('      - key: ACCESS_KEY\n        sync: false\n'));
-    expect(y, contains('      - key: GH_TOKEN\n        sync: false\n'));
-    expect(y, contains('        value: jihad/alnaser-owner-chat-state\n'));
-    expect(y, isNot(contains(RegExp(r'ghp_|github_pat_')))); // لا أسرار في المستودع العام
-  });
-
-  test('رابط Deploy to Render يشير إلى مستودع الكود', () {
-    expect(OwnerChatService.renderDeployUrl('jihad'), 'https://render.com/deploy?repo=https://github.com/jihad/alnaser-owner-chat');
+  test('رابط المستودع العام باسم الحساب', () {
+    expect(OwnerChatService.repoUrl('jihad'), 'https://github.com/jihad/alnaser-owner-chat');
   });
 
   test('الأيقونات تُرفع نصاً (icons.json) لا صوراً ثنائية، و config.js موجود', () async {
