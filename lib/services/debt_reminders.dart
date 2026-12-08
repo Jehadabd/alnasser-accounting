@@ -22,6 +22,7 @@ import '../models/app_user.dart';
 import '../models/invoice.dart';
 import 'auth_service.dart';
 import 'database_service.dart';
+import 'diagnostics/startup_timer.dart'; // ⏱️
 import 'debt_return_service.dart';
 
 /// شخص داخل موعد
@@ -585,7 +586,7 @@ class DebtReminders {
       final today = DateUtils.dateOnly(DateTime.now()).toIso8601String();
       final freq = prefs.getString(_kFreq) ?? 'daily';
       if (freq == 'daily' && prefs.getString(_kLast) == today) return;
-      final due = await dueToday();
+      final due = await StartupTimer.time('مطالبات اليوم: الحساب', () => dueToday()); // ⏱️ بلا زمن النافذة
       if (due.isEmpty || !context.mounted) return;
       await prefs.setString(_kLast, today);
       if (!context.mounted) return;

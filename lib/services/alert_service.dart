@@ -7,6 +7,7 @@ import 'settings_manager.dart';
 import '../screens/alerts_display_dialog.dart';
 import '../erp/inventory/product_batches.dart'; // 📦 صلاحية الدفعات
 import 'due_alerts.dart'; // 📅 الاستحقاقات التي حلّت
+import 'diagnostics/startup_timer.dart'; // ⏱️
 
 class AlertService {
   final DatabaseService _databaseService = DatabaseService();
@@ -23,10 +24,12 @@ class AlertService {
 
     if (_shouldShowAlerts(settings)) {
       debugPrint('🔔 AlertService: سيتم الفحص الآن (تكرار التنبيه مسموح).');
-      final lowStockProducts = await _getLowStockProducts();
-      final stagnantProducts = await _getStagnantProducts();
-      final expiryProducts = await _getExpiringProducts(settings.expiryAlertThresholdMonths);
-      final dues = await DueAlerts.load(); // 📅 حسب إعدادات «المطالبة بالديون»
+      // ⏱️ زمن الحساب وحده (بلا زمن بقاء النافذة مفتوحة)
+      final lowStockProducts = await StartupTimer.time('تنبيهات: النواقص', _getLowStockProducts);
+      final stagnantProducts = await StartupTimer.time('تنبيهات: الراكدة', _getStagnantProducts);
+      final expiryProducts = await StartupTimer.time(
+          'تنبيهات: الصلاحية', () => _getExpiringProducts(settings.expiryAlertThresholdMonths));
+      final dues = await StartupTimer.time('تنبيهات: الاستحقاقات', DueAlerts.load); // 📅 حسب إعدادات «المطالبة بالديون»
 
       debugPrint('🔔 AlertService: نتائج الفحص:');
       debugPrint('   - نواقص: ${lowStockProducts.length}');

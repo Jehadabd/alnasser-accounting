@@ -592,6 +592,10 @@ class DatabaseMigrations {
   // إنشاء جدول FTS5 للبحث السريع
   static Future<void> _createFtsTable(Database db) async {
     try {
+      // ⏱️ سليم ⇒ لا شيء. كان يُحذف ويُعاد بناؤه عند كل فتح (مرتين: هنا وفي المخطط
+      //    المرجعي) فيُعاد فهرسة كل المواد في كل تشغيل. المشغّلات الثلاثة تُبقيه
+      //    مطابقاً لجدول المواد؛ يُعاد بناؤه فقط إن نقص الجدول أو مشغّل أو اختلف شكله.
+      if (await _ftsHealthy(db)) return;
       // إجبار إعادة بناء الجدول والترايغرز في حال كان الهيكل القديم تالفاً
       await db.execute('DROP TRIGGER IF EXISTS products_ai;');
       await db.execute('DROP TRIGGER IF EXISTS products_ad;');
@@ -629,6 +633,23 @@ class DatabaseMigrations {
       await ProductDao(getDatabase: () async => db).rebuildFTSIndex();
     } catch (e) {
       debugPrint('FTS5 Error: $e');
+    }
+  }
+
+  static Future<bool> _ftsHealthy(Database db) async {
+    try {
+      final rows = await db.rawQuery(
+          "SELECT name, sql FROM sqlite_master WHERE name IN ('products_fts', 'products_ai', 'products_ad', 'products_au')");
+      final sql = {for (final r in rows) '${r['name']}': '${r['sql'] ?? ''}'};
+      final t = sql['products_fts'] ?? '';
+      if (!t.contains('fts5') || !t.contains("content='products'") || !t.contains('unit')) return false;
+      for (final trg in const ['products_ai', 'products_ad', 'products_au']) {
+        final s = sql[trg];
+        if (s == null || !s.contains('products_fts') || !s.contains('unit')) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 

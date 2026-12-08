@@ -90,13 +90,12 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
       // 📅 مطالبات اليوم (مواعيد المطالبة بالدين) — بعد لحظة حتى تكتمل الرئيسية
       Future.delayed(const Duration(milliseconds: 1500), () async {
         if (!mounted) return;
-        await StartupTimer.time(
-            'الرئيسية: مطالبات اليوم', () => DebtReminders.checkOnStartup(context, showDueRemindersDialog));
+        await DebtReminders.checkOnStartup(context, showDueRemindersDialog);
         // 🔔 تنبيهات المخزون (النفاد، الصلاحية، الركود) حسب «تكرار التنبيه» — بعد المطالبات
         //    حتى لا تتراكب النافذتان. كانت النافذة موجودة بلا أي استدعاء عند التشغيل.
         if (!mounted) return;
         try {
-          await StartupTimer.time('الرئيسية: تنبيهات المخزون', () => AlertService().checkAndShowAlerts(context));
+          await AlertService().checkAndShowAlerts(context);
         } catch (e) {
           debugPrint('🔔 تنبيهات المخزون: $e');
         }

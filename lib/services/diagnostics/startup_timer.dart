@@ -16,6 +16,9 @@ class StartupTimer {
   static final List<(String, int)> _steps = [];
   static Stopwatch? _lapWatch;
 
+  /// أول سطر في main(): يبدأ عدّاد «منذ البدء» من هنا (كان يبدأ عند أول استعمال).
+  static void start() => _app.elapsedMicroseconds;
+
   /// زمن منذ بدء البرنامج (ملّي ثانية).
   static int get sinceStart => _app.elapsedMilliseconds;
 

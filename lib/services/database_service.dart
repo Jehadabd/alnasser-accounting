@@ -2900,7 +2900,16 @@ class DatabaseService {
     }
   }
 
-  Future<void> _resolveDuplicateIds(Database db, String table, String column) async {
+  Future<void> _resolveDuplicateIds(Database db, String table, String column, {String? uniqueIndex}) async {
+    // ⏱️ الفهرس الفريد موجود ⇒ SQLite نفسها تمنع التكرار، فلا داعي لمسح الجدول كله
+    //    في كل تشغيل (كان GROUP BY على كل المعاملات والفواتير عند كل فتح).
+    if (uniqueIndex != null) {
+      try {
+        final ix = await db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [uniqueIndex]);
+        if (ix.isNotEmpty) return;
+      } catch (_) {}
+    }
     final duplicates = await db.rawQuery('''
       SELECT $column, COUNT(*) as c
       FROM $table
@@ -2929,8 +2938,8 @@ class DatabaseService {
     await _tryExec(db, 'DROP INDEX IF EXISTS idx_invoices_invoice_number');
     await _tryExec(db, 'CREATE INDEX IF NOT EXISTS idx_invoices_number ON invoices(invoice_number)');
 
-    await _resolveDuplicateIds(db, 'transactions', 'sync_uuid');
-    await _resolveDuplicateIds(db, 'invoices', 'invoice_uuid');
+    await _resolveDuplicateIds(db, 'transactions', 'sync_uuid', uniqueIndex: 'ux_transactions_sync_uuid');
+    await _resolveDuplicateIds(db, 'invoices', 'invoice_uuid', uniqueIndex: 'ux_invoices_invoice_uuid');
 
     // 🔧 اقتباس مفرد '' في SQL (المزدوج "" غير مقبول في SQLite-WASM الصارم)
     await _tryExec(db,

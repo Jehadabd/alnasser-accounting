@@ -170,6 +170,7 @@ void _promptRestartForSync([int attempt = 0]) {
 }
 
 void main(List<String> args) async {
+  StartupTimer.start(); // ⏱️ «منذ البدء» من أول سطر
   WidgetsFlutterBinding.ensureInitialized();
   // 🖥️ رقم الشاشة من برنامج ويندوز (تعدد الشاشات على الحاسبة الواحدة)
   SeatService.parseArgs(args);
