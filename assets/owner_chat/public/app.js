@@ -1,0 +1,1878 @@
+// رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
+// المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
+
+const VERSION = '1.0.0';
+
+// ───────────────────────── أدوات عامة ─────────────────────────
+const $ = (sel, el = document) => el.querySelector(sel);
+const app = $('#app');
+
+/** عنصر DOM بنص آمن (لا innerHTML لأي محتوى قادم من واتساب). */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'html') el.innerHTML = v; // لثوابتنا فقط (الأيقونات)
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') el.style.cssText = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+
+const svg = (body, box = '0 0 24 24', extra = '') =>
+  `<svg viewBox="${box}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${body}</svg>`;
+const I = {
+  back: svg('<path d="M9 5l7 7-7 7"/>'),
+  gear: svg('<circle cx="12" cy="12" r="3.2"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.7 7.7 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.7 7.7 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.7 7.7 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.7 7.7 0 0 0 2.6-1.5l2.4 1 2-3.4z"/>', '0 0 24 24', 'stroke-width="1.7"'),
+  chats: svg('<path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.6L3 20.5l1.5-5.1A8.5 8.5 0 1 1 21 11.5z"/>', '0 0 24 24', 'stroke-width="1.7"'),
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>'),
+  camera: svg('<path d="M3 8h3.2l2-3h7.6l2 3H21v12H3z"/><circle cx="12" cy="13.5" r="3.8"/>', '0 0 24 24', 'stroke-width="1.8"'),
+  mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>', '0 0 24 24', 'stroke-width="1.8"'),
+  send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 12L20.6 3.5l-3.3 8.5 3.3 8.5z" fill="currentColor"/></svg>',
+  trash: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5l13 7.5-13 7.5z" fill="currentColor"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/></svg>',
+  down: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
+  doc: svg('<path d="M6 2.5h8l5 5V21.5H6z"/><path d="M14 2.5v5h5"/>', '0 0 24 24', 'stroke-width="1.6"'),
+  close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  reply: svg('<path d="M14 7l5 5-5 5"/><path d="M19 12H9a5 5 0 0 0-5 5v1"/>'),
+  person: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="4.5" fill="currentColor"/><path d="M3.5 21a8.5 8.5 0 0 1 17 0z" fill="currentColor"/></svg>',
+  group: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.6" fill="currentColor"/><circle cx="16.5" cy="9.5" r="2.8" fill="currentColor"/><path d="M2 20a7 7 0 0 1 14 0z" fill="currentColor"/><path d="M15.5 20a6.5 6.5 0 0 0-2-4.6 5.5 5.5 0 0 1 8.5 4.6z" fill="currentColor"/></svg>',
+  tick: '<svg viewBox="0 0 16 11" aria-hidden="true"><path d="M1.5 6l3 3 7-7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  ticks: '<svg viewBox="0 0 16 11" aria-hidden="true"><path d="M.8 6l3 3 7-7.5M6 8.6l.6.4 7-7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  clock: '<svg viewBox="0 0 16 11" aria-hidden="true"><circle cx="8" cy="5.5" r="4.3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 3.2v2.5h1.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
+  share: svg('<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v7h14v-7"/>'),
+};
+
+const latinDigits = (s) =>
+  String(s || '')
+    .replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x660)
+    .replace(/[۰-۹]/g, (d) => d.charCodeAt(0) - 0x6f0);
+const rid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/-/g, '');
+const hash = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7) >>> 0;
+const COLORS = ['#e17076', '#7bc862', '#65aadd', '#a695e7', '#ee7aae', '#6ec9cb', '#faa774', '#c9a25b', '#5b9bd5', '#d38b5d'];
+const colorOf = (s) => COLORS[hash(s) % COLORS.length];
+const isGroup = (jid) => String(jid).endsWith('@g.us');
+const numOf = (jid) => String(jid || '').split('@')[0].split(':')[0];
+const fmtNum = (n) => (n ? `+${n}` : '');
+
+const tf = new Intl.DateTimeFormat('ar', { hour: 'numeric', minute: '2-digit', numberingSystem: 'latn' });
+const df = new Intl.DateTimeFormat('ar', { day: 'numeric', month: 'long', year: 'numeric', numberingSystem: 'latn' });
+const wf = new Intl.DateTimeFormat('ar', { weekday: 'long' });
+const sf = new Intl.DateTimeFormat('ar', { day: 'numeric', month: 'numeric', year: '2-digit', numberingSystem: 'latn' });
+const dayStart = (t) => new Date(new Date(t).toDateString()).getTime();
+function dayLabel(ts) {
+  const d = (dayStart(Date.now()) - dayStart(ts)) / 86400000;
+  if (d < 1) return 'اليوم';
+  if (d < 2) return 'أمس';
+  if (d < 7) return wf.format(ts);
+  return df.format(ts);
+}
+function listTime(ts) {
+  const d = (dayStart(Date.now()) - dayStart(ts)) / 86400000;
+  if (d < 1) return tf.format(ts);
+  if (d < 2) return 'أمس';
+  if (d < 7) return wf.format(ts);
+  return sf.format(ts);
+}
+const secs = (n) => `${Math.floor((n || 0) / 60)}:${String(Math.floor(n || 0) % 60).padStart(2, '0')}`;
+
+let toastT = null;
+function toast(text, ms = 2600) {
+  document.querySelector('.toast')?.remove();
+  const el = h('div', { class: 'toast', role: 'status' }, text);
+  document.body.append(el);
+  clearTimeout(toastT);
+  toastT = setTimeout(() => el.remove(), ms);
+}
+
+// ───────────────────────── IndexedDB ─────────────────────────
+const P = (req) => new Promise((res, rej) => {
+  req.onsuccess = () => res(req.result);
+  req.onerror = () => rej(req.error);
+});
+
+const db = {
+  d: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('owner-chat', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        d.createObjectStore('chats', { keyPath: 'jid' });
+        d.createObjectStore('msgs', { keyPath: 'k' }).createIndex('chat_ts', ['chat', 'ts']);
+        d.createObjectStore('media', { keyPath: 'k' });
+        d.createObjectStore('kv', { keyPath: 'k' });
+      };
+      r.onsuccess = () => {
+        this.d = r.result;
+        res();
+      };
+      r.onerror = () => rej(r.error);
+      r.onblocked = () => toast('أغلق النسخ الأخرى من التطبيق');
+    });
+  },
+  /** معاملة واحدة؛ fn تستلم المخازن وتعيد قيمة. */
+  async tx(stores, mode, fn) {
+    const t = this.d.transaction(stores, mode);
+    const done = new Promise((res, rej) => {
+      t.oncomplete = res;
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error || new Error('abort'));
+    });
+    const s = Object.fromEntries([].concat(stores).map((n) => [n, t.objectStore(n)]));
+    const out = await fn(s);
+    await done;
+    return out;
+  },
+  get: (st, k) => db.tx(st, 'readonly', (s) => P(s[st].get(k))),
+  put: (st, v) => db.tx(st, 'readwrite', (s) => void s[st].put(v)),
+  del: (st, k) => db.tx(st, 'readwrite', (s) => void s[st].delete(k)),
+  all: (st) => db.tx(st, 'readonly', (s) => P(s[st].getAll())),
+  count: (st) => db.tx(st, 'readonly', (s) => P(s[st].count())),
+  async kv(k, d) {
+    const r = await db.get('kv', k);
+    return r ? r.v : d;
+  },
+  setKv: (k, v) => db.put('kv', { k, v }),
+  /** آخر limit رسالة في المحادثة قبل beforeTs (بالترتيب الزمني). */
+  recent(chat, beforeTs, limit) {
+    return db.tx('msgs', 'readonly', (s) => new Promise((res, rej) => {
+      const out = [];
+      const range = IDBKeyRange.bound([chat, -Infinity], [chat, beforeTs], false, true);
+      const r = s.msgs.index('chat_ts').openCursor(range, 'prev');
+      r.onsuccess = () => {
+        const c = r.result;
+        if (!c || out.length >= limit) return res(out.reverse());
+        out.push(c.value);
+        c.continue();
+      };
+      r.onerror = () => rej(r.error);
+    }));
+  },
+};
+
+// ───────────────────────── الحالة ─────────────────────────
+const S = {
+  key: '',
+  seq: 0,
+  st: {}, // حالة الخادم
+  ws: null,
+  wsOpen: false,
+  synced: false,
+  retry: 0,
+  chats: new Map(), // jid ⇒ chat
+  view: 'home', // home | settings
+  open: null, // jid المحادثة المفتوحة
+  thread: new Map(), // k ⇒ msg (المحادثة المفتوحة)
+  oldest: Infinity,
+  hasMore: true,
+  filter: 'all',
+  q: '',
+  reply: null,
+  inbox: [],
+  chain: Promise.resolve(),
+  pendingAck: new Map(),
+  urls: new Map(), // k ⇒ objectURL
+  loading: new Set(),
+  qr: null,
+  pairCode: null,
+  linking: false,
+  backupRev: 0,
+  backupAt: 0,
+  restoring: false,
+  push: 'off',
+  elCache: new Map(),
+};
+
+// ───────────────────────── المفتاح والخادم ─────────────────────────
+const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+function readKey() {
+  const m = location.hash.match(/[#&]k=([^&]+)/);
+  if (m) {
+    const k = decodeURIComponent(m[1]).trim();
+    try {
+      localStorage.setItem('oc_key', k);
+    } catch {
+      // التخزين ممنوع ⇒ يبقى في الذاكرة
+    }
+    // في Safari نُبقي المفتاح في الرابط حتى تحمله «إضافة إلى الشاشة الرئيسية»؛ داخل التطبيق نحذفه
+    if (standalone()) history.replaceState(null, '', location.pathname + location.search);
+    return k;
+  }
+  try {
+    return localStorage.getItem('oc_key') || '';
+  } catch {
+    return '';
+  }
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'x-key': S.key, ...(opts.headers || {}) }, cache: 'no-store', referrerPolicy: 'no-referrer' });
+  if (r.status === 401) {
+    showKeyScreen('المفتاح غير صحيح أو تغيّر في الخادم.');
+    throw new Error('bad_key');
+  }
+  return r;
+}
+const apiJson = async (path, opts) => (await api(path, opts)).json();
+
+// ───────────────────────── الاتصال الحي ─────────────────────────
+function connect() {
+  if (!S.key || S.ws) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws?k=${encodeURIComponent(S.key)}`);
+  S.ws = ws;
+  S.synced = false;
+  ws.onopen = () => {
+    S.wsOpen = true;
+    S.retry = 0;
+    wsSend({ t: 'hello', after: S.seq });
+    wsSend({ t: 'vis', v: document.visibilityState === 'visible' });
+    render();
+  };
+  ws.onmessage = (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    onServer(m);
+  };
+  ws.onclose = () => {
+    S.ws = null;
+    S.wsOpen = false;
+    S.synced = false;
+    render();
+    const wait = [800, 1500, 3000, 6000, 10000][Math.min(S.retry++, 4)];
+    setTimeout(() => document.visibilityState === 'visible' && connect(), wait);
+  };
+  ws.onerror = () => ws.close();
+}
+
+function wsSend(o) {
+  if (S.ws && S.wsOpen) {
+    S.ws.send(JSON.stringify(o));
+    return true;
+  }
+  return false;
+}
+
+function onServer(m) {
+  switch (m.t) {
+    case 'status':
+      onStatus(m);
+      break;
+    case 'batch':
+      S.inbox.push(...m.items);
+      flushSoon();
+      break;
+    case 'synced':
+      S.synced = true;
+      flushOutbox();
+      render();
+      break;
+    case 'msg':
+    case 'ack':
+    case 'name':
+      if (S.synced) {
+        S.inbox.push(m);
+        flushSoon();
+      }
+      break;
+    case 'rev':
+      maybeBackup(m.rev);
+      break;
+    case 'sent':
+      S.chain = S.chain.then(() => onSent(m)).catch(console.error);
+      break;
+    case 'pair':
+      S.pairCode = m.code || null;
+      if (m.error) toast(m.error === 'bad_phone' ? 'الرقم غير صحيح — اكتبه مع رمز الدولة' : 'تعذّر طلب الرمز');
+      render();
+      break;
+    case 'error':
+      S.chain = S.chain.then(() => onOpError(m)).catch(console.error);
+      break;
+    default:
+      break;
+  }
+}
+
+let flushT = null;
+function flushSoon() {
+  if (flushT) return;
+  flushT = setTimeout(() => {
+    flushT = null;
+    const items = S.inbox.splice(0).sort((a, b) => a.seq - b.seq);
+    if (items.length) S.chain = S.chain.then(() => applyBatch(items)).catch((e) => {
+      console.error(e);
+      toast('هنا وقع خطأ في حفظ الرسائل على الجهاز — أعد فتح التطبيق');
+    });
+  }, 40);
+}
+
+// ───────────────────────── تطبيق الأحداث ─────────────────────────
+function previewOf(m) {
+  if (m.deleted) return '🚫 حُذفت هذه الرسالة';
+  switch (m.type) {
+    case 'text': return m.text || '';
+    case 'image': return `📷 ${m.caption || 'صورة'}`;
+    case 'video': return `🎥 ${m.caption || 'فيديو'}`;
+    case 'ptt': return `🎤 رسالة صوتية${m.seconds ? ` (${secs(m.seconds)})` : ''}`;
+    case 'audio': return '🎵 ملف صوتي';
+    case 'sticker': return '🩷 ملصق';
+    case 'document': return `📄 ${m.fileName || 'ملف'}`;
+    default: return '';
+  }
+}
+
+function chatOf(jid) {
+  let c = S.chats.get(jid);
+  if (!c) {
+    c = { jid, name: null, ts: 0, last: null, unread: 0 };
+    S.chats.set(jid, c);
+  }
+  return c;
+}
+
+function touchChat(c, m, { countUnread }) {
+  if (m.ts >= (c.ts || 0)) {
+    c.ts = m.ts;
+    c.last = { id: m.id, text: previewOf(m), fromMe: m.fromMe, status: m.status || 0, author: m.authorName || null };
+  }
+  if (countUnread) c.unread = (c.unread || 0) + 1;
+}
+
+const viewingChat = (jid) => S.open === jid && document.visibilityState === 'visible';
+
+async function applyBatch(items) {
+  let last = S.seq;
+  const touched = new Set();
+  const autoDl = [];
+  await db.tx(['msgs', 'chats'], 'readwrite', async ({ msgs, chats }) => {
+    for (const ev of items) {
+      if (!(ev.seq > last)) continue;
+      last = ev.seq;
+      if (ev.t === 'name') {
+        const c = chatOf(ev.jid);
+        c.name = ev.name;
+        chats.put(c);
+        touched.add(ev.jid);
+      } else if (ev.t === 'ack') {
+        const k = `${ev.chat}|${ev.id}`;
+        const m = S.thread.get(k) || (await P(msgs.get(k)));
+        if (!m) {
+          S.pendingAck.set(k, Math.max(ev.s, S.pendingAck.get(k) || 0));
+          continue;
+        }
+        if ((m.status || 0) >= ev.s) continue;
+        m.status = ev.s;
+        msgs.put(m);
+        if (S.open === m.chat) S.thread.set(k, m);
+        const c = S.chats.get(m.chat);
+        if (c?.last?.id === m.id) {
+          c.last.status = ev.s;
+          chats.put(c);
+        }
+        touched.add(m.chat);
+      } else if (ev.t === 'msg') {
+        const m = ev.m;
+        if (m.type === 'reaction' || m.type === 'revoke') {
+          const k = `${m.chat}|${m.target}`;
+          const t = S.thread.get(k) || (await P(msgs.get(k)));
+          if (!t) continue;
+          if (m.type === 'reaction') {
+            t.reacts = { ...(t.reacts || {}) };
+            const who = m.fromMe ? 'me' : m.author || m.chat;
+            if (m.emoji) t.reacts[who] = m.emoji;
+            else delete t.reacts[who];
+          } else {
+            Object.assign(t, { deleted: true, text: '', caption: '', media: false });
+            if (S.urls.has(k)) URL.revokeObjectURL(S.urls.get(k)), S.urls.delete(k);
+            const c = S.chats.get(t.chat);
+            if (c?.last?.id === t.id) {
+              c.last.text = previewOf(t);
+              chats.put(c);
+            }
+          }
+          msgs.put(t);
+          if (S.open === t.chat) S.thread.set(k, t);
+          touched.add(t.chat);
+          continue;
+        }
+        const k = `${m.chat}|${m.id}`;
+        if (S.thread.has(k) || (await P(msgs.count(k)))) continue;
+        const rec = { ...m, k, status: m.fromMe ? Math.max(1, S.pendingAck.get(k) || 0) : 0, rd: !!ev.history || m.fromMe };
+        S.pendingAck.delete(k);
+        msgs.put(rec);
+        const c = chatOf(m.chat);
+        touchChat(c, rec, { countUnread: !m.fromMe && !ev.history && !viewingChat(m.chat) });
+        if (!m.fromMe && !c.name && m.authorName && !m.author) c.name = m.authorName;
+        chats.put(c);
+        if (S.open === m.chat) S.thread.set(k, rec);
+        touched.add(m.chat);
+        if (!ev.history && rec.media && ['image', 'ptt', 'audio', 'sticker'].includes(rec.type)) autoDl.push(rec);
+      }
+    }
+  });
+  S.seq = last;
+  await db.setKv('seq', last);
+  wsSend({ t: 'ackq', upTo: last });
+  if (S.open && touched.has(S.open)) markRead();
+  render();
+  badge();
+  for (const m of autoDl) loadMedia(m).catch(() => {});
+}
+
+async function onSent({ temp, id, ts, chat }) {
+  await dropOutbox(temp);
+  const tk = `${chat}|${temp}`;
+  const k = `${chat}|${id}`;
+  const old = S.thread.get(tk) || (await db.get('msgs', tk));
+  if (!old) return;
+  const m = { ...old, k, id, ts: ts || old.ts, status: Math.max(1, S.pendingAck.get(k) || 0), temp: false };
+  S.pendingAck.delete(k);
+  await db.tx(['msgs', 'chats'], 'readwrite', async ({ msgs, chats }) => {
+    msgs.delete(tk);
+    msgs.put(m);
+    const c = chatOf(chat);
+    if (c.last?.id === temp) c.last = { ...c.last, id, status: m.status };
+    chats.put(c);
+  });
+  if (S.thread.has(tk)) {
+    S.thread.delete(tk);
+    S.thread.set(k, m);
+    S.elCache.delete(tk);
+  }
+  render();
+}
+
+async function onOpError(m) {
+  if (m.op === 'send' && m.temp) {
+    await dropOutbox(m.temp);
+    await setStatus(m.temp, -1);
+    toast(errText(m.error));
+  } else if (m.op === 'link' || m.op === 'pair') {
+    S.linking = false;
+    toast(errText(m.error));
+    render();
+  } else {
+    toast(errText(m.error));
+  }
+}
+
+function errText(e) {
+  return (
+    {
+      not_linked: 'الحساب غير مرتبط بعد',
+      not_connected: 'واتساب غير متصل حالياً — أعد المحاولة بعد قليل',
+      bad_chat: 'رقم المحادثة غير صحيح',
+      bad_text: 'الرسالة فارغة أو طويلة جداً',
+      too_large: 'الملف أكبر من 64 ميغابايت',
+      ffmpeg_missing: 'محوّل الصوت غير موجود على الخادم',
+    }[e] || `تعذّر التنفيذ (${e || 'خطأ'})`
+  );
+}
+
+async function setStatus(temp, s) {
+  for (const [k, m] of S.thread) {
+    if (m.id === temp) {
+      m.status = s;
+      await db.put('msgs', m);
+      S.elCache.delete(k);
+    }
+  }
+  render();
+}
+
+// ───────────────────────── الإرسال ─────────────────────────
+async function outbox() {
+  return db.kv('outbox', []);
+}
+async function dropOutbox(temp) {
+  const o = await outbox();
+  const n = o.filter((x) => x.temp !== temp);
+  if (n.length !== o.length) await db.setKv('outbox', n);
+}
+async function flushOutbox() {
+  for (const x of await outbox()) wsSend({ t: 'send', chat: x.chat, text: x.text, temp: x.temp, quoted: x.quoted || undefined });
+}
+
+function quoteOf(m) {
+  if (!m) return null;
+  return { id: m.id, fromMe: m.fromMe, author: m.author || undefined, text: previewOf(m).slice(0, 200) };
+}
+
+async function addLocal(m) {
+  const k = `${m.chat}|${m.id}`;
+  const rec = { ...m, k, fromMe: true, ts: Date.now(), status: 0, temp: true, rd: true };
+  const c = chatOf(m.chat);
+  touchChat(c, rec, { countUnread: false });
+  await db.tx(['msgs', 'chats'], 'readwrite', ({ msgs, chats }) => {
+    msgs.put(rec);
+    chats.put(c);
+  });
+  if (S.open === m.chat) S.thread.set(k, rec);
+  stickBottom = true;
+  render();
+  return rec;
+}
+
+async function sendText(text) {
+  const chat = S.open;
+  text = text.replace(/\s+$/, '');
+  if (!chat || !text.trim()) return;
+  const temp = `t${rid()}`;
+  const quoted = quoteOf(S.reply);
+  S.reply = null;
+  await addLocal({ id: temp, chat, type: 'text', text, quoted: quoted?.id || null });
+  const o = await outbox();
+  o.push({ temp, chat, text, quoted });
+  await db.setKv('outbox', o);
+  wsSend({ t: 'send', chat, text, temp, quoted: quoted || undefined });
+}
+
+async function sendFile(type, blob, { caption = '', name = '', seconds = 0 } = {}) {
+  const chat = S.open;
+  if (!chat) return;
+  if (blob.size > 64 * 1024 * 1024) return toast('الملف أكبر من 64 ميغابايت');
+  const temp = `t${rid()}`;
+  const mime = blob.type || 'application/octet-stream';
+  const tk = `${chat}|${temp}`;
+  await db.put('media', { k: tk, blob, at: Date.now() });
+  await addLocal({ id: temp, chat, type, caption, mime, media: true, fileName: name, seconds, size: blob.size });
+  await uploadFile(tk);
+}
+
+async function uploadFile(tk) {
+  const m = S.thread.get(tk) || (await db.get('msgs', tk));
+  const media = await db.get('media', tk);
+  if (!m || !media) return;
+  if (m.status === -1) {
+    m.status = 0;
+    await db.put('msgs', m);
+    S.elCache.delete(tk);
+    render();
+  }
+  try {
+    const qs = new URLSearchParams({ chat: m.chat, type: m.type, temp: m.id, caption: m.caption || '', name: m.fileName || '' });
+    const r = await api(`/api/send?${qs}`, { method: 'POST', body: media.blob, headers: { 'content-type': media.blob.type || 'application/octet-stream' } });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error);
+    const k = `${m.chat}|${j.id}`;
+    await db.put('media', { ...media, k });
+    await db.del('media', tk);
+    if (S.urls.has(tk)) S.urls.set(k, S.urls.get(tk)), S.urls.delete(tk);
+    await onSent({ temp: m.id, id: j.id, ts: j.ts, chat: m.chat });
+    mediaDone([j.id]);
+  } catch (e) {
+    if (e.message === 'bad_key') return;
+    await setStatus(m.id, -1);
+    toast(errText(e.message));
+  }
+}
+
+let doneIds = [];
+let doneT = null;
+function mediaDone(ids) {
+  doneIds.push(...ids);
+  clearTimeout(doneT);
+  doneT = setTimeout(() => {
+    const ids2 = doneIds.splice(0);
+    api('/api/media-done', { method: 'POST', body: JSON.stringify({ ids: ids2 }), headers: { 'content-type': 'application/json' } }).catch(() => doneIds.push(...ids2));
+  }, 1500);
+}
+
+/** الصور تُصغّر قبل الرفع (كما يفعل واتساب): أقصى ضلع 1600 وجودة 0.82. */
+async function shrinkImage(file) {
+  if (!/^image\/(jpeg|png|heic|heif|webp)$/i.test(file.type) || file.size < 350 * 1024) return file;
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const out = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82));
+    return out && out.size < file.size ? out : file;
+  } catch {
+    return file;
+  }
+}
+
+// ───────────────────────── الوسائط ─────────────────────────
+async function mediaUrl(m) {
+  if (S.urls.has(m.k)) return S.urls.get(m.k);
+  const rec = await db.get('media', m.k);
+  if (!rec) return null;
+  const u = URL.createObjectURL(rec.blob);
+  S.urls.set(m.k, u);
+  return u;
+}
+
+async function loadMedia(m) {
+  const have = await mediaUrl(m);
+  if (have || m.deleted || !m.media || m.temp) return have;
+  if (S.loading.has(m.k)) return null;
+  S.loading.add(m.k);
+  S.elCache.delete(m.k);
+  render();
+  try {
+    const r = await api(`/api/media?id=${encodeURIComponent(m.id)}`);
+    if (r.status === 404) {
+      m.gone = true;
+      await db.put('msgs', m);
+      return null;
+    }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    const blob = await r.blob();
+    await db.put('media', { k: m.k, blob, at: Date.now() });
+    mediaDone([m.id]);
+    return await mediaUrl(m);
+  } catch (e) {
+    if (e.message !== 'bad_key') toast(`تعذّر تنزيل الوسائط (${errText(e.message)})`);
+    return null;
+  } finally {
+    S.loading.delete(m.k);
+    S.elCache.delete(m.k);
+    render();
+  }
+}
+
+// صوت واحد يعمل في كل وقت (كما في واتساب)
+const player = { audio: new Audio(), k: null, rate: 1 };
+player.audio.preload = 'auto';
+player.audio.addEventListener('timeupdate', () => paintVoice());
+player.audio.addEventListener('ended', () => {
+  const was = player.k;
+  player.k = null;
+  paintVoice();
+  playNextVoice(was);
+});
+player.audio.addEventListener('pause', () => paintVoice());
+player.audio.addEventListener('play', () => paintVoice());
+
+async function toggleVoice(m) {
+  if (player.k === m.k) {
+    if (player.audio.paused) player.audio.play();
+    else player.audio.pause();
+    return;
+  }
+  const u = (await mediaUrl(m)) || (await loadMedia(m));
+  if (!u) return;
+  player.k = m.k;
+  player.audio.src = u;
+  player.audio.playbackRate = player.rate;
+  try {
+    await player.audio.play();
+  } catch {
+    toast('لم يبدأ التشغيل — تأكد أن زر الصامت في الآيفون مطفأ');
+  }
+}
+
+function playNextVoice(prevK) {
+  const list = sortedThread();
+  const i = list.findIndex((m) => m.k === prevK);
+  const next = list[i + 1];
+  if (next && next.type === 'ptt' && !next.fromMe) toggleVoice(next);
+}
+
+function paintVoice() {
+  for (const el of document.querySelectorAll('.voice[data-k]')) {
+    const on = el.dataset.k === player.k;
+    const playing = on && !player.audio.paused;
+    const btn = el.querySelector('.play');
+    const want = playing ? 'pause' : 'play';
+    if (btn.dataset.i !== want) {
+      btn.dataset.i = want;
+      btn.innerHTML = I[want];
+      btn.setAttribute('aria-label', playing ? 'إيقاف مؤقت' : 'تشغيل');
+    }
+    const d = player.audio.duration;
+    const p = on && d ? player.audio.currentTime / d : 0;
+    const bars = el.querySelectorAll('.track i');
+    bars.forEach((b, i) => b.classList.toggle('on', i / bars.length < p));
+    const sec = el.querySelector('.secs');
+    if (on && d) sec.textContent = secs(player.audio.currentTime || d);
+    else sec.textContent = secs(Number(el.dataset.s) || 0);
+  }
+}
+
+// ───────────────────────── تسجيل البصمة ─────────────────────────
+// MediaRecorder أولاً (AAC في الآيفون). في التطبيق المضاف للشاشة الرئيسية عطل معروف في iOS
+// يمنعه أحياناً من البدء بعد إعادة الفتح، فنسجّل احتياطياً بـ Web Audio إلى WAV والخادم يحوّل.
+class Recorder {
+  constructor() {
+    this.chunks = [];
+    this.pcm = [];
+    this.mode = null;
+    this.t0 = 0;
+    this.AC = window.AudioContext || window.webkitAudioContext;
+    this.ctx = this.AC ? new this.AC() : null; // يُنشأ داخل لمسة المستخدم (شرط iOS)
+  }
+
+  async start() {
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    this.t0 = Date.now();
+    const type = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find(
+      (t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t),
+    );
+    if (type) {
+      try {
+        this.rec = new MediaRecorder(this.stream, { mimeType: type, audioBitsPerSecond: 48000 });
+        this.type = type.split(';')[0];
+        this.rec.ondataavailable = (e) => e.data?.size && this.chunks.push(e.data);
+        this.rec.start(250);
+        this.mode = 'mr';
+        // إن لم تصل بيانات خلال ثانية ونصف ⇒ المسار الاحتياطي
+        setTimeout(() => {
+          if (this.mode === 'mr' && !this.chunks.length && this.rec.state !== 'inactive') {
+            try {
+              this.rec.stop();
+            } catch {
+              // لا شيء
+            }
+            this.rec = null;
+            this.startWav();
+          }
+        }, 1500);
+        return;
+      } catch {
+        this.rec = null;
+      }
+    }
+    this.startWav();
+  }
+
+  startWav() {
+    if (!this.ctx) throw new Error('no_audio');
+    this.mode = 'wav';
+    this.ctx.resume?.();
+    this.src = this.ctx.createMediaStreamSource(this.stream);
+    this.proc = this.ctx.createScriptProcessor(4096, 1, 1);
+    this.proc.onaudioprocess = (e) => this.pcm.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    this.src.connect(this.proc);
+    this.proc.connect(this.ctx.destination);
+  }
+
+  get seconds() {
+    return Math.round((Date.now() - this.t0) / 1000);
+  }
+
+  async stop() {
+    let blob;
+    if (this.mode === 'mr' && this.rec) {
+      await new Promise((res) => {
+        this.rec.onstop = res;
+        this.rec.stop();
+      });
+      blob = new Blob(this.chunks, { type: this.type });
+    } else if (this.mode === 'wav') {
+      blob = this.wav();
+    }
+    this.cleanup();
+    if (!blob || blob.size < 1200) throw new Error('empty');
+    return blob;
+  }
+
+  wav() {
+    const rate = this.ctx.sampleRate;
+    const target = 16000;
+    const total = this.pcm.reduce((a, b) => a + b.length, 0);
+    const ratio = rate / target;
+    const n = Math.floor(total / ratio);
+    const buf = new ArrayBuffer(44 + n * 2);
+    const v = new DataView(buf);
+    const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF');
+    v.setUint32(4, 36 + n * 2, true);
+    w(8, 'WAVEfmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, target, true);
+    v.setUint32(28, target * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    w(36, 'data');
+    v.setUint32(40, n * 2, true);
+    const flat = new Float32Array(total);
+    let o = 0;
+    for (const c of this.pcm) flat.set(c, o), (o += c.length);
+    for (let i = 0; i < n; i++) {
+      const s = Math.max(-1, Math.min(1, flat[Math.floor(i * ratio)]));
+      v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  cleanup() {
+    try {
+      this.proc?.disconnect();
+      this.src?.disconnect();
+    } catch {
+      // لا شيء
+    }
+    this.stream?.getTracks().forEach((t) => t.stop()); // ضروري في iOS حتى يعمل الميكروفون في المرة التالية
+    this.ctx?.close?.().catch(() => {});
+    this.mode = null;
+  }
+}
+
+let recorder = null;
+let recTimer = null;
+
+async function startRecording() {
+  if (recorder) return;
+  if (!navigator.mediaDevices?.getUserMedia) return toast('هذا الجهاز لا يسمح بالتسجيل هنا');
+  const r = new Recorder();
+  recorder = r;
+  try {
+    await r.start();
+  } catch (e) {
+    r.cleanup();
+    recorder = null;
+    toast(
+      e?.name === 'NotAllowedError'
+        ? 'اسمح بالميكروفون: الإعدادات ← Safari ← الميكروفون'
+        : 'الميكروفون لا يستجيب — أغلق التطبيق من مبدّل التطبيقات وافتحه من جديد (عطل معروف في iOS)',
+      5000,
+    );
+    return;
+  }
+  navigator.vibrate?.(30);
+  render();
+  recTimer = setInterval(() => {
+    const t = $('.rec .t');
+    if (t && recorder) t.textContent = secs(recorder.seconds);
+  }, 250);
+}
+
+async function stopRecording(send) {
+  const r = recorder;
+  recorder = null;
+  clearInterval(recTimer);
+  if (!r) return;
+  const seconds = r.seconds;
+  if (!send) {
+    r.cleanup();
+    render();
+    return;
+  }
+  render();
+  try {
+    const blob = await r.stop();
+    if (seconds < 1) return toast('التسجيل قصير جداً');
+    await sendFile('ptt', blob, { seconds });
+  } catch {
+    toast('لم يُسجَّل صوت — أعد المحاولة');
+  }
+}
+
+// ───────────────────────── القراءة والإشعار والشارة ─────────────────────────
+async function markRead() {
+  const jid = S.open;
+  if (!jid || document.visibilityState !== 'visible') return;
+  const items = [];
+  for (const m of S.thread.values()) {
+    if (!m.fromMe && !m.rd) {
+      items.push({ id: m.id, author: m.author || undefined });
+      m.rd = true;
+      db.put('msgs', m);
+    }
+  }
+  const c = S.chats.get(jid);
+  if (c && c.unread) {
+    c.unread = 0;
+    await db.put('chats', c);
+    badge();
+  }
+  if (items.length) wsSend({ t: 'read', chat: jid, items });
+}
+
+function badge() {
+  const n = [...S.chats.values()].reduce((a, c) => a + (c.unread ? 1 : 0), 0);
+  try {
+    if (n) navigator.setAppBadge?.(n);
+    else navigator.clearAppBadge?.();
+  } catch {
+    // غير مدعوم
+  }
+}
+
+const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+
+async function enablePush(fromTap) {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !window.Notification) {
+    if (fromTap) toast(isIOS() && !standalone() ? 'أضف التطبيق إلى الشاشة الرئيسية أولاً، ثم افتحه من أيقونته' : 'هذا المتصفح لا يدعم الإشعارات');
+    S.push = 'unsupported';
+    return render();
+  }
+  try {
+    if (fromTap && Notification.permission === 'default') await Notification.requestPermission();
+    if (Notification.permission !== 'granted') {
+      S.push = Notification.permission === 'denied' ? 'denied' : 'off';
+      if (fromTap && S.push === 'denied') toast('الإشعارات ممنوعة: الإعدادات ← الإشعارات ← رسائل المالك', 4500);
+      return render();
+    }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const { key } = await apiJson('/api/vapid');
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
+    }
+    await api('/api/push-sub', { method: 'POST', body: JSON.stringify(sub), headers: { 'content-type': 'application/json' } });
+    S.push = 'on';
+    if (fromTap) toast('تم تفعيل الإشعارات');
+  } catch (e) {
+    S.push = 'error';
+    if (fromTap) toast(`تعذّر تفعيل الإشعارات (${e.message || e})`);
+  }
+  render();
+}
+
+// ───────────────────────── نسخة الربط على الآيفون ─────────────────────────
+let backupT = null;
+function maybeBackup(rev) {
+  if (!S.st.linked || !(rev > S.backupRev)) return;
+  clearTimeout(backupT);
+  const wait = Math.max(0, 60000 - (Date.now() - S.backupAt));
+  backupT = setTimeout(async () => {
+    try {
+      const j = await apiJson('/api/state');
+      if (j.ok && j.blob) {
+        await db.setKv('session', { blob: j.blob, rev: j.rev, at: Date.now() });
+        S.backupRev = j.rev;
+        S.backupAt = Date.now();
+        render();
+      }
+    } catch {
+      // نعيد في التحديث التالي
+    }
+  }, S.backupRev ? wait : 1500);
+}
+
+async function maybeRestore() {
+  // خادم جديد فارغ (مسحت الاستضافة القرص) + عندنا نسخة ⇒ نعيدها دون ربط جديد
+  if (S.restoring || S.st.linked || S.st.rev !== 0) return;
+  const saved = await db.kv('session', null);
+  if (!saved?.blob) return;
+  S.restoring = true;
+  render();
+  try {
+    const r = await api('/api/state', { method: 'POST', body: JSON.stringify({ blob: saved.blob }), headers: { 'content-type': 'application/json' } });
+    const j = await r.json();
+    if (j.ok) toast('أُعيد الربط من النسخة المحفوظة على الآيفون');
+  } catch {
+    // يظهر زر الربط
+  } finally {
+    S.restoring = false;
+    render();
+  }
+}
+
+function onStatus(st) {
+  const was = S.st;
+  S.st = st;
+  if (st.qr) S.qr = st.qr;
+  if (st.linked) {
+    if (!was.linked && S.linking) toast('تم الربط ✓');
+    S.qr = null;
+    S.pairCode = null;
+    S.linking = false;
+    maybeBackup(st.rev);
+  } else if (st.error === 'logged_out') {
+    db.setKv('session', null);
+    S.backupRev = 0;
+  } else {
+    maybeRestore();
+  }
+  render();
+}
+
+// ───────────────────────── التنقل ─────────────────────────
+let stickBottom = true;
+
+async function openChat(jid) {
+  if (S.open !== jid) {
+    S.open = jid;
+    S.thread = new Map();
+    S.elCache = new Map();
+    S.oldest = Infinity;
+    S.hasMore = true;
+    S.reply = null;
+    stickBottom = true;
+    if (history.state?.chat !== jid) history.pushState({ chat: jid }, '');
+    await loadOlder();
+  }
+  render(true);
+  markRead();
+}
+
+function closeChat() {
+  if (recorder) stopRecording(false);
+  S.open = null;
+  S.thread = new Map();
+  S.elCache = new Map();
+  render(true);
+}
+
+async function loadOlder() {
+  const list = await db.recent(S.open, S.oldest, 60);
+  for (const m of list) S.thread.set(m.k, m);
+  if (list.length) S.oldest = list[0].ts;
+  S.hasMore = list.length === 60;
+}
+
+window.addEventListener('popstate', () => {
+  if (S.open && history.state?.chat !== S.open) closeChat();
+});
+
+document.addEventListener('visibilitychange', () => {
+  const v = document.visibilityState === 'visible';
+  wsSend({ t: 'vis', v });
+  if (v) {
+    if (!S.ws) connect();
+    markRead();
+  } else if (recorder) {
+    stopRecording(false);
+  }
+});
+
+navigator.serviceWorker?.addEventListener('message', (e) => {
+  if (e.data?.open) openChat(e.data.open);
+});
+
+// ───────────────────────── الرسم ─────────────────────────
+let raf = 0;
+let fullNext = false;
+function render(full) {
+  if (full) fullNext = true;
+  if (raf) return;
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    const f = fullNext;
+    fullNext = false;
+    draw(f);
+  });
+}
+
+let mounted = null; // 'home' | 'settings' | 'chat' | 'key' | 'install'
+function draw(full) {
+  if (!S.key) return;
+  const want = S.open ? 'chat' : S.view;
+  if (want !== mounted || full) {
+    mounted = want;
+    const keep = document.activeElement?.matches?.('textarea, input') ? document.activeElement : null;
+    if (want === 'chat') app.replaceChildren(chatScreen());
+    else app.replaceChildren(want === 'settings' ? settingsScreen() : homeScreen());
+    if (keep && want === 'chat') $('textarea')?.focus();
+  }
+  if (want === 'home') paintHome();
+  else if (want === 'settings') paintSettings();
+  else paintChat();
+}
+
+function displayName(jid) {
+  const c = S.chats.get(jid);
+  if (c?.name) return c.name;
+  if (jid === myJid()) return 'أنا';
+  return isGroup(jid) ? 'مجموعة' : fmtNum(numOf(jid));
+}
+const myJid = () => (S.st.me ? `${S.st.me}@s.whatsapp.net` : '');
+
+// صور الحسابات: تُجلب مرة كل 3 أيام وتُحفظ هنا
+const avQueue = [];
+let avBusy = 0;
+function avatarEl(jid, cls = '') {
+  const el = h('div', { class: `avatar ${cls}`, style: `background-color:${colorOf(jid)}`, 'aria-hidden': 'true' });
+  const name = S.chats.get(jid)?.name;
+  if (isGroup(jid)) el.innerHTML = I.group;
+  else if (name && /\p{L}/u.test(name[0])) el.textContent = name.trim()[0];
+  else el.innerHTML = I.person;
+  const u = S.urls.get(`av|${jid}`);
+  if (u) {
+    el.style.backgroundImage = `url("${u}")`;
+    el.textContent = '';
+  } else if (!S.loading.has(`av|${jid}`)) {
+    S.loading.add(`av|${jid}`);
+    avQueue.push(jid);
+    pumpAvatars();
+  }
+  return el;
+}
+async function pumpAvatars() {
+  while (avBusy < 3 && avQueue.length) {
+    const jid = avQueue.shift();
+    avBusy++;
+    (async () => {
+      const k = `av|${jid}`;
+      try {
+        let rec = await db.get('media', k);
+        const fresh = rec && Date.now() - rec.at < (rec.blob ? 3 : 1) * 86400000;
+        if (!fresh && S.st.connected) {
+          const r = await api(`/api/avatar?jid=${encodeURIComponent(jid)}`);
+          rec = { k, blob: r.status === 200 ? await r.blob() : null, at: Date.now() };
+          await db.put('media', rec);
+        }
+        if (rec?.blob) {
+          S.urls.set(k, URL.createObjectURL(rec.blob));
+          render();
+        }
+      } catch {
+        // بلا صورة
+      } finally {
+        avBusy--;
+        pumpAvatars();
+      }
+    })();
+  }
+}
+
+function banners() {
+  const out = [];
+  if (!navigator.onLine) out.push(h('div', { class: 'banner err' }, 'لا يوجد إنترنت — الرسائل المحفوظة متاحة للقراءة'));
+  else if (!S.wsOpen) out.push(h('div', { class: 'banner' }, h('span', { class: 'spin dark', style: 'width:16px;height:16px;border-width:2px' }), 'جارٍ الاتصال بالخادم…'));
+  else if (S.restoring) out.push(h('div', { class: 'banner' }, 'جارٍ إعادة الربط من النسخة المحفوظة…'));
+  else if (!S.st.linked) out.push(h('div', { class: 'banner' }, 'الحساب غير مرتبط', h('button', { onclick: () => go('settings') }, 'اربط الآن')));
+  else if (!S.st.connected) out.push(h('div', { class: 'banner' }, 'واتساب غير متصل — نعيد المحاولة تلقائياً'));
+  return out;
+}
+
+function go(view) {
+  S.view = view;
+  render(true);
+}
+
+function tabs() {
+  const unread = [...S.chats.values()].filter((c) => c.unread).length;
+  return h(
+    'nav',
+    { class: 'tabs', 'aria-label': 'الأقسام' },
+    h('button', { class: S.view === 'home' ? 'on' : '', onclick: () => go('home'), 'aria-current': S.view === 'home' ? 'page' : null },
+      h('span', { html: I.chats }), 'الدردشات', unread ? h('span', { class: 'dot' }, unread) : null),
+    h('button', { class: S.view === 'settings' ? 'on' : '', onclick: () => go('settings'), 'aria-current': S.view === 'settings' ? 'page' : null },
+      h('span', { html: I.gear }), 'الإعدادات', !S.st.linked && S.wsOpen ? h('span', { class: 'dot' }, '!') : null),
+  );
+}
+
+// ── الدردشات ──
+function homeScreen() {
+  const search = h('input', {
+    type: 'search', placeholder: 'بحث', value: S.q, 'aria-label': 'بحث في الدردشات',
+    oninput: (e) => { S.q = e.target.value; paintHome(); },
+  });
+  return h(
+    'div',
+    { class: 'screen home' },
+    h('header', { class: 'bar big' },
+      h('div', { class: 'row' },
+        h('h1', {}, 'الدردشات'),
+        h('div', { style: 'display:flex;gap:4px' },
+          h('button', { class: 'icon-btn', 'aria-label': 'محادثة جديدة', html: I.edit, onclick: newChatSheet }))),
+      h('label', { class: 'search' }, h('span', { html: I.search }), search),
+      h('div', { class: 'chips', role: 'tablist' },
+        ...[['all', 'الكل'], ['unread', 'غير المقروءة'], ['groups', 'المجموعات']].map(([k, t]) =>
+          h('button', { class: `chip ${S.filter === k ? 'on' : ''}`, role: 'tab', 'aria-selected': String(S.filter === k), onclick: () => { S.filter = k; render(true); } }, t)))),
+    h('div', { id: 'banners' }),
+    h('main', { class: 'list', id: 'chatlist' }),
+    tabs(),
+  );
+}
+
+function paintHome() {
+  $('#banners')?.replaceChildren(...banners());
+  const box = $('#chatlist');
+  if (!box) return;
+  const q = latinDigits(S.q.trim().toLowerCase());
+  let list = [...S.chats.values()].filter((c) => c.ts > 0);
+  if (S.filter === 'unread') list = list.filter((c) => c.unread);
+  if (S.filter === 'groups') list = list.filter((c) => isGroup(c.jid));
+  if (q) list = list.filter((c) => `${c.name || ''} ${numOf(c.jid)} ${c.last?.text || ''}`.toLowerCase().includes(q));
+  list.sort((a, b) => b.ts - a.ts);
+  if (!list.length) {
+    box.replaceChildren(
+      h('div', { class: 'empty' },
+        h('h2', {}, q || S.filter !== 'all' ? 'لا نتائج' : S.st.linked ? 'لا محادثات بعد' : 'مرحباً'),
+        h('p', {}, q || S.filter !== 'all' ? '' : S.st.linked ? 'ستظهر هنا المحادثات الجديدة فور وصولها.' : 'اربط رقم واتساب الأعمال لتبدأ.'),
+        !S.st.linked && !q ? h('button', { class: 'btn', onclick: () => go('settings') }, 'ربط الحساب') : null),
+    );
+    return;
+  }
+  box.replaceChildren(...list.slice(0, 400).map(chatRow));
+}
+
+function chatRow(c) {
+  const l = c.last || {};
+  const tick = l.fromMe ? h('span', { class: l.status >= 3 ? 'read' : '', style: `display:inline-flex;color:${l.status >= 3 ? 'var(--tick-read)' : 'var(--tick)'}`, html: l.status >= 2 ? I.ticks : l.status === 1 ? I.tick : I.clock }) : null;
+  return h(
+    'button',
+    { class: 'chat-row', onclick: () => openChat(c.jid) },
+    avatarEl(c.jid),
+    h('div', { class: 'meta' },
+      h('div', { class: 'name' }, displayName(c.jid)),
+      h('div', { class: `time ${c.unread ? 'unread' : ''}` }, c.ts ? listTime(c.ts) : ''),
+      h('div', { class: 'preview' }, tick, h('span', {}, isGroup(c.jid) && l.author && !l.fromMe ? `${l.author}: ${l.text}` : l.text || '')),
+      c.unread ? h('div', { class: 'badge' }, c.unread > 99 ? '99+' : c.unread) : h('div')),
+  );
+}
+
+function normalizePhone(raw) {
+  let d = latinDigits(raw).replace(/[^\d+]/g, '');
+  if (d.startsWith('+')) d = d.slice(1);
+  else if (d.startsWith('00')) d = d.slice(2);
+  else if (d.startsWith('0')) {
+    // رقم محلي ⇒ رمز دولة الحساب المرتبط
+    const me = S.st.me || '';
+    const cc = ['964', '966', '971', '962', '963', '961', '965', '968', '974', '973', '970', '967', '20', '90', '98', '1', '44', '49'].find((x) => me.startsWith(x));
+    if (!cc) return null;
+    d = cc + d.slice(1);
+  }
+  d = d.replace(/\D/g, '');
+  return d.length >= 8 && d.length <= 15 ? d : null;
+}
+
+function sheet(...kids) {
+  const back = h('div', { class: 'sheet-back', onclick: (e) => e.target === back && back.remove() }, h('div', { class: 'sheet', role: 'dialog' }, ...kids));
+  app.append(back);
+  return back;
+}
+
+function newChatSheet() {
+  const input = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: '+964 7xx xxx xxxx', 'aria-label': 'رقم الهاتف' });
+  const go2 = () => {
+    const d = normalizePhone(input.value);
+    if (!d) return toast('اكتب الرقم مع رمز الدولة، مثل +9647xxxxxxxxx');
+    s.remove();
+    openChat(`${d}@s.whatsapp.net`);
+  };
+  const s = sheet(
+    h('div', { style: 'padding:8px 8px 4px' }, h('b', {}, 'محادثة جديدة'), input),
+    h('button', { onclick: go2 }, 'فتح المحادثة'),
+    h('button', { onclick: () => s.remove() }, 'إلغاء'),
+  );
+  input.addEventListener('keydown', (e) => e.key === 'Enter' && go2());
+  setTimeout(() => input.focus(), 50);
+}
+
+// ── المحادثة ──
+function chatScreen() {
+  const jid = S.open;
+  const ta = h('textarea', {
+    rows: 1, placeholder: 'رسالة', 'aria-label': 'اكتب رسالة', dir: 'auto',
+    oninput: (e) => { autoGrow(e.target); paintComposer(); },
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !isIOS()) { e.preventDefault(); doSend(); }
+    },
+  });
+  const file = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, hidden: true, onchange: (e) => pickFiles(e.target) });
+  const cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: (e) => pickFiles(e.target) });
+  const docIn = h('input', { type: 'file', hidden: true, onchange: (e) => pickFiles(e.target, 'document') });
+  const scr = h('div', { class: 'screen chat-screen slide-in' },
+    h('header', { class: 'bar chat-head' },
+      h('button', { class: 'icon-btn', 'aria-label': 'رجوع', html: I.back, onclick: () => history.back() }),
+      h('div', { class: 'who' }, avatarEl(jid, 'sm'),
+        h('div', { style: 'min-width:0' }, h('b', {}, displayName(jid)), h('small', {}, isGroup(jid) ? 'مجموعة' : fmtNum(numOf(jid)))))),
+    h('main', { class: 'thread', id: 'thread', onscroll: onThreadScroll }),
+    h('div', { class: 'composer-wrap', id: 'foot' },
+      h('div', { id: 'replybar' }),
+      h('div', { class: 'composer', id: 'composer' },
+        h('button', { class: 'icon-btn', 'aria-label': 'إرفاق', html: I.plus, onclick: () => attachSheet(file, docIn) }),
+        h('div', { class: 'field' }, ta),
+        h('div', { id: 'actions', style: 'display:flex;gap:2px' })),
+      file, cam, docIn));
+  scr._cam = cam;
+  scr._ta = ta;
+  const comp = scr.querySelector('#composer');
+  comp._normal = [...comp.childNodes];
+  new ResizeObserver(() => fitBars(scr)).observe(scr.querySelector('#foot'));
+  return scr;
+}
+
+function fitBars(scr) {
+  const head = scr.querySelector('.chat-head');
+  const foot = scr.querySelector('#foot');
+  const th = scr.querySelector('#thread');
+  if (!head || !foot || !th) return;
+  const atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
+  th.style.setProperty('--head-h', `${head.offsetHeight}px`);
+  th.style.setProperty('--foot-h', `${foot.offsetHeight}px`);
+  if (atBottom) th.scrollTop = th.scrollHeight;
+}
+
+function autoGrow(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`;
+}
+
+function attachSheet(file, docIn) {
+  const s = sheet(
+    h('button', { onclick: () => { s.remove(); $('.chat-screen')._cam.click(); } }, 'الكاميرا'),
+    h('button', { onclick: () => { s.remove(); file.click(); } }, 'الصور والفيديو'),
+    h('button', { onclick: () => { s.remove(); docIn.click(); } }, 'مستند'),
+    h('button', { onclick: () => s.remove() }, 'إلغاء'),
+  );
+}
+
+async function pickFiles(input, forceType) {
+  const files = [...(input.files || [])];
+  input.value = '';
+  for (const f of files.slice(0, 10)) {
+    const type = forceType || (f.type.startsWith('image/') ? 'image' : f.type.startsWith('video/') ? 'video' : 'document');
+    if (type === 'image' || type === 'video') {
+      const ok = await previewBeforeSend(f, type);
+      if (!ok) continue;
+      const blob = type === 'image' ? await shrinkImage(f) : f;
+      await sendFile(type, blob, { caption: ok.caption });
+    } else {
+      await sendFile('document', f, { name: f.name });
+    }
+  }
+}
+
+/** معاينة قبل الإرسال مع تعليق (كما في واتساب). */
+function previewBeforeSend(file, type) {
+  return new Promise((resolve) => {
+    const u = URL.createObjectURL(file);
+    const cap = h('input', { class: 'input', placeholder: 'أضف تعليقاً…', dir: 'auto', style: 'direction:rtl;text-align:right;margin:0;flex:1' });
+    const done = (v) => {
+      URL.revokeObjectURL(u);
+      el.remove();
+      resolve(v);
+    };
+    const el = h('div', { class: 'viewer preview-send' },
+      h('header', { class: 'bar' }, h('button', { class: 'icon-btn', 'aria-label': 'إلغاء', html: I.close, onclick: () => done(null) })),
+      h('div', { class: 'body' }, type === 'image' ? h('img', { src: u, alt: '' }) : h('video', { src: u, controls: true, playsinline: true })),
+      h('div', { class: 'composer', style: 'background:#000;border:0' }, cap,
+        h('button', { class: 'send', 'aria-label': 'إرسال', html: I.send, onclick: () => done({ caption: cap.value.trim() }) })));
+    app.append(el);
+  });
+}
+
+function doSend() {
+  const ta = $('.chat-screen')?._ta;
+  if (!ta || !ta.value.trim()) return;
+  const v = ta.value;
+  ta.value = '';
+  autoGrow(ta);
+  paintComposer();
+  sendText(v);
+  ta.focus();
+}
+
+function paintComposer() {
+  const comp = $('#composer');
+  if (!comp) return;
+  const ta = $('.chat-screen')._ta;
+  if (recorder) {
+    if (!comp.classList.contains('recording')) {
+      comp.classList.add('recording');
+      comp.replaceChildren(
+        h('button', { class: 'icon-btn', 'aria-label': 'حذف التسجيل', html: I.trash, style: 'color:var(--danger)', onclick: () => stopRecording(false) }),
+        h('div', { class: 'rec' }, h('span', { class: 'dot' }), h('span', { class: 't' }, secs(recorder.seconds)), h('span', { class: 'hint' }, 'جارٍ التسجيل…')),
+        h('button', { class: 'send', 'aria-label': 'إرسال البصمة', html: I.send, onclick: () => stopRecording(true) }),
+      );
+    }
+    return;
+  }
+  if (comp.classList.contains('recording')) {
+    // انتهى التسجيل ⇒ نعيد شريط الكتابة كما كان
+    comp.classList.remove('recording');
+    comp.replaceChildren(...comp._normal);
+  }
+  const box = $('#actions');
+  if (!box) return;
+  const typing = !!ta.value.trim();
+  const sig = typing ? 'send' : 'idle';
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.replaceChildren(
+    ...(typing
+      ? [h('button', { class: 'send', 'aria-label': 'إرسال', html: I.send, onpointerdown: (e) => e.preventDefault(), onclick: doSend })]
+      : [
+        h('button', { class: 'icon-btn', 'aria-label': 'الكاميرا', html: I.camera, onclick: () => $('.chat-screen')._cam.click() }),
+        h('button', { class: 'icon-btn', 'aria-label': 'تسجيل بصمة', html: I.mic, onclick: startRecording }),
+      ]),
+  );
+}
+
+function paintReply() {
+  const box = $('#replybar');
+  if (!box) return;
+  if (!S.reply) return box.replaceChildren();
+  box.replaceChildren(
+    h('div', { class: 'reply-bar' },
+      h('div', { class: 'quote' }, h('b', { style: 'display:block;color:var(--accent-dark)' }, S.reply.fromMe ? 'أنت' : authorName(S.reply)), previewOf(S.reply)),
+      h('button', { class: 'icon-btn', 'aria-label': 'إلغاء الرد', html: I.close, onclick: () => { S.reply = null; paintReply(); } })),
+  );
+}
+
+const sortedThread = () => [...S.thread.values()].sort((a, b) => a.ts - b.ts || (a.k < b.k ? -1 : 1));
+const authorName = (m) => (m.author ? S.chats.get(m.author)?.name || m.authorName || fmtNum(numOf(m.author)) : displayName(m.chat));
+
+let loadingOlder = false;
+async function onThreadScroll(e) {
+  const th = e.target;
+  stickBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
+  if (th.scrollTop < 200 && S.hasMore && !loadingOlder) {
+    loadingOlder = true;
+    const before = th.scrollHeight;
+    await loadOlder();
+    paintChat();
+    th.scrollTop += th.scrollHeight - before;
+    loadingOlder = false;
+  }
+}
+
+function paintChat() {
+  const th = $('#thread');
+  if (!th) return;
+  paintComposer();
+  paintReply();
+  const list = sortedThread();
+  const nodes = [];
+  if (!list.length) nodes.push(h('div', { class: 'day' }, 'ابدأ المحادثة — الرسائل محفوظة على هذا الجهاز'));
+  let prev = null;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    const next = list[i + 1];
+    const newDay = !prev || dayStart(prev.ts) !== dayStart(m.ts);
+    if (newDay) nodes.push(h('div', { class: 'day' }, dayLabel(m.ts)));
+    const sameAsPrev = prev && !newDay && prev.fromMe === m.fromMe && prev.author === m.author;
+    const tail = !next || next.fromMe !== m.fromMe || next.author !== m.author || dayStart(next.ts) !== dayStart(m.ts);
+    const sig = JSON.stringify([m.status, m.deleted, m.gone, m.reacts, m.text, S.loading.has(m.k), S.urls.has(m.k), sameAsPrev, tail, m.quoted]);
+    let c = S.elCache.get(m.k);
+    if (!c || c.sig !== sig) {
+      c = { sig, el: msgEl(m, { first: !sameAsPrev, tail }) };
+      S.elCache.set(m.k, c);
+    }
+    nodes.push(c.el);
+    prev = m;
+  }
+  th.replaceChildren(...nodes);
+  paintVoice();
+  if (stickBottom) th.scrollTop = th.scrollHeight;
+}
+
+function stampEl(m) {
+  const kids = [tf.format(m.ts)];
+  if (m.fromMe) {
+    if (m.status === -1) kids.push(h('span', { class: 'fail' }, '!'));
+    else kids.push(h('span', { class: m.status >= 3 ? 'read' : '', html: m.status >= 2 ? I.ticks : m.status === 1 ? I.tick : I.clock }));
+  }
+  return h('span', { class: 'stamp' }, ...kids);
+}
+
+const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
+function textEl(text) {
+  const el = h('div', { class: 'text', dir: 'auto' });
+  for (const part of String(text || '').split(URL_RE)) {
+    if (/^https?:\/\//.test(part)) el.append(h('a', { href: part, target: '_blank', rel: 'noopener noreferrer' }, part));
+    else if (part) el.append(part);
+  }
+  return el;
+}
+
+function msgEl(m, { first, tail }) {
+  const out = m.fromMe;
+  const b = h('div', { class: `bubble ${m.deleted ? 'deleted' : ''}` });
+  if (!out && first && isGroup(m.chat) && m.author) b.append(h('div', { class: 'author', style: `color:${colorOf(m.author)}` }, authorName(m)));
+  if (m.quoted && !m.deleted) {
+    const q = S.thread.get(`${m.chat}|${m.quoted}`);
+    b.append(h('button', { class: 'quote', onclick: () => flashTo(`${m.chat}|${m.quoted}`) },
+      q ? h('b', { style: 'display:block;color:var(--accent-dark)' }, q.fromMe ? 'أنت' : authorName(q)) : null,
+      q ? previewOf(q) : 'رسالة سابقة'));
+  }
+  if (m.deleted) {
+    b.append(h('div', { class: 'text' }, m.fromMe ? '🚫 حذفتَ هذه الرسالة' : '🚫 حُذفت هذه الرسالة'));
+  } else if (m.type === 'ptt' || m.type === 'audio') {
+    b.append(voiceEl(m));
+  } else if (m.type === 'image' || m.type === 'video' || m.type === 'sticker') {
+    b.append(mediaEl(m));
+    if (m.caption) b.append(textEl(m.caption));
+  } else if (m.type === 'document') {
+    b.append(h('button', { class: 'doc', onclick: () => openDoc(m) }, h('span', { html: I.doc }), h('span', {}, m.fileName || 'ملف'),
+      S.loading.has(m.k) ? h('span', { class: 'spin dark', style: 'flex:none' }) : null));
+    if (m.caption) b.append(textEl(m.caption));
+  } else {
+    b.append(textEl(m.text));
+  }
+  b.append(stampEl(m));
+  if (m.reacts && Object.keys(m.reacts).length) b.append(h('span', { class: 'reacts' }, [...new Set(Object.values(m.reacts))].join('')));
+  if (m.fromMe && m.status === -1) b.addEventListener('click', () => retrySheet(m));
+  longPress(b, () => msgSheet(m));
+  return h('div', {
+    class: `msg ${out ? 'out' : 'in'} ${tail ? 'tail' : ''} ${first ? 'gap' : ''} ${m.reacts && Object.keys(m.reacts).length ? 'has-react' : ''}`,
+    'data-k': m.k,
+  }, b);
+}
+
+function mediaEl(m) {
+  const box = h('div', { class: `media ${m.type === 'sticker' ? 'sticker' : ''}` });
+  const u = S.urls.get(m.k);
+  if (u) {
+    if (m.type === 'video') box.append(h('video', { src: u, controls: true, playsinline: true, preload: 'metadata' }));
+    else {
+      const img = h('img', { src: u, alt: m.caption || 'صورة', loading: 'lazy', onclick: () => m.type === 'image' && viewImage(u, m.caption) });
+      img.addEventListener('load', () => stickBottom && ($('#thread').scrollTop = 1e9));
+      box.append(img);
+    }
+    return box;
+  }
+  if (m.gone) {
+    box.append(h('div', { class: 'text', style: 'padding:30px 12px;text-align:center;color:var(--muted);font-size:14px' }, 'انتهت مدة الوسائط على الخادم — افتحها من الهاتف'));
+    return box;
+  }
+  mediaUrl(m).then((x) => {
+    if (x) {
+      S.elCache.delete(m.k);
+      render();
+    }
+  });
+  box.append(
+    S.loading.has(m.k)
+      ? h('div', { class: 'dl' }, h('span', { class: 'spin' }))
+      : h('button', { class: 'dl', 'aria-label': 'تنزيل', html: I.down, onclick: () => loadMedia(m) }),
+  );
+  if (m.type === 'video' && m.seconds) box.append(h('span', { class: 'dur' }, `🎥 ${secs(m.seconds)}`));
+  return box;
+}
+
+function voiceEl(m) {
+  const n = 30;
+  const seed = hash(m.id);
+  const bars = Array.from({ length: n }, (_, i) => h('i', { style: `height:${20 + (((seed >> (i % 24)) ^ (i * 7)) % 80)}%` }));
+  const el = h('div', { class: 'voice', 'data-k': m.k, 'data-s': m.seconds || 0 },
+    h('button', { class: 'play', 'aria-label': 'تشغيل', html: S.loading.has(m.k) ? '<span class="spin dark"></span>' : I.play, onclick: () => toggleVoice(m) }),
+    h('div', { class: 'track' }, ...bars),
+    h('button', { class: 'secs', 'aria-label': 'سرعة التشغيل', onclick: (e) => {
+      e.stopPropagation();
+      player.rate = player.rate === 1 ? 1.5 : player.rate === 1.5 ? 2 : 1;
+      player.audio.playbackRate = player.rate;
+      toast(`السرعة ×${player.rate}`, 1000);
+    } }, secs(m.seconds)),
+    h('div', { class: 'mic', html: m.type === 'ptt' ? I.mic : I.doc }));
+  return el;
+}
+
+async function openDoc(m) {
+  const u = (await mediaUrl(m)) || (await loadMedia(m));
+  if (!u) return;
+  const rec = await db.get('media', m.k);
+  const f = new File([rec.blob], m.fileName || 'file', { type: m.mime || rec.blob.type });
+  if (navigator.canShare?.({ files: [f] })) navigator.share({ files: [f] }).catch(() => {});
+  else window.open(u, '_blank');
+}
+
+function viewImage(u, cap) {
+  const el = h('div', { class: 'viewer', role: 'dialog' },
+    h('header', { class: 'bar' }, h('button', { class: 'icon-btn', 'aria-label': 'إغلاق', html: I.close, onclick: () => el.remove() })),
+    h('div', { class: 'body', onclick: () => el.remove() }, h('img', { src: u, alt: cap || 'صورة' })),
+    cap ? h('div', { class: 'cap' }, cap) : null);
+  app.append(el);
+}
+
+function flashTo(k) {
+  const el = document.querySelector(`.msg[data-k="${CSS.escape(k)}"]`);
+  if (!el) return toast('الرسالة الأصلية أقدم من المعروض');
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.remove('flash');
+  void el.offsetWidth;
+  el.classList.add('flash');
+}
+
+function longPress(el, fn) {
+  let t = null;
+  let sx = 0;
+  let sy = 0;
+  el.addEventListener('pointerdown', (e) => {
+    sx = e.clientX;
+    sy = e.clientY;
+    t = setTimeout(() => {
+      t = null;
+      navigator.vibrate?.(20);
+      fn();
+    }, 450);
+  });
+  const cancel = () => t && (clearTimeout(t), (t = null));
+  el.addEventListener('pointerup', cancel);
+  el.addEventListener('pointercancel', cancel);
+  el.addEventListener('pointermove', (e) => Math.hypot(e.clientX - sx, e.clientY - sy) > 10 && cancel());
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    cancel();
+    fn();
+  });
+}
+
+function msgSheet(m) {
+  if (m.deleted) return;
+  const canReact = !m.temp && S.st.connected;
+  const s = sheet(
+    canReact ? h('div', { class: 'react-tray' }, ...['👍', '❤️', '😂', '😮', '😢', '🙏'].map((e) =>
+      h('button', { 'aria-label': `تفاعل ${e}`, onclick: () => {
+        s.remove();
+        const mine = m.reacts?.me === e;
+        wsSend({ t: 'react', chat: m.chat, target: { id: m.id, fromMe: m.fromMe, author: m.author }, emoji: mine ? '' : e });
+      } }, e))) : null,
+    !m.temp ? h('button', { onclick: () => { s.remove(); S.reply = m; paintReply(); $('.chat-screen')?._ta.focus(); } }, 'رد') : null,
+    m.text || m.caption ? h('button', { onclick: () => { s.remove(); navigator.clipboard?.writeText(m.text || m.caption).then(() => toast('نُسخ')); } }, 'نسخ') : null,
+    m.media && S.urls.has(m.k) ? h('button', { onclick: () => { s.remove(); openDoc(m); } }, 'حفظ / مشاركة') : null,
+    m.fromMe && !m.temp && Date.now() - m.ts < 2 * 86400000 && S.st.connected
+      ? h('button', { class: 'danger', onclick: () => { s.remove(); confirmSheet('حذف هذه الرسالة لدى الجميع؟', 'حذف لدى الجميع', () => wsSend({ t: 'revoke', chat: m.chat, target: { id: m.id, fromMe: true } })); } }, 'حذف لدى الجميع')
+      : null,
+    h('button', { class: 'danger', onclick: () => { s.remove(); confirmSheet('حذف الرسالة من هذا الجهاز فقط؟', 'حذف لديّ', () => deleteLocal(m)); } }, 'حذف لديّ'),
+    h('button', { onclick: () => s.remove() }, 'إلغاء'),
+  );
+}
+
+function confirmSheet(q, label, fn) {
+  const s = sheet(
+    h('div', { style: 'padding:14px 10px;text-align:center;color:var(--muted)' }, q),
+    h('button', { class: 'danger', onclick: () => { s.remove(); fn(); } }, label),
+    h('button', { onclick: () => s.remove() }, 'إلغاء'),
+  );
+}
+
+async function deleteLocal(m) {
+  await db.del('msgs', m.k);
+  await db.del('media', m.k);
+  S.thread.delete(m.k);
+  S.elCache.delete(m.k);
+  if (S.urls.has(m.k)) URL.revokeObjectURL(S.urls.get(m.k)), S.urls.delete(m.k);
+  render();
+}
+
+function retrySheet(m) {
+  const s = sheet(
+    h('div', { style: 'padding:14px 10px;text-align:center;color:var(--muted)' }, 'لم تُرسل هذه الرسالة.'),
+    h('button', { onclick: async () => {
+      s.remove();
+      if (m.type === 'text') {
+        await deleteLocal(m);
+        S.open = m.chat;
+        sendText(m.text);
+      } else {
+        uploadFile(m.k);
+      }
+    } }, 'إعادة المحاولة'),
+    h('button', { class: 'danger', onclick: () => { s.remove(); deleteLocal(m); } }, 'حذف'),
+    h('button', { onclick: () => s.remove() }, 'إلغاء'),
+  );
+}
+
+// ── الإعدادات والربط ──
+function settingsScreen() {
+  return h('div', { class: 'screen' },
+    h('header', { class: 'bar big' }, h('div', { class: 'row' }, h('h1', {}, 'الإعدادات'))),
+    h('div', { id: 'banners' }),
+    h('main', { class: 'page with-tabs', id: 'settings' }),
+    tabs());
+}
+
+function paintSettings() {
+  $('#banners')?.replaceChildren(...banners());
+  const box = $('#settings');
+  if (!box) return;
+  const st = S.st;
+  const led = st.linked && st.connected ? 'on' : st.linked ? 'warn' : '';
+  const cards = [];
+  cards.push(h('section', { class: 'card' },
+    h('div', { class: 'status' }, h('span', { class: `led ${led}` }),
+      h('div', {}, h('h2', { style: 'margin:0' }, st.linked ? st.name || 'حساب مرتبط' : 'غير مرتبط'),
+        h('p', { style: 'direction:ltr;text-align:right' }, st.linked ? fmtNum(st.me) : S.wsOpen ? 'الخادم يعمل — الحساب غير مرتبط' : 'لا اتصال بالخادم'))),
+    st.linked ? h('p', {}, st.connected ? 'متصل بواتساب ويستقبل الرسائل.' : 'غير متصل لحظياً — يعيد الاتصال تلقائياً.') : null));
+
+  if (!st.linked) {
+    const steps = h('ol', {},
+      h('li', {}, 'على الهاتف الذي فيه الرقم: افتح واتساب للأعمال.'),
+      h('li', {}, 'الإعدادات ← الأجهزة المرتبطة ← ربط جهاز.'),
+      h('li', {}, 'وجّه كاميرا الهاتف نحو الرمز الظاهر هنا.'));
+    const qr = h('div', { class: 'qr', 'aria-label': 'رمز QR للربط' });
+    if (S.qr) {
+      const doc = new DOMParser().parseFromString(S.qr, 'image/svg+xml');
+      const root = doc.documentElement;
+      if (root?.nodeName === 'svg') qr.append(document.importNode(root, true));
+    } else {
+      qr.append(h('span', { class: 'spin dark' }));
+    }
+    const phone = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: 'رقم الحساب مع رمز الدولة', 'aria-label': 'رقم الحساب' });
+    cards.push(h('section', { class: 'card' },
+      h('h2', {}, 'ربط رقم واتساب الأعمال'),
+      h('p', {}, 'يصبح هذا التطبيق «جهازاً مرتبطاً» مثل واتساب ويب. يبقى الهاتف هو الجهاز الأساسي للرقم.'),
+      steps,
+      S.linking || S.qr
+        ? qr
+        : h('button', { class: 'btn block', disabled: !S.wsOpen, onclick: () => { S.linking = true; S.qr = null; S.pairCode = null; wsSend({ t: 'link' }); render(); } }, 'إظهار رمز الربط'),
+      S.qr ? h('p', { style: 'text-align:center' }, 'الرمز يتجدد تلقائياً كل بضع ثوانٍ') : null,
+      h('details', { style: 'margin-top:12px' },
+        h('summary', { style: 'color:var(--accent-dark);font-weight:600' }, 'الربط برقم الهاتف بدل المسح'),
+        h('p', {}, 'مفيد إن كان الهاتف بعيداً عن الآيفون. يظهر رمز من 8 خانات تكتبه في إشعار واتساب على الهاتف.'),
+        phone,
+        h('button', { class: 'btn ghost block', disabled: !S.wsOpen, onclick: () => {
+          const d = normalizePhone(phone.value.startsWith('0') && !phone.value.startsWith('00') ? `+${phone.value.slice(1)}` : phone.value);
+          if (!d) return toast('اكتب الرقم مع رمز الدولة');
+          S.pairCode = null;
+          S.linking = true;
+          wsSend({ t: 'pair', phone: d });
+          toast('جارٍ طلب الرمز…');
+        } }, 'طلب رمز الربط'),
+        S.pairCode ? h('div', { class: 'code' }, S.pairCode.replace(/(.{4})(?=.)/, '$1-')) : null)));
+  }
+
+  const pushTxt = { on: 'مفعّلة على هذا الجهاز ✓', off: 'غير مفعّلة', denied: 'ممنوعة من إعدادات الآيفون', unsupported: 'تحتاج إضافة التطبيق إلى الشاشة الرئيسية', error: 'تعذّر التفعيل' }[S.push] || '';
+  cards.push(h('section', { class: 'card' },
+    h('h2', {}, 'الإشعارات'),
+    h('p', {}, pushTxt),
+    S.push !== 'on' ? h('button', { class: 'btn block', onclick: () => enablePush(true) }, 'تفعيل الإشعارات') : null));
+
+  const kvs = h('div', {});
+  cards.push(h('section', { class: 'card' }, h('h2', {}, 'التخزين على هذا الجهاز'), kvs,
+    h('button', { class: 'btn ghost block', onclick: async () => {
+      const ok = await navigator.storage?.persist?.();
+      toast(ok ? 'البيانات محمية من الحذف التلقائي' : 'النظام لم يوافق — البيانات تبقى ما دام التطبيق على الشاشة الرئيسية');
+    } }, 'حماية البيانات من الحذف التلقائي')));
+  fillStorage(kvs);
+
+  if (st.linked) {
+    cards.push(h('section', { class: 'card' },
+      h('h2', {}, 'نسخة الربط'),
+      h('p', {}, S.backupAt ? `محفوظة على الآيفون (${tf.format(S.backupAt)}). إن مُسح خادم الاستضافة يعيدها التطبيق دون ربط جديد.` : 'تُحفظ تلقائياً خلال دقيقة.'),
+      h('button', { class: 'btn danger block', onclick: () => confirmSheet('فك ربط هذا الجهاز من الرقم؟ تبقى المحادثات المحفوظة هنا.', 'فك الربط', async () => {
+        await db.setKv('session', null);
+        S.backupRev = 0;
+        S.backupAt = 0;
+        wsSend({ t: 'unlink' });
+      }) }, 'فك الربط')));
+  }
+
+  cards.push(h('section', { class: 'card' },
+    h('h2', {}, 'حول'),
+    h('div', { class: 'kv' }, h('span', {}, 'التطبيق'), h('span', {}, VERSION)),
+    h('div', { class: 'kv' }, h('span', {}, 'الخادم'), h('span', {}, st.v || '—')),
+    h('div', { class: 'kv' }, h('span', {}, 'من'), h('span', { style: 'direction:rtl' }, 'برنامج الناصر — حساب المالك')),
+    h('button', { class: 'btn danger block', onclick: () => confirmSheet('مسح كل المحادثات والوسائط من هذا الجهاز؟ لا يمكن التراجع.', 'مسح', wipeLocal) }, 'مسح المحادثات من هذا الجهاز')));
+  const y = box.scrollTop;
+  const typing = document.activeElement?.matches?.('#settings input, #settings textarea');
+  if (typing) return; // لا نعيد الرسم أثناء الكتابة في حقل
+  box.replaceChildren(...cards);
+  box.scrollTop = y;
+}
+
+async function fillStorage(el) {
+  const n = await db.count('msgs');
+  const est = await navigator.storage?.estimate?.().catch(() => null);
+  const persisted = await navigator.storage?.persisted?.().catch(() => false);
+  el.replaceChildren(
+    h('div', { class: 'kv' }, h('span', {}, 'الرسائل'), h('span', {}, n.toLocaleString('en'))),
+    h('div', { class: 'kv' }, h('span', {}, 'الحجم'), h('span', {}, est ? `${(est.usage / 1048576).toFixed(1)} MB` : '—')),
+    h('div', { class: 'kv' }, h('span', {}, 'محمية'), h('span', {}, persisted ? 'نعم' : 'لا')),
+  );
+}
+
+async function wipeLocal() {
+  await db.tx(['msgs', 'chats', 'media'], 'readwrite', (s) => {
+    s.msgs.clear();
+    s.chats.clear();
+    s.media.clear();
+  });
+  S.chats.clear();
+  S.thread.clear();
+  for (const u of S.urls.values()) URL.revokeObjectURL(u);
+  S.urls.clear();
+  S.elCache.clear();
+  toast('مُسحت المحادثات من هذا الجهاز');
+  render(true);
+}
+
+// ── شاشة المفتاح والتثبيت ──
+function showKeyScreen(msg) {
+  S.key = '';
+  try {
+    localStorage.removeItem('oc_key');
+  } catch {
+    // لا شيء
+  }
+  S.ws?.close();
+  mounted = 'key';
+  const input = h('input', { class: 'input', placeholder: 'مفتاح الدخول', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'مفتاح الدخول' });
+  const go2 = async () => {
+    const k = input.value.trim().replace(/^.*[#&]k=/, '');
+    if (k.length < 24) return toast('المفتاح قصير');
+    const r = await fetch('/api/vapid', { headers: { 'x-key': k }, cache: 'no-store' }).catch(() => null);
+    if (!r) return toast('لا اتصال بالخادم');
+    if (r.status === 401) return toast('المفتاح غير صحيح');
+    try {
+      localStorage.setItem('oc_key', k);
+    } catch {
+      // لا شيء
+    }
+    location.reload();
+  };
+  app.replaceChildren(h('div', { class: 'screen' },
+    h('header', { class: 'bar' }, h('h1', {}, 'رسائل المالك')),
+    h('main', { class: 'page' }, h('section', { class: 'card' },
+      h('h2', {}, 'أدخل مفتاح الدخول'),
+      h('p', {}, msg || 'افتح الرابط المرسل من برنامج الناصر، أو الصق المفتاح من شاشة «رسائل المالك» هناك.'),
+      input,
+      h('button', { class: 'btn block', onclick: go2 }, 'دخول')))));
+}
+
+function installScreen() {
+  mounted = 'install';
+  app.replaceChildren(h('div', { class: 'screen' },
+    h('header', { class: 'bar' }, h('h1', {}, 'رسائل المالك')),
+    h('main', { class: 'page' },
+      h('section', { class: 'card', style: 'text-align:center' },
+        h('img', { src: 'icon-192.png', alt: '', width: 88, height: 88, style: 'border-radius:20px;margin:6px auto 10px;display:block' }),
+        h('h2', {}, 'ثبّته على الشاشة الرئيسية'),
+        h('p', {}, 'حتى تصلك الإشعارات ويعمل كتطبيق مستقل:'),
+        h('ol', { style: 'text-align:right' },
+          h('li', {}, 'اضغط زر المشاركة ', h('span', { style: 'display:inline-block;width:18px;vertical-align:middle;color:var(--accent-dark)', html: I.share }), ' أسفل Safari.'),
+          h('li', {}, 'اختر «إضافة إلى الشاشة الرئيسية».'),
+          h('li', {}, 'افتح «رسائل المالك» من أيقونتها.')),
+        h('button', { class: 'btn ghost block', onclick: () => { sessionStorage.setItem('oc_skip', '1'); start(); } }, 'المتابعة في المتصفح')))));
+}
+
+// ───────────────────────── الإقلاع ─────────────────────────
+async function start() {
+  await db.open();
+  for (const c of await db.all('chats')) S.chats.set(c.jid, c);
+  S.seq = await db.kv('seq', 0);
+  const saved = await db.kv('session', null);
+  S.backupRev = saved?.rev || 0;
+  S.backupAt = saved?.at || 0;
+  mounted = null;
+  render(true);
+  connect();
+  badge();
+  if ('Notification' in window && Notification.permission === 'granted') enablePush(false);
+  else S.push = 'Notification' in window ? (Notification.permission === 'denied' ? 'denied' : 'off') : 'unsupported';
+  const want = new URLSearchParams(location.search).get('chat');
+  if (want) openChat(want);
+}
+
+async function boot() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
+  S.key = readKey();
+  if (!S.key) return showKeyScreen();
+  if (isIOS() && !standalone() && !sessionStorage.getItem('oc_skip')) return installScreen();
+  try {
+    await start();
+  } catch (e) {
+    app.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'هنا وقع خطأ'), h('p', {}, String(e?.message || e))));
+  }
+}
+
+window.addEventListener('online', () => render());
+window.addEventListener('offline', () => render());
+boot();

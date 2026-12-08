@@ -1,0 +1,895 @@
+// رسائل المالك — المحرك (برنامج الناصر، ميزة حساب المالك)
+//
+// يرتبط برقم واتساب كـ«جهاز مرتبط» (مثل واتساب ويب)، ويمرّر المحادثات إلى تطبيق
+// الويب على الآيفون، ويستقبل منه ما يُرسل. يخدم تطبيق الويب نفسه من المجلد public.
+//
+//   • المحادثات تُحفظ على الآيفون. هنا فقط: طابور ما لم يستلمه الآيفون بعد (يُحذف
+//     بعد الاستلام)، ومراجع الوسائط حتى تُنزّل (14 يوماً على الأكثر). كلها مشفّرة.
+//   • جلسة الربط مشفّرة (AES-256-GCM من ACCESS_KEY)، ونسخة منها عند الآيفون: إن
+//     مُسح قرص الاستضافة المجانية يعيدها الآيفون فلا يلزم ربط جديد.
+//   • كل طلب يحمل ACCESS_KEY. لا شيء يُخدم بلا مفتاح إلا ملفات الواجهة و/ping.
+//   • الإشعارات Web Push (iOS 16.4+ للتطبيق المضاف إلى الشاشة الرئيسية).
+//   • البصمة: الآيفون يسجّل AAC ⇒ تُحوَّل إلى OGG/Opus (بصمة واتساب)، والواردة
+//     OGG/Opus ⇒ AAC ليشغّلها الآيفون. ffmpeg من ffmpeg-static.
+//
+// المتغيرات: ACCESS_KEY (إلزامي، 24+ حرفاً)، PORT (8080)، HOST (0.0.0.0)، STATE_DIR (./data)
+
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import webpush from 'web-push';
+import { WebSocketServer } from 'ws';
+import ffmpegPath from 'ffmpeg-static';
+import makeWASocket, {
+  BufferJSON,
+  DisconnectReason,
+  downloadMediaMessage,
+  fetchLatestBaileysVersion,
+  getContentType,
+  initAuthCreds,
+  jidNormalizedUser,
+  normalizeMessageContent,
+  proto,
+} from 'baileys';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// .env بجانب الخادم (اختياري): KEY=VALUE
+try {
+  for (const line of fs.readFileSync(path.join(HERE, '.env'), 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+} catch {
+  // المتغيرات من المنصة
+}
+
+const VERSION = '1.0.0';
+const HOST = process.env.HOST || '0.0.0.0';
+const PORT = Number(process.env.PORT || 8080);
+const ACCESS_KEY = (process.env.ACCESS_KEY || '').trim();
+const STATE_DIR = process.env.STATE_DIR || path.join(HERE, 'data');
+const PUBLIC_DIR = path.join(HERE, 'public');
+const MAX_UPLOAD = 64 * 1024 * 1024;
+const QUEUE_MAX = 20000;
+const MEDIA_DAYS = 14;
+const HISTORY_PER_CHAT = 40;
+const HISTORY_MAX = 4000;
+
+if (ACCESS_KEY.length < 24) {
+  console.error('ACCESS_KEY مطلوب (24 حرفاً على الأقل) — انسخه من شاشة «رسائل المالك» في برنامج الناصر');
+  process.exit(1);
+}
+fs.mkdirSync(STATE_DIR, { recursive: true });
+
+// ─────────────────────────── التشفير والملفات ───────────────────────────
+const encKey = crypto.createHash('sha256').update(`alnaser-owner-chat:${ACCESS_KEY}`).digest();
+
+function encrypt(obj) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', encKey, iv);
+  const data = Buffer.concat([c.update(JSON.stringify(obj, BufferJSON.replacer), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), data]).toString('base64');
+}
+
+function decrypt(b64) {
+  const buf = Buffer.from(b64, 'base64');
+  const d = crypto.createDecipheriv('aes-256-gcm', encKey, buf.subarray(0, 12));
+  d.setAuthTag(buf.subarray(12, 28));
+  return JSON.parse(Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8'), BufferJSON.reviver);
+}
+
+const file = (n) => path.join(STATE_DIR, n);
+const timers = {};
+function saveLater(name, get, ms = 400) {
+  clearTimeout(timers[name]);
+  timers[name] = setTimeout(() => {
+    try {
+      const v = get();
+      if (v == null) {
+        fs.rmSync(file(name), { force: true });
+      } else {
+        fs.writeFileSync(`${file(name)}.tmp`, encrypt(v));
+        fs.renameSync(`${file(name)}.tmp`, file(name));
+      }
+    } catch (e) {
+      console.error(`تعذّر حفظ ${name}:`, e.message);
+    }
+  }, ms);
+}
+function load(name, fallback) {
+  try {
+    if (fs.existsSync(file(name))) return decrypt(fs.readFileSync(file(name), 'utf8'));
+  } catch (e) {
+    console.error(`تعذّر قراءة ${name} (مفتاح مختلف؟):`, e.message);
+  }
+  return fallback;
+}
+
+// ─────────────────────────── الحالة ───────────────────────────
+let store = null; // جلسة واتساب { creds, keys }
+let rev = 0;
+let sock = null;
+let connected = false;
+let qrSvg = null;
+let lastError = null;
+let reconnectTimer = null;
+
+const q = load('queue.enc', { seq: 0, items: [] }); // طابور ما لم يستلمه الآيفون
+const media = load('media.enc', {}); // id ⇒ { m: WAMessage, at }
+const names = load('names.enc', {}); // jid ⇒ name
+let subs = load('push.enc', []); // اشتراكات الإشعارات
+const vapid = load('vapid.enc', null) || webpush.generateVAPIDKeys();
+saveLater('vapid.enc', () => vapid, 10);
+webpush.setVapidDetails('mailto:owner@alnaser.local', vapid.publicKey, vapid.privateKey);
+
+const linked = () => !!store?.creds?.me;
+const myJid = () => (store?.creds?.me?.id ? jidNormalizedUser(store.creds.me.id) : null);
+const myNumber = () => (myJid() || '').split('@')[0] || null;
+
+function sessionChanged() {
+  rev++;
+  saveLater('session.enc', () => (store ? { rev, store } : null), 300);
+  revBroadcastLater();
+}
+
+let revTimer = null;
+function revBroadcastLater() {
+  clearTimeout(revTimer);
+  revTimer = setTimeout(() => broadcast({ t: 'rev', rev }), 5000);
+}
+
+function authState() {
+  return {
+    creds: store.creds,
+    keys: {
+      get: async (type, ids) => {
+        const bucket = store.keys[type] || {};
+        const out = {};
+        for (const id of ids) {
+          let v = bucket[id];
+          if (type === 'app-state-sync-key' && v) v = proto.Message.AppStateSyncKeyData.fromObject(v);
+          out[id] = v;
+        }
+        return out;
+      },
+      set: async (data) => {
+        for (const type in data) {
+          store.keys[type] = store.keys[type] || {};
+          for (const id in data[type]) {
+            const v = data[type][id];
+            if (v) store.keys[type][id] = v;
+            else delete store.keys[type][id];
+          }
+        }
+        sessionChanged();
+      },
+    },
+  };
+}
+
+// ─────────────────────────── العملاء (الآيفون) ───────────────────────────
+const clients = new Set(); // { ws, visible }
+
+function send(ws, obj) {
+  if (ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+function broadcast(obj) {
+  for (const c of clients) send(c.ws, obj);
+}
+const anyVisible = () => [...clients].some((c) => c.visible);
+
+/** حدث يُحفظ في الطابور حتى يؤكد الآيفون استلامه. */
+function enqueue(ev) {
+  const item = { ...ev, seq: ++q.seq };
+  q.items.push(item);
+  if (q.items.length > QUEUE_MAX) q.items.splice(0, q.items.length - QUEUE_MAX);
+  saveLater('queue.enc', () => q);
+  broadcast(item);
+}
+
+function status() {
+  return {
+    t: 'status',
+    v: VERSION,
+    linked: linked(),
+    connected,
+    me: myNumber(),
+    name: store?.creds?.me?.name || null,
+    qr: linked() ? null : qrSvg,
+    error: lastError,
+    rev,
+  };
+}
+const pushStatus = () => broadcast(status());
+
+// ─────────────────────────── تحويل الرسائل ───────────────────────────
+function chatOf(m) {
+  const j = m?.key?.remoteJid;
+  if (!j || j === 'status@broadcast' || j.endsWith('@broadcast') || j.endsWith('@newsletter')) return null;
+  return jidNormalizedUser(j);
+}
+
+function setName(jid, name) {
+  if (!jid || !name || names[jid] === name) return;
+  names[jid] = String(name).slice(0, 80);
+  saveLater('names.enc', () => names, 2000);
+  enqueue({ t: 'name', jid, name: names[jid] });
+}
+
+/** رسالة واتساب ⇒ شكل مختصر للآيفون. null ⇒ لا تُعرض. */
+function toLite(m) {
+  const chat = chatOf(m);
+  if (!chat) return null;
+  const c = normalizeMessageContent(m.message);
+  if (!c) return null;
+  const type = getContentType(c);
+  const body = c[type] || {};
+  const base = {
+    id: m.key.id,
+    chat,
+    fromMe: !!m.key.fromMe,
+    ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(),
+    author: chat.endsWith('@g.us') ? jidNormalizedUser(m.key.participant || '') : null,
+    authorName: m.pushName || null,
+    quoted: body?.contextInfo?.stanzaId || null,
+  };
+  switch (type) {
+    case 'conversation':
+      return { ...base, type: 'text', text: c.conversation };
+    case 'extendedTextMessage':
+      return { ...base, type: 'text', text: body.text || '' };
+    case 'imageMessage':
+      return { ...base, type: 'image', caption: body.caption || '', mime: body.mimetype, media: true, w: body.width, h: body.height };
+    case 'videoMessage':
+      return { ...base, type: 'video', caption: body.caption || '', mime: body.mimetype, media: true, seconds: body.seconds };
+    case 'audioMessage':
+      return { ...base, type: body.ptt ? 'ptt' : 'audio', mime: 'audio/mp4', media: true, seconds: body.seconds };
+    case 'stickerMessage':
+      return { ...base, type: 'sticker', mime: body.mimetype || 'image/webp', media: true };
+    case 'documentMessage':
+    case 'documentWithCaptionMessage': {
+      const d = type === 'documentMessage' ? body : body?.message?.documentMessage || {};
+      return { ...base, type: 'document', fileName: d.fileName || 'ملف', mime: d.mimetype, caption: d.caption || '', media: true, size: Number(d.fileLength || 0) };
+    }
+    case 'reactionMessage':
+      return { ...base, type: 'reaction', target: body.key?.id, emoji: body.text || '' };
+    case 'protocolMessage':
+      if (body.type === 0 && body.key?.id) return { ...base, type: 'revoke', target: body.key.id }; // REVOKE
+      return null;
+    case 'locationMessage':
+      return { ...base, type: 'text', text: `📍 موقع: https://maps.google.com/?q=${body.degreesLatitude},${body.degreesLongitude}` };
+    case 'contactMessage':
+      return { ...base, type: 'text', text: `👤 ${body.displayName || 'جهة اتصال'}` };
+    case 'senderKeyDistributionMessage':
+    case 'messageContextInfo':
+      return null;
+    default:
+      return { ...base, type: 'text', text: '⚠️ نوع رسالة لا يُعرض هنا — افتحها من الهاتف' };
+  }
+}
+
+function rememberMedia(m, lite) {
+  if (!lite?.media) return;
+  media[lite.id] = { m, at: Date.now() };
+  const cut = Date.now() - MEDIA_DAYS * 86400000;
+  for (const [k, v] of Object.entries(media)) if (v.at < cut) delete media[k];
+  saveLater('media.enc', () => media, 1500);
+}
+
+const recentlySent = new Map(); // id ⇒ وقت (لا يتكرر صدى ما أرسله الآيفون)
+const byTemp = new Map(); // temp ⇒ { at, p } — إعادة الإرسال بعد انقطاع لا تكرر الرسالة
+
+/** ينفّذ الإرسال مرة واحدة لكل temp: إن أعاد الآيفون الطلب بعد انقطاع يأخذ النتيجة نفسها. */
+function once(temp, fn) {
+  if (!temp) return fn();
+  const hit = byTemp.get(temp);
+  if (hit) return hit.p;
+  const p = fn();
+  byTemp.set(temp, { at: Date.now(), p });
+  p.catch(() => byTemp.delete(temp));
+  return p;
+}
+
+async function notify(lite) {
+  if (lite.fromMe || anyVisible() || !subs.length) return;
+  const who = names[lite.chat] || (lite.chat.endsWith('@g.us') ? 'مجموعة' : `+${lite.chat.split('@')[0]}`);
+  const preview =
+    lite.type === 'text'
+      ? lite.text
+      : { image: '📷 صورة', video: '🎥 فيديو', ptt: '🎤 بصمة صوتية', audio: '🎵 صوت', sticker: 'ملصق', document: `📄 ${lite.fileName}` }[lite.type] || 'رسالة';
+  const title = lite.author && lite.authorName ? `${who} — ${lite.authorName}` : who;
+  const payload = JSON.stringify({ title, body: String(preview || '').slice(0, 180), chat: lite.chat });
+  const keep = [];
+  for (const s of subs) {
+    try {
+      await webpush.sendNotification(s, payload, { TTL: 86400, urgency: 'high' });
+      keep.push(s);
+    } catch (e) {
+      if (e.statusCode !== 404 && e.statusCode !== 410) keep.push(s); // منتهٍ ⇒ يُحذف
+    }
+  }
+  if (keep.length !== subs.length) {
+    subs = keep;
+    saveLater('push.enc', () => subs);
+  }
+}
+
+function handleMessage(m, { history = false } = {}) {
+  const lite = toLite(m);
+  if (!lite) return null;
+  if (!history && lite.fromMe && recentlySent.has(lite.id)) return null; // أرسله الآيفون نفسه
+  if (!lite.fromMe && lite.authorName && !lite.author) setName(lite.chat, lite.authorName);
+  rememberMedia(m, lite);
+  enqueue({ t: 'msg', m: lite, history });
+  if (!history && !lite.fromMe && lite.type !== 'reaction' && lite.type !== 'revoke') notify(lite).catch(() => {});
+  return lite;
+}
+
+// ─────────────────────────── الاتصال بواتساب ───────────────────────────
+async function connect() {
+  if (!store || sock) return;
+  qrSvg = null;
+  let version;
+  try {
+    ({ version } = await fetchLatestBaileysVersion());
+  } catch {
+    // الإصدار المضمّن
+  }
+  const s = makeWASocket({
+    auth: authState(),
+    version,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+    browser: ['Alnaser Owner', 'Safari', VERSION],
+    markOnlineOnConnect: false,
+    emitOwnEvents: false, // ما يُرسل من هنا يصل الآيفون بردّ مباشر، لا كحدث مكرر
+    syncFullHistory: false,
+    generateHighQualityLinkPreview: false,
+    getMessage: async () => undefined,
+  });
+  sock = s;
+  s.ev.on('creds.update', () => sessionChanged());
+  s.ev.on('connection.update', async (u) => {
+    if (sock !== s) return;
+    if (u.qr) {
+      try {
+        qrSvg = await QRCode.toString(u.qr, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+      } catch {
+        qrSvg = null;
+      }
+      pushStatus();
+    }
+    if (u.connection === 'open') {
+      connected = true;
+      lastError = null;
+      qrSvg = null;
+      if (store?.creds?.me?.name && myJid()) setName(myJid(), store.creds.me.name);
+      console.log(`متصل بواتساب: ${myNumber()}`);
+      pushStatus();
+    }
+    if (u.connection === 'close') {
+      connected = false;
+      sock = null;
+      const code = u.lastDisconnect?.error?.output?.statusCode;
+      if (code === DisconnectReason.loggedOut) {
+        console.log('فُكّ الربط من الهاتف — الجلسة حُذفت');
+        store = null;
+        lastError = 'logged_out';
+        sessionChanged();
+      } else if (linked() || code === DisconnectReason.restartRequired) {
+        lastError = code === DisconnectReason.restartRequired ? null : `closed_${code ?? 'unknown'}`;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => connect().catch(() => {}), code === DisconnectReason.restartRequired ? 200 : 3000);
+      } else {
+        lastError = 'qr_timeout';
+      }
+      pushStatus();
+    }
+  });
+
+  s.ev.on('messages.upsert', ({ messages, type }) => {
+    for (const m of messages) handleMessage(m, { history: type !== 'notify' && type !== 'append' });
+  });
+
+  s.ev.on('messages.update', (updates) => {
+    for (const { key, update } of updates) {
+      const chat = key?.remoteJid ? jidNormalizedUser(key.remoteJid) : null;
+      if (!chat) continue;
+      if (update.status != null) {
+        // 2 خادم ✓، 3 وصل ✓✓، 4/5 قُرئ ✓✓ أزرق
+        const st = update.status >= 4 ? 3 : update.status === 3 ? 2 : update.status === 2 ? 1 : 0;
+        if (st) enqueue({ t: 'ack', id: key.id, chat, s: st });
+      }
+      if (update.message === null || update.messageStubType === 1) enqueue({ t: 'msg', m: { id: `rv_${key.id}`, chat, type: 'revoke', target: key.id, fromMe: !!key.fromMe, ts: Date.now() } });
+    }
+  });
+
+  s.ev.on('message-receipt.update', (rs) => {
+    for (const r of rs) {
+      const chat = r.key?.remoteJid ? jidNormalizedUser(r.key.remoteJid) : null;
+      if (!chat || !r.key.fromMe) continue;
+      const st = r.receipt?.readTimestamp || r.receipt?.playedTimestamp ? 3 : r.receipt?.receiptTimestamp ? 2 : 0;
+      if (st) enqueue({ t: 'ack', id: r.key.id, chat, s: st });
+    }
+  });
+
+  s.ev.on('contacts.upsert', (cs) => {
+    for (const c of cs) setName(jidNormalizedUser(c.id), c.name || c.notify || c.verifiedName);
+  });
+  s.ev.on('contacts.update', (cs) => {
+    for (const c of cs) if (c.id) setName(jidNormalizedUser(c.id), c.name || c.notify || c.verifiedName);
+  });
+  s.ev.on('chats.upsert', (cs) => {
+    for (const c of cs) if (c.id && c.name) setName(jidNormalizedUser(c.id), c.name);
+  });
+  s.ev.on('groups.upsert', (gs) => {
+    for (const g of gs) setName(g.id, g.subject);
+  });
+  s.ev.on('groups.update', (gs) => {
+    for (const g of gs) if (g.subject) setName(g.id, g.subject);
+  });
+
+  // المحادثات الحديثة عند الربط (كما يظهر واتساب ويب): آخر 40 رسالة لكل محادثة
+  s.ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
+    for (const c of contacts || []) setName(jidNormalizedUser(c.id), c.name || c.notify || c.verifiedName);
+    for (const c of chats || []) if (c.id && c.name) setName(jidNormalizedUser(c.id), c.name);
+    const perChat = {};
+    const sorted = [...(messages || [])].sort((a, b) => Number(b.messageTimestamp || 0) - Number(a.messageTimestamp || 0));
+    let n = 0;
+    for (const m of sorted) {
+      const chat = chatOf(m);
+      if (!chat) continue;
+      perChat[chat] = (perChat[chat] || 0) + 1;
+      if (perChat[chat] > HISTORY_PER_CHAT || n >= HISTORY_MAX) continue;
+      if (handleMessage(m, { history: true })) n++;
+    }
+  });
+}
+
+async function closeSocket() {
+  const s = sock;
+  sock = null;
+  connected = false;
+  clearTimeout(reconnectTimer);
+  if (s) {
+    try {
+      s.end(undefined);
+    } catch {
+      // مغلق أصلاً
+    }
+  }
+}
+
+async function startLink() {
+  await closeSocket();
+  store = { creds: initAuthCreds(), keys: {} };
+  lastError = null;
+  sessionChanged();
+  await connect();
+}
+
+async function waitFor(check, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return true;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return check();
+}
+
+async function pairCode(phone) {
+  await startLink();
+  await waitFor(() => !!qrSvg, 10000);
+  if (!sock) throw new Error(lastError || 'socket_closed');
+  return sock.requestPairingCode(phone);
+}
+
+async function unlink() {
+  const s = sock;
+  if (s && linked()) {
+    try {
+      await s.logout('owner');
+    } catch {
+      // نحذف محلياً على أي حال
+    }
+  }
+  await closeSocket();
+  store = null;
+  lastError = null;
+  q.items = [];
+  for (const k of Object.keys(media)) delete media[k];
+  saveLater('queue.enc', () => q);
+  saveLater('media.enc', () => media);
+  sessionChanged();
+  pushStatus();
+}
+
+// ─────────────────────────── ffmpeg ───────────────────────────
+function ffmpeg(input, args, outExt) {
+  return new Promise((resolve, reject) => {
+    const bin = ffmpegPath || 'ffmpeg'; // إن فشل تنزيل ffmpeg-static نجرّب ffmpeg النظام
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-'));
+    const inp = path.join(dir, 'in');
+    const out = path.join(dir, `out.${outExt}`);
+    fs.writeFileSync(inp, input);
+    const p = spawn(bin, ['-y', '-loglevel', 'error', '-i', inp, ...args, out]);
+    let err = '';
+    p.stderr.on('data', (d) => (err += d));
+    const done = (e) => {
+      try {
+        if (!e) resolve(fs.readFileSync(out));
+        else reject(e);
+      } catch (x) {
+        reject(x);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    p.on('error', (e) => done(e.code === 'ENOENT' ? new Error('ffmpeg_missing') : e));
+    p.on('close', (code) => done(code === 0 ? null : new Error(`ffmpeg_${code}: ${err.slice(0, 200)}`)));
+  });
+}
+
+const toOpus = (buf) => ffmpeg(buf, ['-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k', '-f', 'ogg'], 'ogg');
+const toAac = (buf) => ffmpeg(buf, ['-vn', '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', '-f', 'mp4'], 'm4a');
+const toMp4 = (buf) =>
+  ffmpeg(buf, ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1280,iw)':-2", '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', '-f', 'mp4'], 'mp4');
+
+async function audioSeconds(buf) {
+  // مدة تقريبية من حجم OGG/Opus 32kbps (واتساب يعرضها فقط)
+  return Math.max(1, Math.round((buf.length * 8) / 32000));
+}
+
+// ─────────────────────────── الإرسال ───────────────────────────
+function toJid(chat) {
+  const c = String(chat || '');
+  if (c.includes('@')) return jidNormalizedUser(c);
+  const d = c.replace(/\D/g, '');
+  return d.length >= 8 ? `${d}@s.whatsapp.net` : null;
+}
+
+async function ensureConnected() {
+  if (!linked()) throw new Error('not_linked');
+  if (!sock) await connect();
+  if (!(await waitFor(() => connected, 30000))) throw new Error('not_connected');
+}
+
+/** الرد على رسالة: يكفي واتساب مفتاحها ونصها المختصر. */
+function quotedFor(jid, qt) {
+  if (!qt?.id) return undefined;
+  const ref = media[qt.id]?.m;
+  if (ref) return { quoted: ref };
+  return {
+    quoted: {
+      key: { remoteJid: jid, id: String(qt.id), fromMe: !!qt.fromMe, participant: qt.author || undefined },
+      message: { conversation: String(qt.text || '').slice(0, 300) },
+    },
+  };
+}
+
+async function sendText(chat, text, quoted) {
+  const jid = toJid(chat);
+  if (!jid) throw new Error('bad_chat');
+  if (!String(text || '').trim() || String(text).length > 6000) throw new Error('bad_text');
+  await ensureConnected();
+  const m = await sock.sendMessage(jid, { text: String(text) }, quotedFor(jid, quoted));
+  recentlySent.set(m.key.id, Date.now());
+  return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid };
+}
+
+async function sendMedia(chat, type, buf, mime, caption, fileName) {
+  const jid = toJid(chat);
+  if (!jid) throw new Error('bad_chat');
+  await ensureConnected();
+  let content;
+  if (type === 'ptt') {
+    const ogg = await toOpus(buf);
+    content = { audio: ogg, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: await audioSeconds(ogg) };
+  } else if (type === 'image') {
+    content = { image: buf, caption: caption || undefined, mimetype: mime || 'image/jpeg' };
+  } else if (type === 'video') {
+    const mp4 = /mp4/i.test(mime || '') ? buf : await toMp4(buf); // mov من الآيفون ⇒ mp4 H.264
+    content = { video: mp4, caption: caption || undefined, mimetype: 'video/mp4' };
+  } else {
+    content = { document: buf, mimetype: mime || 'application/octet-stream', fileName: fileName || 'ملف', caption: caption || undefined };
+  }
+  const m = await sock.sendMessage(jid, content);
+  recentlySent.set(m.key.id, Date.now());
+  const lite = toLite(m);
+  if (lite) rememberMedia(m, lite);
+  return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid };
+}
+
+setInterval(() => {
+  const cut = Date.now() - 10 * 60000;
+  for (const [k, v] of recentlySent) if (v < cut) recentlySent.delete(k);
+  for (const [k, v] of byTemp) if (v.at < cut) byTemp.delete(k);
+}, 60000).unref();
+
+function keyOf(jid, t) {
+  return { remoteJid: jid, id: String(t?.id || ''), fromMe: !!t?.fromMe, participant: t?.author || undefined };
+}
+
+async function react(chat, target, emoji) {
+  const jid = toJid(chat);
+  if (!jid || !target?.id) throw new Error('bad_target');
+  await ensureConnected();
+  await sock.sendMessage(jid, { react: { text: String(emoji || '').slice(0, 8), key: keyOf(jid, target) } });
+}
+
+async function revokeForAll(chat, target) {
+  const jid = toJid(chat);
+  if (!jid || !target?.id || !target.fromMe) throw new Error('bad_target');
+  await ensureConnected();
+  await sock.sendMessage(jid, { delete: keyOf(jid, target) });
+}
+
+async function markRead(chat, items) {
+  if (!linked() || !sock || !Array.isArray(items) || !items.length) return;
+  const jid = jidNormalizedUser(chat);
+  const keys = items.slice(0, 200).map((x) => ({ remoteJid: jid, id: String(x.id), participant: x.author || undefined, fromMe: false }));
+  try {
+    await sock.readMessages(keys);
+  } catch {
+    // ليس مهماً
+  }
+}
+
+// ─────────────────────────── HTTP ───────────────────────────
+function authorized(req, url) {
+  const given = String(req.headers['x-key'] || url.searchParams.get('k') || '');
+  const a = Buffer.from(given);
+  const b = Buffer.from(ACCESS_KEY);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function json(res, code, obj) {
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+async function readBody(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) throw new Error('too_large');
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
+}
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+function serveStatic(url, res) {
+  let p = decodeURIComponent(url.pathname);
+  if (p === '/' || p === '') p = '/index.html';
+  const full = path.normalize(path.join(PUBLIC_DIR, p));
+  if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) return false;
+  const ext = path.extname(full);
+  res.writeHead(200, {
+    'content-type': TYPES[ext] || 'application/octet-stream',
+    'cache-control': ext === '.png' ? 'public, max-age=604800' : 'no-cache',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    ...(p === '/sw.js' ? { 'service-worker-allowed': '/' } : {}),
+  });
+  fs.createReadStream(full).pipe(res);
+  return true;
+}
+
+export const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    if (req.method === 'GET' && url.pathname === '/ping') return json(res, 200, { ok: true, app: 'owner-chat', v: VERSION });
+    if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
+      if (serveStatic(url, res)) return;
+      return json(res, 404, { ok: false });
+    }
+    if (!authorized(req, url)) return json(res, 401, { ok: false, error: 'bad_key' });
+
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'GET /api/vapid') return json(res, 200, { ok: true, key: vapid.publicKey });
+
+    if (route === 'POST /api/push-sub') {
+      const sub = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
+      if (!sub?.endpoint) return json(res, 400, { ok: false });
+      subs = [...subs.filter((s) => s.endpoint !== sub.endpoint), sub].slice(-10);
+      saveLater('push.enc', () => subs);
+      return json(res, 200, { ok: true });
+    }
+
+    if (route === 'GET /api/state') return json(res, 200, { ok: true, rev, blob: store ? encrypt({ rev, store }) : null });
+
+    if (route === 'POST /api/state') {
+      const b = JSON.parse((await readBody(req, 8 * 1024 * 1024)).toString('utf8') || '{}');
+      if (linked()) return json(res, 409, { ok: false, error: 'already_linked' });
+      let d;
+      try {
+        d = decrypt(String(b.blob || ''));
+      } catch {
+        return json(res, 400, { ok: false, error: 'bad_blob' });
+      }
+      await closeSocket();
+      store = d.store;
+      rev = Math.max(rev, Number(d.rev || 0));
+      saveLater('session.enc', () => ({ rev, store }), 10);
+      await connect();
+      await waitFor(() => connected, 20000);
+      pushStatus();
+      return json(res, 200, { ok: true, connected });
+    }
+
+    if (route === 'GET /api/media') {
+      const id = url.searchParams.get('id') || '';
+      const ref = media[id];
+      if (!ref) return json(res, 404, { ok: false, error: 'gone' });
+      await ensureConnected();
+      let buf = await downloadMediaMessage(ref.m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
+      const lite = toLite(ref.m);
+      let mime = lite?.mime || 'application/octet-stream';
+      if (lite?.type === 'ptt' || lite?.type === 'audio') {
+        buf = await toAac(buf); // OGG/Opus ⇒ AAC يشغّله الآيفون
+        mime = 'audio/mp4';
+      }
+      res.writeHead(200, { 'content-type': mime, 'content-length': buf.length, 'cache-control': 'no-store' });
+      return res.end(buf);
+    }
+
+    if (route === 'POST /api/media-done') {
+      const b = JSON.parse((await readBody(req, 64 * 1024)).toString('utf8') || '{}');
+      for (const id of b.ids || []) delete media[id];
+      saveLater('media.enc', () => media, 1500);
+      return json(res, 200, { ok: true });
+    }
+
+    if (route === 'GET /api/avatar') {
+      const jid = url.searchParams.get('jid') || '';
+      if (!linked() || !sock) { res.writeHead(204); return res.end(); }
+      try {
+        const u = await sock.profilePictureUrl(jidNormalizedUser(jid), 'image');
+        const r = await fetch(u);
+        const buf = Buffer.from(await r.arrayBuffer());
+        res.writeHead(200, { 'content-type': r.headers.get('content-type') || 'image/jpeg', 'cache-control': 'no-store' });
+        return res.end(buf);
+      } catch {
+        res.writeHead(204, { 'cache-control': 'no-store' }); // بلا صورة (ليس خطأً)
+        return res.end();
+      }
+    }
+
+    if (route === 'POST /api/send') {
+      const type = url.searchParams.get('type') || 'document';
+      const chat = url.searchParams.get('chat') || '';
+      const caption = url.searchParams.get('caption') || '';
+      const name = url.searchParams.get('name') || '';
+      const buf = await readBody(req, MAX_UPLOAD);
+      if (!buf.length) return json(res, 400, { ok: false, error: 'empty' });
+      const temp = url.searchParams.get('temp') || '';
+      const r = await once(temp, () => sendMedia(chat, type, buf, req.headers['content-type'], caption, name));
+      return json(res, 200, { ok: true, ...r });
+    }
+
+    return json(res, 404, { ok: false, error: 'not_found' });
+  } catch (e) {
+    return json(res, 500, { ok: false, error: String(e?.message || e) });
+  }
+});
+
+// ─────────────────────────── WebSocket ───────────────────────────
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname !== '/ws' || !authorized(req, url)) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    return socket.destroy();
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
+});
+
+wss.on('connection', (ws) => {
+  const c = { ws, visible: true };
+  clients.add(c);
+  send(ws, status());
+  const alive = setInterval(() => ws.readyState === 1 && ws.ping(), 25000);
+  ws.on('close', () => {
+    clearInterval(alive);
+    clients.delete(c);
+  });
+  ws.on('message', async (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    try {
+      switch (msg.t) {
+        case 'hello': {
+          // ما فات الآيفون منذ آخر استلام
+          const after = Number(msg.after || 0);
+          const pending = q.items.filter((x) => x.seq > after);
+          for (let i = 0; i < pending.length; i += 300) send(ws, { t: 'batch', items: pending.slice(i, i + 300) });
+          send(ws, { t: 'synced', seq: q.seq });
+          break;
+        }
+        case 'ackq': {
+          const upTo = Number(msg.upTo || 0);
+          const before = q.items.length;
+          q.items = q.items.filter((x) => x.seq > upTo);
+          if (q.items.length !== before) saveLater('queue.enc', () => q);
+          break;
+        }
+        case 'vis':
+          c.visible = !!msg.v;
+          break;
+        case 'link':
+          await startLink();
+          pushStatus();
+          break;
+        case 'pair': {
+          const phone = String(msg.phone || '').replace(/\D/g, '');
+          if (phone.length < 10 || phone.length > 15) return send(ws, { t: 'pair', error: 'bad_phone' });
+          const code = await pairCode(phone);
+          send(ws, { t: 'pair', code });
+          break;
+        }
+        case 'unlink':
+          await unlink();
+          break;
+        case 'send': {
+          const r = await once(msg.temp, () => sendText(msg.chat, msg.text, msg.quoted));
+          send(ws, { t: 'sent', temp: msg.temp, ...r });
+          break;
+        }
+        case 'react':
+          await react(msg.chat, msg.target, msg.emoji);
+          break;
+        case 'revoke':
+          await revokeForAll(msg.chat, msg.target);
+          break;
+        case 'read':
+          await markRead(msg.chat, msg.items);
+          break;
+        default:
+          break;
+      }
+    } catch (e) {
+      send(ws, { t: 'error', temp: msg.temp || null, op: msg.t, error: String(e?.message || e) });
+    }
+  });
+});
+
+// ─────────────────────────── الإقلاع ───────────────────────────
+{
+  const d = load('session.enc', null);
+  if (d?.store) {
+    store = d.store;
+    rev = Number(d.rev || 0);
+    console.log('جلسة محفوظة — إعادة الاتصال');
+    connect().catch((e) => console.error(e.message));
+  }
+}
+
+if (process.env.NO_LISTEN !== '1') {
+  server.on('error', (e) => {
+    console.error(e.code === 'EADDRINUSE' ? `المنفذ ${PORT} مشغول` : e.message);
+    process.exit(1);
+  });
+  server.listen(PORT, HOST, () => console.log(`رسائل المالك ${VERSION} على ${HOST}:${PORT}`));
+}

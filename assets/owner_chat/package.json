@@ -1,0 +1,22 @@
+{
+  "name": "alnaser-owner-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "رسائل المالك: رقم واتساب على الآيفون كجهاز مرتبط — المحرك + تطبيق الويب",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "baileys": "6.7.21",
+    "ffmpeg-static": "^5.2.0",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "web-push": "^3.6.7",
+    "ws": "^8.18.0"
+  }
+}

@@ -2,6 +2,7 @@
 //
 // 👑 بطاقات «ميزات المالك» في الإعدادات العامة (تظهر لحساب المالك فقط):
 //   1) المؤسسون: النقاط لكل 100,000 (الافتراضي للفواتير الجديدة) + فتح التقارير.
+//   2) رسائل المالك: رقم واتساب الأعمال على الآيفون (owner_chat/owner_chat_screen.dart).
 //   (Google Drive صار شاشة خاصة: الإعدادات ← النسخ الاحتياطي ← وجهات «رفع البيانات».)
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import '../accounting/screens/acc_ui.dart' show accRoute;
 import '../widgets/settings_kit.dart';
 import 'founder_service.dart';
 import 'founders_screen.dart';
+import 'owner_chat/owner_chat_screen.dart';
 
 String _fmtRate(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 
@@ -23,6 +25,7 @@ class OwnerSettingsCards extends StatelessWidget {
         children: [
           _OwnerBadge(),
           _FoundersCard(),
+          _OwnerChatCard(),
         ],
       );
 }
@@ -146,3 +149,34 @@ class _FoundersCardState extends State<_FoundersCard> {
 }
 
 // ═════════════════════════════ Google Drive ═════════════════════════════
+
+// ═════════════════════════════ رسائل المالك ═════════════════════════════
+
+class _OwnerChatCard extends StatelessWidget {
+  const _OwnerChatCard();
+  @override
+  Widget build(BuildContext context) => SetCard(
+        title: 'رسائل المالك',
+        subtitle: 'رقم واتساب الأعمال على الآيفون كتطبيق ثالث مستقل',
+        icon: Icons.forum_rounded,
+        color: const Color(0xFF0B6E5F),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const SizedBox(height: 8),
+          const Text(
+            'خادم صغير على استضافة مجانية + تطبيق على الشاشة الرئيسية للآيفون: رسائل وصور وفيديو وبصمات وإشعارات. '
+            'المحادثات تُحفظ على الآيفون نفسه، ولا تمر بهذا البرنامج.',
+            style: TextStyle(color: kSetMuted, height: 1.6),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0B6E5F)),
+              onPressed: () => Navigator.push(context, accRoute(const OwnerChatScreen())),
+              icon: const Icon(Icons.phone_iphone_rounded),
+              label: const Text('إعداد رسائل المالك'),
+            ),
+          ),
+        ]),
+      );
+}

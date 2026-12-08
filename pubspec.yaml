@@ -96,6 +96,8 @@ flutter:
     - assets/icon/alnasser.jpg
     - assets/web_app.zip
     - assets/wa_server/
+    - assets/owner_chat/            # 👑💬 رسائل المالك: الخادم (يُحفظ حزمةً من الإعدادات)
+    - assets/owner_chat/public/     #    وتطبيق الآيفون
     # 🔥 assets/models/ أُزيل — نموذج ONNX (481 ميجا) محذوف لتقليل حجم التطبيق.
     # أعد إضافته فقط إن أردت تفعيل طبقة فهم بنية الفاتورة (VisionService).
 
