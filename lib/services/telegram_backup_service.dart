@@ -203,6 +203,18 @@ class TelegramBackupService {
         _lastError = 'MTProto: $err';
         return TelegramSendResult.error('فشل إرسال الملف عبر MTProto', details: err);
       }
+
+      // 📏 حد Bot API: 50 ميغابايت للملف. أكبر منه يُرفض من تيليجرام في آخر الرفع — بعد
+      //    ساعات أحياناً (عبر Tor). يُرفض هنا فوراً برسالة واضحة، وباقي الوجهات تكمل.
+      const botApiLimit = 50 * 1000 * 1000;
+      final size = await file.length();
+      if (size > botApiLimit) {
+        final mb = (size / 1000000).toStringAsFixed(1);
+        _lastError = 'الملف $mb ميغابايت — أكبر من حد تيليجرام للبوت (50)';
+        return TelegramSendResult.error('النسخة أكبر من حد تيليجرام (50 ميغابايت)',
+            details: 'حجم النسخة المضغوطة $mb ميغابايت. تيليجرام يرفض ملفات البوت فوق 50 ميغابايت، '
+                'فلم يُبدأ الرفع كي لا يضيع الوقت. الوجهات الأخرى (Dropbox / Drive) تكمل.');
+      }
       
       // 🔒 تحقق كامل من شهادة الأمان (كان يُقبل أي شهادة «لتجاوز مشاكل SSL»: من يتحكم بالشبكة
       //    كان يستطيع انتحال خادم تيليجرام وقراءة توكن البوت والملفات المرسلة)
