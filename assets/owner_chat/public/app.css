@@ -347,3 +347,5 @@ button, a, .chat-row { touch-action: manipulation; }
 
 .logs { max-height: 320px; overflow: auto; margin: 8px 0; padding: 10px; border-radius: 10px; background: var(--bg); border: 0.5px solid var(--line);
   font: 11.5px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; text-align: left; }
+
+.chat-head small.live { color: var(--accent-dark); font-weight: 600; }

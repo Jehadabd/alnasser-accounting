@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -435,6 +435,31 @@ function broadcast(obj) {
 // لا يمنع الإشعار (الآيفون ينبض كل 15 ثانية ما دامت الشاشة ظاهرة).
 const anyVisible = () => [...clients].some((c) => c.visible && Date.now() - c.visAt < 35000);
 
+// ── «متصل / آخر ظهور / يكتب…» ──
+// واتساب لا يرسل حالة الآخرين لمن يظهر «غير متصل». فنظهر متصلين فقط ما دام التطبيق مفتوحاً على
+// الشاشة (كواتساب ويب)، ونعود «غير متصل» فور إغلاقه — وإلا توقفت إشعارات الهاتف نفسه.
+const presence = new Map(); // jid ⇒ { state, lastSeen, at, who }
+let meAvailable = null;
+function syncMyPresence() {
+  const want = anyVisible();
+  if (!sock || !connected || want === meAvailable) return;
+  meAvailable = want;
+  sock.sendPresenceUpdate(want ? 'available' : 'unavailable').catch(() => {});
+  if (want) for (const c of clients) if (c.watch) watchPresence(c.watch);
+}
+setInterval(syncMyPresence, 10000).unref();
+const watched = new Map(); // jid ⇒ وقت آخر اشتراك
+function watchPresence(jid) {
+  if (!jid || !sock || !connected || jid.endsWith('@g.us')) return;
+  if (Date.now() - (watched.get(jid) || 0) < 50000) return;
+  watched.set(jid, Date.now());
+  sock.presenceSubscribe(jid).catch(() => {});
+}
+function presenceOut(jid) {
+  const p = presence.get(jid);
+  return { t: 'presence', jid, state: p?.state || null, lastSeen: p?.lastSeen || null, who: p?.who || null };
+}
+
 /** حدث يُحفظ في الطابور حتى يؤكد الآيفون استلامه. */
 function enqueue(ev) {
   const item = { ...ev, seq: ++q.seq };
@@ -625,7 +650,14 @@ function slimMedia(m) {
 }
 function rememberMedia(m, lite) {
   if (!lite?.media) return;
-  media[lite.id] = { m: slimMedia(m), at: Date.now() };
+  const slim = slimMedia(m);
+  // نسخة المرجع تسافر مع الرسالة إلى الجهاز: يعيد التنزيل بها بعد سنة، حتى لو نسيها الخادم
+  try {
+    lite.ref = JSON.stringify(slim, BufferJSON.replacer);
+  } catch {
+    // بلا مرجع
+  }
+  media[lite.id] = { m: slim, at: Date.now() };
   const cut = Date.now() - MEDIA_DAYS * 86400000;
   const ids = Object.keys(media);
   for (const k of ids) if (media[k].at < cut) delete media[k];
@@ -762,6 +794,9 @@ async function connect() {
     }
     if (u.connection === 'open') {
       connected = true;
+      meAvailable = null; // نعيد إعلان حالتنا بعد كل اتصال
+      watched.clear();
+      setTimeout(syncMyPresence, 1500);
       lastError = null;
       replacedCount = 0;
       qrSvg = null;
@@ -815,6 +850,17 @@ async function connect() {
     }
   });
   s.ev.on('lid-mapping.update', (x) => learnPairs(x?.mappings || x));
+  s.ev.on('presence.update', ({ id, presences }) => {
+    const chat = canon(id);
+    for (const [who, p] of Object.entries(presences || {})) {
+      const isGrp = chat?.endsWith('@g.us');
+      const state = p?.lastKnownPresence || null; // available | unavailable | composing | recording | paused
+      const prev = presence.get(chat) || {};
+      const lastSeen = p?.lastSeen ? Number(p.lastSeen) * 1000 : state === 'unavailable' && prev.state === 'available' ? Date.now() : prev.lastSeen || null;
+      presence.set(chat, { state, lastSeen, at: Date.now(), who: isGrp ? canon(who) : null });
+      broadcast(presenceOut(chat));
+    }
+  });
 
   s.ev.on('messages.update', (updates) => {
     for (const { key, update } of updates) {
@@ -1354,10 +1400,23 @@ export const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, connected });
     }
 
-    if (route === 'GET /api/media') {
-      const id = url.searchParams.get('id') || '';
-      const ref = media[id];
-      if (!ref) return json(res, 404, { ok: false, error: 'gone' });
+    if (route === 'GET /api/media' || route === 'POST /api/media') {
+      let id = url.searchParams.get('id') || '';
+      let ref = media[id];
+      if (req.method === 'POST') {
+        // الجهاز يرسل مرجع الرسالة المحفوظ عنده (رسائل قديمة نسيها الخادم، أو ملف حذفه من الجهاز)
+        const b = JSON.parse((await readBody(req, 64 * 1024)).toString('utf8') || '{}');
+        id = String(b.id || id);
+        ref = media[id];
+        if (!ref && b.ref) {
+          try {
+            ref = { m: JSON.parse(String(b.ref), BufferJSON.reviver), at: Date.now() };
+          } catch {
+            ref = null;
+          }
+        }
+      }
+      if (!ref?.m?.message) return json(res, 404, { ok: false, error: 'gone' });
       await ensureConnected();
       let buf;
       try {
@@ -1365,10 +1424,15 @@ export const server = http.createServer(async (req, res) => {
       } catch (e) {
         // الرابط عند واتساب انتهى (404/410): نطلب من الهاتف إعادة رفعه ثم نعيد التنزيل
         console.error('تعذّر تنزيل وسائط، أطلب إعادة رفعها:', String(e?.message || e).slice(0, 120));
-        const fresh = await sock.updateMediaMessage(ref.m);
-        ref.m = slimMedia(fresh);
-        saveLater('media.enc', () => media, 1500);
-        buf = await downloadMediaMessage(fresh, 'buffer', {});
+        try {
+          const fresh = await sock.updateMediaMessage(ref.m);
+          ref.m = slimMedia(fresh);
+          if (media[id]) saveLater('media.enc', () => media, 1500);
+          buf = await downloadMediaMessage(fresh, 'buffer', {});
+        } catch (e2) {
+          console.error('تعذّرت إعادة الرفع:', String(e2?.message || e2).slice(0, 120));
+          return json(res, 404, { ok: false, error: 'gone' }); // الهاتف حذف الملف أيضاً
+        }
       }
       const lite = toLite(ref.m);
       let mime = lite?.mime || 'application/octet-stream';
@@ -1450,6 +1514,7 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     clearInterval(alive);
     clients.delete(c);
+    syncMyPresence();
   });
   ws.on('message', async (raw) => {
     let msg;
@@ -1475,7 +1540,24 @@ wss.on('connection', (ws) => {
         case 'vis':
           c.visible = !!msg.v;
           c.visAt = Date.now();
+          syncMyPresence();
           break;
+        case 'watch': {
+          // المحادثة المفتوحة: نشترك في حالة صاحبها ونرسل آخر ما نعرفه فوراً
+          c.watch = msg.jid ? toJid(msg.jid) : null;
+          if (c.watch) {
+            syncMyPresence();
+            watchPresence(c.watch);
+            send(ws, presenceOut(c.watch));
+          }
+          break;
+        }
+        case 'typing': {
+          const jid = toJid(msg.jid);
+          const st = ['composing', 'recording', 'paused'].includes(msg.state) ? msg.state : 'paused';
+          if (jid && sock && connected) sock.sendPresenceUpdate(st, jid).catch(() => {});
+          break;
+        }
         case 'link':
           await startLink();
           pushStatus();

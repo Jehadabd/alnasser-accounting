@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -192,6 +192,7 @@ const S = {
   restoring: false,
   push: 'off',
   elCache: new Map(),
+  presence: new Map(), // jid ⇒ { state, lastSeen, who, at }
 };
 
 // ───────────────────────── المفتاح والخادم ─────────────────────────
@@ -240,6 +241,7 @@ function connect() {
     S.retry = 0;
     wsSend({ t: 'hello', after: S.seq });
     wsSend({ t: 'vis', v: document.visibilityState === 'visible' });
+    if (S.open) wsSend({ t: 'watch', jid: S.open });
     render();
   };
   ws.onmessage = (e) => {
@@ -300,6 +302,10 @@ function onServer(m) {
       break;
     case 'rev':
       maybeBackup(m.rev);
+      break;
+    case 'presence':
+      S.presence.set(m.jid, { state: m.state, lastSeen: m.lastSeen, who: m.who, at: Date.now() });
+      if (S.open === m.jid) paintPresence();
       break;
     case 'sent':
       S.chain = S.chain.then(() => onSent(m)).catch(console.error);
@@ -655,7 +661,10 @@ async function loadMedia(m) {
   S.elCache.delete(m.k);
   render();
   try {
-    const r = await api(`/api/media?id=${encodeURIComponent(m.id)}`);
+    // المرجع المحفوظ مع الرسالة يسمح بإعادة التنزيل بعد أن ينساها الخادم أو بعد حذف الملف من الجهاز
+    const r = m.ref
+      ? await api('/api/media', { method: 'POST', body: JSON.stringify({ id: m.id, ref: m.ref }), headers: { 'content-type': 'application/json' } })
+      : await api(`/api/media?id=${encodeURIComponent(m.id)}`);
     if (r.status === 404) {
       m.gone = true;
       await db.put('msgs', m);
@@ -882,6 +891,7 @@ async function startRecording() {
     return;
   }
   navigator.vibrate?.(30);
+  setTyping('recording');
   render();
   recTimer = setInterval(() => {
     const t = $('.rec .t');
@@ -893,6 +903,7 @@ async function stopRecording(send) {
   const r = recorder;
   recorder = null;
   clearInterval(recTimer);
+  setTyping(null);
   if (!r) return;
   const seconds = r.seconds;
   if (!send) {
@@ -1066,6 +1077,7 @@ async function openChat(jid) {
     S.reply = null;
     stickBottom = true;
     if (history.state?.chat !== jid) history.pushState({ chat: jid }, '');
+    wsSend({ t: 'watch', jid });
     await loadOlder();
   }
   render(true);
@@ -1076,6 +1088,8 @@ const reduceMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)
 function closeChat() {
   if (recorder) stopRecording(false);
   const scr = document.querySelector('.chat-screen');
+  if (S.typing) setTyping(null);
+  wsSend({ t: 'watch', jid: null });
   const finish = () => {
     S.open = null;
     S.thread = new Map();
@@ -1493,11 +1507,50 @@ function newChatSheet() {
 }
 
 // ── المحادثة ──
+// ── متصل / آخر ظهور / يكتب… ──
+function presenceText(jid) {
+  const fallback = isGroup(jid) ? 'مجموعة' : fmtNum(numOf(jid));
+  const p = S.presence.get(jid);
+  if (!p || Date.now() - p.at > 10 * 60000) return fallback; // معلومة قديمة لا تُعرض
+  if (p.state === 'composing') return isGroup(jid) && p.who ? `${displayName(p.who)} يكتب…` : 'يكتب…';
+  if (p.state === 'recording') return isGroup(jid) && p.who ? `${displayName(p.who)} يسجّل صوتاً…` : 'يسجّل صوتاً…';
+  if (isGroup(jid)) return fallback;
+  if (p.state === 'available' || p.state === 'paused') return 'متصل الآن';
+  if (p.lastSeen) return `آخر ظهور ${dayLabel(p.lastSeen) === 'اليوم' ? 'اليوم' : dayLabel(p.lastSeen)} ${tf.format(p.lastSeen)}`;
+  return fallback; // أخفى آخر ظهور من خصوصيته
+}
+function paintPresence() {
+  const el = $('#who-sub');
+  if (!el || !S.open) return;
+  const t = presenceText(S.open);
+  if (el.textContent !== t) el.textContent = t;
+  el.classList.toggle('live', /يكتب|يسجّل|متصل/.test(t));
+}
+setInterval(paintPresence, 30000); // «يكتب…» القديمة تختفي وحدها
+
+/** نخبر الطرف الآخر أننا نكتب/نسجّل (مرة كل 4 ثوانٍ، و«توقف» بعد 3 ثوانٍ من السكون). */
+let typingT = null;
+function setTyping(state) {
+  clearTimeout(typingT);
+  if (!S.open) return;
+  if (state && (S.typing !== state || Date.now() - (S.typingAt || 0) > 4000)) {
+    S.typing = state;
+    S.typingAt = Date.now();
+    wsSend({ t: 'typing', jid: S.open, state });
+  }
+  if (!state) {
+    if (S.typing) wsSend({ t: 'typing', jid: S.open, state: 'paused' });
+    S.typing = null;
+    return;
+  }
+  if (state === 'composing') typingT = setTimeout(() => setTyping(null), 3000);
+}
+
 function chatScreen() {
   const jid = S.open;
   const ta = h('textarea', {
     rows: 1, placeholder: 'رسالة', 'aria-label': 'اكتب رسالة', dir: 'auto',
-    oninput: (e) => { autoGrow(e.target); paintComposer(); },
+    oninput: (e) => { autoGrow(e.target); paintComposer(); setTyping(e.target.value.trim() ? 'composing' : null); },
     onkeydown: (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !isIOS()) { e.preventDefault(); doSend(); }
     },
@@ -1509,7 +1562,7 @@ function chatScreen() {
     h('header', { class: 'bar chat-head' },
       h('button', { class: 'icon-btn', 'aria-label': 'رجوع', html: I.back, onclick: () => history.back() }),
       h('div', { class: 'who' }, avatarEl(jid, 'sm'),
-        h('div', { style: 'min-width:0' }, h('b', {}, displayName(jid)), h('small', {}, isGroup(jid) ? 'مجموعة' : fmtNum(numOf(jid)))))),
+        h('div', { style: 'min-width:0' }, h('b', {}, displayName(jid)), h('small', { id: 'who-sub' }, presenceText(jid))))),
     h('main', { class: 'thread', id: 'thread', onscroll: onThreadScroll }),
     h('div', { class: 'composer-wrap', id: 'foot' },
       h('div', { id: 'replybar' }),
@@ -2008,6 +2061,7 @@ function paintSettings() {
 
   const kvs = h('div', {});
   cards.push(h('section', { class: 'card' }, h('h2', {}, 'التخزين على هذا الجهاز'), kvs,
+    h('button', { class: 'btn block', onclick: cleanupSheet }, 'تفريغ مساحة (حذف الملفات المنزّلة)'),
     h('button', { class: 'btn ghost block', onclick: async () => {
       const ok = await navigator.storage?.persist?.();
       toast(ok ? 'البيانات محمية من الحذف التلقائي' : 'النظام لم يوافق — البيانات تبقى ما دام التطبيق على الشاشة الرئيسية');
@@ -2059,14 +2113,91 @@ function paintSettings() {
   box.scrollTop = y;
 }
 
+const MEDIA_KINDS = [['image', 'الصور'], ['video', 'الفيديو'], ['voice', 'البصمات والصوت'], ['document', 'المستندات'], ['sticker', 'الملصقات']];
+const kindOf = (t) => (t === 'ptt' || t === 'audio' ? 'voice' : t);
+// ‎⁦…⁩ يعزل الرقم والوحدة اللاتينية حتى لا ينقلب ترتيبهما داخل جملة عربية
+const mb = (b) => `\u2066${b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`}\u2069`;
+
+/** الملفات المنزّلة على هذا الجهاز: نوعها وتاريخ رسالتها وحجمها (الرسائل نفسها لا تُعدّ). */
+function mediaFiles() {
+  return db.tx(['media', 'msgs'], 'readonly', ({ media, msgs }) => new Promise((res, rej) => {
+    const out = [];
+    const r = media.openCursor();
+    r.onsuccess = () => {
+      const c = r.result;
+      if (!c) return res(out);
+      const v = c.value;
+      if (v.k.startsWith('av|')) out.push({ k: v.k, kind: 'avatar', ts: v.at, size: v.blob?.size || 0 });
+      else {
+        const k = v.k;
+        const size = v.blob?.size || 0;
+        const q = msgs.get(k);
+        q.onsuccess = () => out.push({ k, kind: kindOf(q.result?.type || 'document'), ts: q.result?.ts || v.at, size, ref: !!q.result?.ref });
+      }
+      c.continue();
+    };
+    r.onerror = () => rej(r.error);
+  }));
+}
+
 async function fillStorage(el) {
   const n = await db.count('msgs');
   const est = await navigator.storage?.estimate?.().catch(() => null);
   const persisted = await navigator.storage?.persisted?.().catch(() => false);
+  const files = await mediaFiles().catch(() => []);
+  const by = {};
+  for (const f of files) {
+    by[f.kind] = by[f.kind] || { n: 0, b: 0 };
+    by[f.kind].n++;
+    by[f.kind].b += f.size;
+  }
+  const quota = est?.quota ? ` من \u2066${(est.quota / 1073741824).toFixed(0)} GB\u2069 متاحة` : '';
   el.replaceChildren(
+    h('div', { class: 'kv' }, h('span', {}, 'المستعمل'), h('span', {}, est ? `${mb(est.usage)}${quota}` : '—')),
     h('div', { class: 'kv' }, h('span', {}, 'الرسائل'), h('span', {}, n.toLocaleString('en'))),
-    h('div', { class: 'kv' }, h('span', {}, 'الحجم'), h('span', {}, est ? `${(est.usage / 1048576).toFixed(1)} MB` : '—')),
-    h('div', { class: 'kv' }, h('span', {}, 'محمية'), h('span', {}, persisted ? 'نعم' : 'لا')),
+    ...MEDIA_KINDS.filter(([k]) => by[k]).map(([k, t]) => h('div', { class: 'kv' }, h('span', {}, t), h('span', {}, `${by[k].n} ملف · ${mb(by[k].b)}`))),
+    h('div', { class: 'kv' }, h('span', {}, 'محمية من الحذف التلقائي'), h('span', {}, persisted ? 'نعم' : 'لا')),
+  );
+}
+
+/** تفريغ مساحة: يحذف الملفات المنزّلة فقط؛ الرسالة تبقى في المحادثة ويُعاد تنزيل ملفها عند الضغط. */
+function cleanupSheet() {
+  const kindSel = h('select', { class: 'input', style: 'direction:rtl;text-align:right' },
+    h('option', { value: 'all' }, 'كل الملفات'), ...MEDIA_KINDS.map(([k, t]) => h('option', { value: k }, t)));
+  const ageSel = h('select', { class: 'input', style: 'direction:rtl;text-align:right' },
+    ...[[365, 'أقدم من سنة'], [180, 'أقدم من 6 أشهر'], [90, 'أقدم من 3 أشهر'], [30, 'أقدم من شهر'], [7, 'أقدم من أسبوع'], [0, 'كلها مهما كان عمرها']].map(([d, t]) => h('option', { value: String(d) }, t)));
+  const info = h('p', { style: 'margin:10px 4px 0;color:var(--muted);font-size:14px' }, '…');
+  let pick = [];
+  const calc = async () => {
+    const days = Number(ageSel.value);
+    const cut = Date.now() - days * 86400000;
+    const files = await mediaFiles().catch(() => []);
+    pick = files.filter((f) => f.kind !== 'avatar' && (kindSel.value === 'all' || f.kind === kindSel.value) && (!days || f.ts < cut));
+    const bytes = pick.reduce((a, f) => a + f.size, 0);
+    const noRef = pick.filter((f) => !f.ref).length;
+    info.textContent = pick.length
+      ? `سيُحذف ${pick.length} ملفاً (${mb(bytes)}). الرسائل تبقى، وتُنزَّل الملفات من جديد عند فتحها${noRef ? ` — ${noRef} منها قديم قد لا يُعاد تنزيله إلا إن بقي على الهاتف` : ''}.`
+      : 'لا ملفات منزّلة تطابق الاختيار.';
+  };
+  kindSel.addEventListener('change', calc);
+  ageSel.addEventListener('change', calc);
+  calc();
+  const s = sheet(
+    h('div', { style: 'padding:8px 8px 4px' }, h('b', {}, 'تفريغ مساحة'), kindSel, ageSel, info),
+    h('button', { class: 'danger', onclick: async () => {
+      if (!pick.length) return s.remove();
+      await db.tx('media', 'readwrite', ({ media }) => { for (const f of pick) media.delete(f.k); });
+      for (const f of pick) {
+        const u = S.urls.get(f.k);
+        if (u) URL.revokeObjectURL(u);
+        S.urls.delete(f.k);
+        S.elCache.delete(f.k);
+      }
+      s.remove();
+      toast(`حُذف ${pick.length} ملفاً من هذا الجهاز`);
+      render(true);
+    } }, 'حذف الملفات'),
+    h('button', { onclick: () => s.remove() }, 'إلغاء'),
   );
 }
 
@@ -2148,6 +2279,7 @@ async function start() {
   badge();
   if ('Notification' in window && Notification.permission === 'granted') enablePush(false);
   else S.push = 'Notification' in window ? (Notification.permission === 'denied' ? 'denied' : 'off') : 'unsupported';
+  navigator.storage?.persist?.().catch(() => {}); // تطبيق الشاشة الرئيسية: يُمنح غالباً بلا سؤال
   const want = new URLSearchParams(location.search).get('chat');
   if (want) openChat(want);
 }
