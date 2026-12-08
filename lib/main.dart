@@ -16,6 +16,7 @@ import 'theme/numeric_date_localizations.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'services/diagnostics/startup_timer.dart'; // ⏱️
 import 'package:get_storage/get_storage.dart';
 import 'package:window_manager/window_manager.dart';
 import 'services/error_log.dart'; // 🧯 سجل أخطاء Dart في ملف
@@ -285,6 +286,7 @@ void main(List<String> args) async {
     }
   }
 
+  StartupTimer.checkpoint('main: حتى فتح القاعدة');
   //Ensure Supplier Tables exist (Migration)
   try {
      await SuppliersService().ensureTables();
@@ -302,6 +304,7 @@ void main(List<String> args) async {
     }
   }
 
+  StartupTimer.checkpoint('main: جداول الموردين + فحص صامت');
   // 🪟 تهيئة WindowManager (يحتاجه main_screen للتحكم في إغلاق النافذة).
   // 🌐 الويب: لا نوافذ نظام — تخطَّ.
   if (!kIsWeb &&
@@ -313,6 +316,7 @@ void main(List<String> args) async {
     }
   }
 
+  StartupTimer.checkpoint('main: WindowManager');
   // 🔴 🔥 تهيئة Firebase باستخدام الإعدادات المخصصة إذا كانت متوفرة
   try {
     debugPrint('🔥 [main.dart] ════════════════════════════════════════');
@@ -452,8 +456,10 @@ void main(List<String> args) async {
     debugPrint('⚠️ خطأ أثناء تهيئة Firebase: $e');
   }
 
+  StartupTimer.checkpoint('main: Firebase والدخول المجهول');
   // 🔐 نظام الترخيص 4: الترخيص الموقَّع + بصمة الجهاز، قبل اختيار الشاشة الأولى
   await LicenseService.init();
+  StartupTimer.checkpoint('main: الترخيص');
   LicenseService.onLocked = () {
     globalNavigatorKey.currentState?.pushNamedAndRemoveUntil('/license', (route) => false);
   };
@@ -494,6 +500,8 @@ void main(List<String> args) async {
   PopupScreens.rootKey = globalNavigatorKey;
   TxAuthor.currentName = () => AuthService().currentUser?.username; // 👤 من أنشأ المعاملة
   await ItemCodeKeyboard.load(); // ⌨️ رمز المادة بالإنجليزية تلقائياً
+  StartupTimer.checkpoint('main: الشاشات والحجز');
+  StartupTimer.report('قبل ظهور البرنامج');
   runApp(MyApp(initialRoute: initialRoute));
   PrinterPlugNotifier.install(globalNavigatorKey); // 🔌 «طابعة جديدة متصلة» في أي شاشة
 

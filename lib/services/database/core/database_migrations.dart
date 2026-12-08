@@ -686,14 +686,41 @@ class DatabaseMigrations {
   ///   • دفعات من 200 داخل معاملة واحدة لكل دفعة، وبمؤشّر (invoice_id, id).
   ///   • لا تُحذف إلا لقطة مطابقة لسابقتها في كل حقل — لا يضيع شيء من التاريخ.
   ///   • لقطة أصنافها لا تُقرأ (JSON تالف): تُضغط كما هي حرفياً، لا تُستبدل بقائمة فارغة.
+  ///   • ⏱️ البحث عن لقطة نصية كان يمرّ على كل اللقطات عند كل تشغيل (140 ألفاً بعد
+  ///     اختبار المئة ألف = ثوانٍ قبل ظهور البرنامج). الآن علامة داخل القاعدة نفسها
+  ///     (db_meta): آخر لقطة فُحصت، فلا يُفحص إلا ما بعدها. القاعدة المستعادة تحمل
+  ///     علامتها أو لا علامة لها فتُفحص كلها مرة — كما كان.
   static Future<int> compactInvoiceSnapshotsOnce(Database db) async {
+    int checkedUpTo = 0, maxId = 0;
     try {
+      await db.execute('CREATE TABLE IF NOT EXISTS db_meta (k TEXT PRIMARY KEY, v INTEGER)');
+      final m = await db.rawQuery("SELECT v FROM db_meta WHERE k = 'snap_text_checked_upto'");
+      checkedUpTo = m.isEmpty ? 0 : ((m.first['v'] as num?)?.toInt() ?? 0);
+      maxId = ((await db.rawQuery('SELECT COALESCE(MAX(id), 0) AS m FROM invoice_snapshots')).first['m'] as num)
+          .toInt();
       final pending = await db.rawQuery(
-          "SELECT 1 FROM invoice_snapshots WHERE typeof(items_json) = 'text' LIMIT 1");
-      if (pending.isEmpty) return 0;
+          "SELECT 1 FROM invoice_snapshots WHERE id > ? AND typeof(items_json) = 'text' LIMIT 1", [checkedUpTo]);
+      if (pending.isEmpty) {
+        if (maxId > checkedUpTo) await _markSnapshotsChecked(db, maxId);
+        return 0;
+      }
     } catch (_) {
       return 0; // لا جدول لقطات في هذه القاعدة
     }
+    final n = await _compactInvoiceSnapshots(db);
+    // بعد الضغط لا يبقى نص حتى maxId (الضغط يمرّ على كل اللقطات)
+    try {
+      final left = await db.rawQuery(
+          "SELECT 1 FROM invoice_snapshots WHERE id <= ? AND typeof(items_json) = 'text' LIMIT 1", [maxId]);
+      if (left.isEmpty) await _markSnapshotsChecked(db, maxId);
+    } catch (_) {}
+    return n;
+  }
+
+  static Future<void> _markSnapshotsChecked(Database db, int upTo) => db.rawInsert(
+      "INSERT OR REPLACE INTO db_meta (k, v) VALUES ('snap_text_checked_upto', ?)", [upTo]);
+
+  static Future<int> _compactInvoiceSnapshots(Database db) async {
     try {
       int scanned = 0, removed = 0, rewritten = 0;
       int cursorInvoiceId = -1, cursorId = -1;

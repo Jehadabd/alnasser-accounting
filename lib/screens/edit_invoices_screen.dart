@@ -84,7 +84,8 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
     }
     setState(() {});
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 500), () {
+    // ⚡ 250ms: يكفي ليُكتب الرقم كاملاً دون انتظار ملحوظ (كان 500)
+    _debounce = Timer(const Duration(milliseconds: 250), () {
       if (!mounted) return;
       _searchName = _nameController.text.trim();
       _searchId = _idController.text.trim();
@@ -121,6 +122,7 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
     bool stale() => !mounted || gen != _fetchGen;
 
     final db = DatabaseService();
+    final sw = Stopwatch()..start(); // ⏱️
     try {
       final newInvoices = await db.getInvoicesPaginated(
         limit: _pageSize,
@@ -142,6 +144,10 @@ class _EditInvoicesScreenState extends State<EditInvoicesScreen> {
       final newInvoiceIds = newInvoices.map((e) => e.id!).toList();
       final adjustmentsMap = await db.getInvoiceAdjustmentsMapForIds(newInvoiceIds);
       if (stale()) return;
+      if (sw.elapsedMilliseconds >= 150) {
+        debugPrint('⏱️ تعديل الفواتير: جلب ${newInvoices.length} فاتورة في ${sw.elapsedMilliseconds}ms '
+            '(بحث: «$_searchId» «$_searchName»)');
+      }
 
       Map<int, List<InvoiceAdjustment>> adjustments = {};
       Map<int, double> totals = {};

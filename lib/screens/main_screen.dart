@@ -1,4 +1,5 @@
 // screens/main_screen.dart
+import '../services/diagnostics/startup_timer.dart'; // ⏱️
 import '../widgets/new_invoice_menu.dart'; // 🪟 فاتورة في نافذة منفصلة
 import 'dart:async';
 import 'dart:io' show exit; // ⚡ إغلاق فوري (onWindowClose)
@@ -81,18 +82,21 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
     _loadSettings();
     // تأكد من تهيئة مزود التطبيق لتفعيل دعم Google Drive
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<AppProvider>().initialize();
+      final provider = context.read<AppProvider>();
+      unawaited(StartupTimer.time('الرئيسية: تحميل العملاء (AppProvider)', provider.initialize)
+          .then((_) => StartupTimer.report('بعد ظهور الرئيسية')));
       // 🔔 تم نقل فحص التنبيهات إلى main.dart بناءً على طلب المستخدم
       _seedDemoIfNeeded();
       // 📅 مطالبات اليوم (مواعيد المطالبة بالدين) — بعد لحظة حتى تكتمل الرئيسية
       Future.delayed(const Duration(milliseconds: 1500), () async {
         if (!mounted) return;
-        await DebtReminders.checkOnStartup(context, showDueRemindersDialog);
+        await StartupTimer.time(
+            'الرئيسية: مطالبات اليوم', () => DebtReminders.checkOnStartup(context, showDueRemindersDialog));
         // 🔔 تنبيهات المخزون (النفاد، الصلاحية، الركود) حسب «تكرار التنبيه» — بعد المطالبات
         //    حتى لا تتراكب النافذتان. كانت النافذة موجودة بلا أي استدعاء عند التشغيل.
         if (!mounted) return;
         try {
-          await AlertService().checkAndShowAlerts(context);
+          await StartupTimer.time('الرئيسية: تنبيهات المخزون', () => AlertService().checkAndShowAlerts(context));
         } catch (e) {
           debugPrint('🔔 تنبيهات المخزون: $e');
         }

@@ -162,7 +162,7 @@ class InvoiceLedgerMoves {
         'invoice_edit' || 'invoice_live_update' || 'Invoice_Debt_Adjustment' => 'تعديل الفاتورة',
         'invoice_payment_type_change' => 'تغيير نقد/دين',
         'invoice_customer_change' => 'نقل الدين بين العملاء',
-        'invoice_debt_sync' => 'تسوية الحارس المحاسبي',
+        'invoice_debt_sync' => 'دين الفاتورة — يُضبط تلقائياً مع كل حفظ',
         'Invoice_Debt_Reversal' => 'إلغاء دين الفاتورة',
         'SETTLEMENT' => 'تسوية قديمة',
         'manual_payment' => 'تسديد مرتبط بالفاتورة',

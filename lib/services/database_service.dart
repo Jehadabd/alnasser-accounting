@@ -60,6 +60,8 @@ import 'database/business/profit_calculator.dart';
 import 'database/business/debt_calculator.dart';
 import 'database/business/invoice_manager.dart';
 import 'database/business/invoice_debt_reconciler.dart'; // 🛡️ الحارس المحاسبي
+import 'diagnostics/background_integrity.dart'; // 🩺 فحص السلامة الأسبوعي في الخلفية
+import 'diagnostics/startup_timer.dart'; // ⏱️
 import 'database/business/stock_ledger.dart'; // 📦 دفتر المخزون المشترك
 import 'database/business/customer_name_rule.dart'; // 🛡️ الاسم فريد في سجل الديون
 import 'database/business/invoice_verification.dart'; // ✅ Added
@@ -375,6 +377,7 @@ class DatabaseService {
       }
       return db;
     }
+    StartupTimer.beginLaps(); // ⏱️ قياس خطوات الفتح
     // تأكد من وجود المجلد (أصلي فقط — الويب لا مجلدات)
     if (!kIsWeb) {
       try {
@@ -407,6 +410,7 @@ class DatabaseService {
         debugPrint('📥 قاعدة البيانات بإصدار أحدث ($oldVersion > $newVersion) — تُفتح كما هي وتُكمَّل');
       },
     );
+    StartupTimer.lap('فتح الملف + حارس الهجرة');
     debugPrint('🗄️ قاعدة البيانات: $path');
 
     // 🔥 Ensure schema is up-to-date on every launch
@@ -416,6 +420,7 @@ class DatabaseService {
        debugPrint('⚠️ Error running ensureSchema: $e');
     }
 
+    StartupTimer.lap('ensureSchema');
     // 🩹 القواعد القديمة: إكمال ما لا يُنشأ إلا في onCreate (categories, units,
     //    products.barcode ...) بمقارنتها بمخطط مرجعي. إضافة فقط، آمن التكرار.
     try {
@@ -424,6 +429,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running SchemaHealer: $e');
     }
 
+    StartupTimer.lap('SchemaHealer');
     // 📦 دفتر المخزون: ربط البنود القديمة بمنتجاتها + رصيد افتتاحي لكل منتج
     // (مرة واحدة فعلياً؛ آمن التكرار)
     try {
@@ -432,6 +438,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running StockLedger.migrate: $e');
     }
 
+    StartupTimer.lap('StockLedger.migrate');
     // 🏛️ النسخة المحاسبية: الفروع، المخازن، شجرة الحسابات، القيود، الصناديق،
     // السندات، بطاقة المادة. آمن التكرار (IF NOT EXISTS + بذر ما ينقص فقط).
     try {
@@ -440,6 +447,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running AccountingSchema.ensure: $e');
     }
 
+    StartupTimer.lap('AccountingSchema');
     // 🧱 ميزات الإداري وسهل: جداول ومسارات إضافية فقط (لا تعديل على القديم).
     try {
       await ErpSchema.ensure(db);
@@ -447,6 +455,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running ErpSchema.ensure: $e');
     }
 
+    StartupTimer.lap('ErpSchema');
     // 🕒 تاريخ آخر تغيّر لكلفة كل مادة (مشغّل في القاعدة — يلتقط كل المسارات)
     try {
       await CostStamp.ensure(db);
@@ -454,6 +463,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running CostStamp.ensure: $e');
     }
 
+    StartupTimer.lap('CostStamp');
     // 📼 الصندوق الأسود المالي: يسجّل كل تغيّر في الديون والمعاملات من أي مسار
     // (تسجيل فقط — لا يمنع ولا يغيّر أي رقم). يقرؤه «الفحص العميق».
     try {
@@ -462,6 +472,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running FinancialBlackBox.ensure: $e');
     }
 
+    StartupTimer.lap('BlackBox');
     // 💵 الدينار بلا كسور: القاعدة ترفض مبلغاً بالدينار فيه كسور يكتبه هذا الجهاز
     // (التطبيق يقرّب قبل الحفظ؛ هذه شبكة الأمان تحته). آمن التكرار.
     try {
@@ -470,6 +481,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running IqdGuard.ensure: $e');
     }
 
+    StartupTimer.lap('IqdGuard');
     // 📊 إحصاءات التسعير: View حية بدل جداول debt_book القديمة (تُحفظ باسم _legacy_)
     try {
       await PricingStatsViews.ensure(db);
@@ -477,6 +489,7 @@ class DatabaseService {
       debugPrint('⚠️ Error running PricingStatsViews.ensure: $e');
     }
 
+    StartupTimer.lap('PricingStats');
     // 🛡️ سجل الديون: لا حسابان بالاسم نفسه. عمود الدمج + قيد فريد في القاعدة
     // (يُفعَّل متى خلت من التكرار؛ لا يُفرض مع المزامنة السحابية — انظر القاعدة).
     try {
@@ -486,9 +499,11 @@ class DatabaseService {
       debugPrint('⚠️ Error running CustomerNameRule: $e');
     }
 
+    StartupTimer.lap('CustomerNameRule');
     // 🧹 سجل تصفح الشاشات: آخر 7 أيام فقط (مرة في اليوم؛ السجلات المالية لا تُمسّ)
     await DataRetention.runIfDue(db);
 
+    StartupTimer.lap('DataRetention');
     // 🗜️ تصغير قاعدة البيانات: بقايا مزامنة Drive + ضغط اللقطات القديمة.
     // كلاهما يعمل مرة واحدة فعلياً: بعدها لا يجد ما يحذفه أو يضغطه.
     try {
@@ -513,12 +528,14 @@ class DatabaseService {
       debugPrint('⚠️ هجرة تصغير قاعدة البيانات تعذّرت: $e');
     }
 
+    StartupTimer.lap('تصغير القاعدة واللقطات');
     try {
       await backfillMissingTransactionUuids(db);
     } catch (e) {
       debugPrint('⚠️ backfillMissingTransactionUuids فشلت: $e');
     }
 
+    StartupTimer.lap('backfill uuids');
     // 🔥 توحيد هوية المعاملات التاريخية على transaction_uuid (= sync_uuid)
     // وصالح لمسار Firestore. آمن التكرار (معاملة لا تُحذف).
     try {
@@ -527,27 +544,27 @@ class DatabaseService {
       debugPrint('⚠️ sanitizeLegacyTransactionUuids فشلت: $e');
     }
     
+    StartupTimer.lap('sanitize uuids');
     try {
       await _installSyncIdentityGuards(db);
     } catch (e) {
       debugPrint('⚠️ _installSyncIdentityGuards فشلت: $e');
     }
     
+    StartupTimer.lap('sync guards');
     // 🛡️ الحماية التلقائية عند بدء التطبيق (Best Practices)
+    // 🩺 فحص سلامة الملف (quick_check) لم يعد هنا: كان يقرأ الملف كله قبل ظهور البرنامج
+    //    (ثوانٍ مع قاعدة كبيرة) ونتيجته للمطوّر فقط. صار أسبوعياً في الخلفية على اتصال
+    //    منفصل لا يعطّل شيئاً (BackgroundIntegrity).
     try {
-      // 1. فحص سريع للسلامة
-      final quickCheck = await db.rawQuery('PRAGMA quick_check');
-      if (quickCheck.first.values.first?.toString() != 'ok') {
-        debugPrint('⚠️ تحذير: تم اكتشاف مشكلة في سلامة قاعدة البيانات');
-      }
-      
-      // 2. تنفيذ WAL Checkpoint لضمان كتابة أي بيانات معلقة
+      // تنفيذ WAL Checkpoint لضمان كتابة أي بيانات معلقة
       await db.rawQuery('PRAGMA wal_checkpoint(FULL)');
-      
     } catch (e) {
       debugPrint('⚠️ تحذير في فحص بدء التشغيل: $e');
     }
+    if (!kIsWeb) BackgroundIntegrity.schedule(path);
 
+    StartupTimer.lap('wal checkpoint');
     // 🛡️ حارس الهجرة: مقارنة رقماً رقماً بما قبل التحويل. أي اختلاف ⇒ تُعاد
     //    القاعدة كما كانت حرفياً ولا يفتح البرنامج عليها.
     if (guard != null) {
@@ -566,6 +583,8 @@ class DatabaseService {
       }
     }
     if (!kIsWeb) await MigrationGuard.writeStamp(db);
+    StartupTimer.lap('تحقق الهجرة + الختم');
+    StartupTimer.report('فتح قاعدة البيانات');
 
     return db;
   }
