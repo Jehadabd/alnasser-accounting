@@ -313,6 +313,9 @@ let connected = false;
 let qrSvg = null;
 let lastError = null;
 let reconnectTimer = null;
+let replacedCount = 0;
+let closing = false; // إغلاق منظّم جارٍ (SIGTERM)
+const REPLACED = DisconnectReason.connectionReplaced ?? 440;
 
 const q = load('queue.enc', { seq: 0, items: [] }); // طابور ما لم يستلمه الآيفون
 const media = load('media.enc', {}); // id ⇒ { m: WAMessage, at }
@@ -565,6 +568,7 @@ async function connect() {
     if (u.connection === 'open') {
       connected = true;
       lastError = null;
+      replacedCount = 0;
       qrSvg = null;
       if (store?.creds?.me?.name && myJid()) setName(myJid(), store.creds.me.name);
       console.log(`متصل بواتساب: ${myNumber()}`);
@@ -579,6 +583,17 @@ async function connect() {
         store = null;
         lastError = 'logged_out';
         sessionChanged(true);
+      } else if (closing) {
+        // إغلاق منظّم: لا إعادة اتصال
+      } else if (code === REPLACED) {
+        // نسخة أخرى من الخادم متصلة بالرقم نفسه (نشر بلا توقف، Review app، أكثر من نسخة):
+        // نتراجع بمهلة متزايدة بدل التصارع — النسخة القديمة تُغلق عادةً خلال دقيقة أو اثنتين.
+        replacedCount++;
+        lastError = 'replaced';
+        const wait = Math.min(8, 2 ** Math.min(replacedCount - 1, 3)) * 60000;
+        console.log(`نسخة أخرى أخذت الاتصال — محاولة بعد ${wait / 60000} دقيقة`);
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => connect().catch(() => {}), wait);
       } else if (linked() || code === DisconnectReason.restartRequired) {
         lastError = code === DisconnectReason.restartRequired ? null : `closed_${code ?? 'unknown'}`;
         clearTimeout(reconnectTimer);
@@ -1169,7 +1184,6 @@ if (PUBLIC_URL) {
 }
 
 // إغلاق منظّم (إعادة تشغيل الاستضافة): يُحفظ كل شيء قبل الخروج
-let closing = false;
 async function shutdown(sig) {
   if (closing) return;
   closing = true;

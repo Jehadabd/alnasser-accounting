@@ -40,6 +40,7 @@ class _Guide {
     required this.files,
     this.commands = const [],
     this.warn,
+    this.fields = const [],
   });
   final String name;
   final IconData icon;
@@ -53,6 +54,9 @@ class _Guide {
   final List<String> files;
   final List<(String, String)> commands;
   final String? warn;
+
+  /// شرح حقول نموذج المنصة: (القسم، اسم الحقل كما يظهر، القيمة، لماذا).
+  final List<(String, String, String, String)> fields;
 }
 
 const _uiFiles = [
@@ -75,10 +79,28 @@ final _guides = <OcPlatform, _Guide>{
     siteLabel: 'hostless.cloud',
     steps: [
       'Sign up بحساب GitHub (واسمح له بمستودع alnaser-owner-chat).',
-      'أنشئ تطبيقاً (App) من GitHub ← المستودع alnaser-owner-chat ← الفرع main ← البناء: Dockerfile.',
-      'المنفذ (Port): 8080.',
-      'المتغيرات (Environment variables): ACCESS_KEY و GH_TOKEN و STATE_REPO بأزرار النسخ أدناه.',
-      'Deploy ← انتظر حتى يعمل ← انسخ رابط https الذي يعطيك إياه ← الخطوة 5 هنا.',
+      'New app ← املأ النموذج حقلاً حقلاً كما في الجدول أدناه (أسماء الحقول هناك قد تختلف قليلاً؛ المعنى واحد).',
+      'Review & create ← راجع البنود الخمسة في آخر الجدول ← Create.',
+      'انتظر حتى يعمل (أول بناء 3–8 دقائق) ← انسخ رابط https الخاص بالتطبيق ← الخطوة 5 هنا.',
+    ],
+    fields: [
+      ('Source config', 'Source / Provider', 'GitHub', 'الكود في مستودعك على GitHub (رفعه البرنامج في الخطوة 3).'),
+      ('Source config', 'Repository', 'alnaser-owner-chat', 'المستودع العام: كود فقط بلا أسرار.'),
+      ('Source config', 'Branch', 'main', 'الفرع الوحيد في المستودع.'),
+      ('Source config', 'Root directory', '/', 'اتركه فارغاً أو / : الملفات في جذر المستودع.'),
+      ('Runtime', 'Runtime', 'Docker', 'الخادم يُبنى من Dockerfile الموجود (فيه Node 22 و Git). إن لم يظهر Docker فاختر Node.js 22.'),
+      ('Runtime', 'Framework', 'None / Other', 'لا إطار جاهز (ليس Next.js ولا غيره): الخادم ملف واحد server.js.'),
+      ('Build', 'Build system', 'Dockerfile', 'المسار: Dockerfile (أو ‎./Dockerfile). إن فُرض نظام آخر: Install ‎npm install --omit=dev و Start ‎node server.js.'),
+      ('Build', 'Build / Start command', '(فارغ)', 'اتركهما فارغين: Dockerfile يحددهما.'),
+      ('Networking', 'Port', '8080', 'المنفذ الذي يستمع عليه الخادم (يقرأ PORT إن وضعته المنصة).'),
+      ('Environment', 'Environment variables', 'ACCESS_KEY · GH_TOKEN · STATE_REPO', 'ثلاث قيم بأزرار النسخ أدناه. هي أسرار: ضعها في المتغيرات لا في الكود.'),
+      ('Review apps', 'Review apps / Preview deployments', 'إيقاف (Off)', 'تنشئ نسخة ثانية لكل طلب دمج؛ نسختان على الرقم نفسه يطردهما واتساب بالتناوب. لا حاجة لها.'),
+      ('Health check', 'Path', '/ping', 'صفحة ترد فوراً بلا مفتاح؛ بها تعرف المنصة أن الخادم حي فتعيد تشغيله إن توقف.'),
+      ('Health check', 'Port / Expected status', '8080 · 200', 'نفس منفذ الخادم، والرد الصحيح 200.'),
+      ('Scaling', 'Instances / Replicas / Autoscaling', '1 (أدنى 1، أقصى 1)', 'نسخة واحدة فقط: اتصال واتساب واحد لكل رقم.'),
+      ('Custom domain', 'Custom domain', '(فارغ — تخطَّ)', 'الرابط المجاني الذي تعطيك إياه المنصة يكفي. النطاق الخاص اختياري لاحقاً.'),
+      ('Resources', 'Plan / Size', 'Free (الأصغر)', 'الخطة المجانية تكفي: 0.3 معالج و 512MB.'),
+      ('Review & create', 'قبل Create تأكد من', 'Docker · 8080 · 3 متغيرات · Review apps مطفأة · نسخة واحدة', 'هذه الخمسة هي ما يهم؛ الباقي اتركه على الافتراضي.'),
     ],
     files: ['لا ترفع شيئاً يدوياً: الخطوة 3 ترفع الكود إلى github.com/حسابك/alnaser-owner-chat'],
   ),
@@ -94,9 +116,16 @@ final _guides = <OcPlatform, _Guide>{
     steps: [
       'Sign up بحساب GitHub.',
       'New project ← اختر المستودع alnaser-owner-chat (ثبّت تطبيق Suga على GitHub إن طُلب) ← Create project.',
-      'في اللوحة (Canvas) اضغط الخدمة ← البناء من Dockerfile ← المنفذ 8080.',
-      'Environment variables: ACCESS_KEY و GH_TOKEN و STATE_REPO بأزرار النسخ أدناه.',
+      'في اللوحة (Canvas) اضغط الخدمة ← اضبط الحقول كما في الجدول أدناه.',
       'Apply ← انتظر حتى تعمل ← انسخ الرابط من لوحة الخصائص ← الخطوة 5 هنا.',
+    ],
+    fields: [
+      ('Source', 'Repository / Branch', 'alnaser-owner-chat · main', 'المستودع الذي رفعه البرنامج.'),
+      ('Build', 'Build', 'Dockerfile', 'يُبنى من Dockerfile (Node 22 و Git).'),
+      ('Networking', 'Port', '8080', 'منفذ الخادم.'),
+      ('Environment', 'Environment variables', 'ACCESS_KEY · GH_TOKEN · STATE_REPO', 'بأزرار النسخ أدناه.'),
+      ('Scaling', 'Replicas', '1', 'نسخة واحدة فقط: اتصال واتساب واحد لكل رقم.'),
+      ('Domain', 'Domain', 'الرابط المولَّد', 'الرابط المجاني يكفي (النطاق الخاص غير متاح في المجاني).'),
     ],
     files: ['لا ترفع شيئاً يدوياً: الخطوة 3 ترفع الكود إلى github.com/حسابك/alnaser-owner-chat'],
   ),
@@ -355,6 +384,12 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
         onLink: _open,
         action: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           for (var i = 0; i < g.steps.length; i++) _Num(i + 1, g.steps[i]),
+          if (g.fields.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _FieldTable(g.fields),
+          ],
+          const SizedBox(height: 10),
+          const Text('القيم للنسخ:', style: TextStyle(fontWeight: FontWeight.w800)),
           const SizedBox(height: 6),
           _copyRow('REPO', 'رابط المستودع', _login.isEmpty ? '' : OwnerChatService.repoUrl(_login)),
           FutureBuilder<String>(
@@ -696,6 +731,47 @@ class _OwnerChatHostingState extends State<OwnerChatHosting> {
           ),
         ]),
       );
+}
+
+/// جدول حقول نموذج المنصة: الحقل كما يظهر هناك، وما تضعه فيه، ولماذا.
+class _FieldTable extends StatelessWidget {
+  const _FieldTable(this.rows);
+  final List<(String, String, String, String)> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final out = <Widget>[];
+    String? section;
+    for (final r in rows) {
+      if (r.$1 != section) {
+        section = r.$1;
+        out.add(Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 4),
+          child: Text(section, textDirection: TextDirection.ltr, textAlign: TextAlign.right,
+              style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF2563EB), fontSize: 13)),
+        ));
+      }
+      out.add(Container(
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(10), border: Border.all(color: kSetBorder)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Text(r.$2, textDirection: TextDirection.ltr, style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w700, fontSize: 13)),
+            const Icon(Icons.arrow_forward_rounded, size: 14, color: kSetMuted), // في RTL تشير يساراً: الحقل ← القيمة
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(color: kSetGreen.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(6)),
+              child: SelectableText(r.$3, style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF065F46), fontSize: 13)),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          Text(r.$4, style: const TextStyle(color: kSetMuted, fontSize: 12.5, height: 1.45)),
+        ]),
+      ));
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: out);
+  }
 }
 
 /// خطوة في المعالج: رقم (✓ عند اكتمالها) + شرح + زر يفتح صفحتها + حقل أو زر تنفيذ.

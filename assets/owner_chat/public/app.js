@@ -1170,6 +1170,7 @@ function banners() {
   else if (!S.wsOpen) out.push(h('div', { class: 'banner' }, h('span', { class: 'spin dark', style: 'width:16px;height:16px;border-width:2px' }), 'جارٍ الاتصال بالخادم…'));
   else if (S.restoring) out.push(h('div', { class: 'banner' }, 'جارٍ إعادة الربط من النسخة المحفوظة…'));
   else if (!S.st.linked) out.push(h('div', { class: 'banner' }, 'الحساب غير مرتبط', h('button', { onclick: () => go('settings') }, 'اربط الآن')));
+  else if (S.st.error === 'replaced') out.push(h('div', { class: 'banner err' }, 'نسخة أخرى من الخادم متصلة بالرقم — أوقف النسخة الزائدة (Review app أو أكثر من نسخة)، والخادم يعيد المحاولة وحده'));
   else if (!S.st.connected) out.push(h('div', { class: 'banner' }, 'واتساب غير متصل — نعيد المحاولة تلقائياً'));
   return out;
 }
