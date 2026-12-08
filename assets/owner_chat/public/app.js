@@ -1866,6 +1866,9 @@ function paintSettings() {
     h('div', { class: 'kv' }, h('span', {}, 'التطبيق'), h('span', {}, VERSION)),
     h('div', { class: 'kv' }, h('span', {}, 'الخادم'), h('span', {}, st.v || '—')),
     h('div', { class: 'kv' }, h('span', {}, 'واتساب ويب'), h('span', { style: 'direction:ltr' }, st.diag ? `${st.diag.wa || '—'} · baileys ${st.diag.lib || '—'}` : '—')),
+    st.diag?.ptt ? h('div', { class: 'kv' }, h('span', {}, 'آخر بصمة'), h('span', { style: 'direction:ltr;font-size:12px' },
+      `${st.diag.ptt.inMime} ${Math.round(st.diag.ptt.inBytes / 1024)}KB → ${Math.round(st.diag.ptt.outBytes / 1024)}KB ${st.diag.ptt.vendor} ${st.diag.ptt.seconds}s` +
+      (st.diag.ptt.sent ? ` · ${st.diag.ptt.sent.path} ptt=${st.diag.ptt.sent.ptt}` : ''))) : null,
     h('div', { class: 'kv' }, h('span', {}, 'وارد منذ التشغيل'), h('span', {}, st.diag ? `${st.diag.incoming} · معروض ${st.diag.shown}${st.diag.undecryptable ? ` · لم يُفك ${st.diag.undecryptable}` : ''}` : '—')),
     h('div', { class: 'kv' }, h('span', {}, 'من'), h('span', { style: 'direction:rtl' }, 'برنامج الناصر — حساب المالك')),
     h('button', { class: 'btn danger block', onclick: () => confirmSheet('مسح كل المحادثات والوسائط من هذا الجهاز؟ لا يمكن التراجع.', 'مسح', wipeLocal) }, 'مسح المحادثات من هذا الجهاز')));

@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 8080);
 const ACCESS_KEY = (process.env.ACCESS_KEY || '').trim();
@@ -429,7 +429,7 @@ function enqueue(ev) {
 
 // تشخيص يظهر في سجل الاستضافة: هل تصل الرسائل؟ هل تُفك؟
 const pushStats = { sent: 0, failed: 0, lastError: null, lastAt: 0 };
-const diag = { wa: null, lib: null, incoming: 0, history: 0, shown: 0, undecryptable: 0, lastIn: 0, lastUndecryptable: 0, logged: '' };
+const diag = { wa: null, lib: null, incoming: 0, history: 0, shown: 0, undecryptable: 0, lastIn: 0, lastUndecryptable: 0, logged: '', ptt: null };
 try {
   diag.lib = JSON.parse(fs.readFileSync(path.join(HERE, 'node_modules', 'baileys', 'package.json'), 'utf8')).version;
 } catch {
@@ -455,7 +455,7 @@ function status() {
     error: lastError,
     rev,
     store: REMOTE ? { ok: remote.ok, at: remote.at, error: remote.error } : null,
-    diag: { wa: diag.wa, lib: diag.lib, incoming: diag.incoming, shown: diag.shown, undecryptable: diag.undecryptable, history: diag.history, subs: subs.length, push: pushStats },
+    diag: { wa: diag.wa, lib: diag.lib, incoming: diag.incoming, shown: diag.shown, undecryptable: diag.undecryptable, history: diag.history, subs: subs.length, push: pushStats, ptt: diag.ptt },
   };
 }
 const pushStatus = () => broadcast(status());
@@ -1094,7 +1094,11 @@ async function sendMedia(chat, type, buf, mime, caption, fileName) {
   let content;
   if (type === 'ptt') {
     const ogg = await toOpus(buf);
+    const pages = oggPages(ogg);
+    const tags = pages?.[1] ? ogg.subarray(pages[1].start + pages[1].hlen, pages[1].start + pages[1].hlen + pages[1].len).toString('latin1', 12, 20) : '?';
     content = { audio: ogg, mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: await audioSeconds(ogg) };
+    diag.ptt = { at: Date.now(), inMime: mime || '?', inBytes: buf.length, outBytes: ogg.length, pages: pages?.length || 0, vendor: tags, seconds: content.seconds };
+    console.log(`بصمة: ${diag.ptt.inMime} ${buf.length}B ⇒ ogg/opus ${ogg.length}B · ${pages?.length || 0} صفحات · ${tags} · ${content.seconds}ث`);
   } else if (type === 'image') {
     content = { image: buf, caption: caption || undefined, mimetype: mime || 'image/jpeg' };
   } else if (type === 'video') {
@@ -1106,6 +1110,12 @@ async function sendMedia(chat, type, buf, mime, caption, fileName) {
   const m = await sock.sendMessage(jid, content);
   recentlySent.set(m.key.id, Date.now());
   keepSent(m);
+  if (type === 'ptt' && diag.ptt) {
+    const a = m.message?.audioMessage || {};
+    diag.ptt.sent = { ptt: !!a.ptt, mime: a.mimetype, len: Number(a.fileLength || 0), path: String(a.directPath || '').split('/').slice(0, 3).join('/'), seconds: a.seconds, waveform: !!a.waveform?.length };
+    console.log('بصمة أُرسلت:', JSON.stringify(diag.ptt.sent));
+    pushStatus();
+  }
   const lite = toLite(m);
   if (lite) rememberMedia(m, lite);
   return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid, lite };
