@@ -21,6 +21,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import 'backup_files.dart';
+import 'database/core/log_archive.dart'; // 🗄️ أرشيف السجلات
 import 'settings_manager.dart';
 import 'xz/xz_backup.dart';
 
@@ -129,6 +130,11 @@ class BackupPackage {
       final folderName = '${branch}_${now.year}-${_two(now.month)}-${_two(now.day)}';
       final dbBytes = await dbCopy.readAsBytes();
       final archive = Archive()..addFile(ArchiveFile('$folderName/debt_book.db', dbBytes.length, dbBytes));
+      // 🗄️ أرشيف السجلات القديمة: حين يتغير، وعلى الأقل مرة كل 30 يوماً (لا يتغير إلا سنوياً)
+      final logs = await LogArchive.readForBackup();
+      if (logs != null) {
+        archive.addFile(ArchiveFile('$folderName/${LogArchive.fileName}', logs.bytes.length, logs.bytes));
+      }
       final tarData = TarEncoder().encode(archive);
       final tarBytes = tarData is Uint8List ? tarData : Uint8List.fromList(tarData);
       final xz = await XzBackup.compressVerified(tarBytes, onProgress: (v) => report(0.32 + v * 0.66));
@@ -153,6 +159,7 @@ class BackupPackage {
         await dbCopy.delete();
       } catch (_) {}
       report(1.0);
+      if (logs != null) await LogArchive.markIncluded(logs.file);
       final outLen = await out.length();
       buildCount++;
       lastBuildMs = sw.elapsedMilliseconds;

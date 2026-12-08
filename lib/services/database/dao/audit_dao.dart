@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart'; // 🗜️ ضغط لقطات الفواتير (يعمل على الويب وسطح المكتب)
 
 import '../business/snapshot_chain.dart'; // 🧬 نسخ الفاتورة بالفروق
+import '../core/log_archive.dart'; // 🗄️ أرشيف السجلات
 
 /// DAO لسجل التدقيق المالي
 class AuditDao {
@@ -204,12 +205,17 @@ class AuditDao {
   ) async {
     final db = await getDatabase();
     try {
-      return await db.query(
+      final live = await db.query(
         'financial_audit_log',
         where: 'entity_type = ? AND entity_id = ?',
         whereArgs: [entityType, entityId],
         orderBy: 'created_at DESC',
       );
+      // 🗄️ + ما نُقل إلى أرشيف السجلات (أقدم من السنة الماضية)
+      final old = await LogArchive.read('financial_audit_log',
+          where: 'entity_type = ? AND entity_id = ?', whereArgs: [entityType, entityId]);
+      return LogArchive.merge(live, old, 'created_at')
+        ..sort((a, b) => '${b['created_at']}'.compareTo('${a['created_at']}'));
     } catch (e) {
       debugPrint('خطأ في جلب سجل التدقيق: $e');
       return [];
@@ -223,15 +229,17 @@ class AuditDao {
   ) async {
     final db = await getDatabase();
     try {
-      return await db.query(
+      final args = [startDate.toIso8601String(), endDate.toIso8601String()];
+      final live = await db.query(
         'financial_audit_log',
         where: 'created_at >= ? AND created_at <= ?',
-        whereArgs: [
-          startDate.toIso8601String(),
-          endDate.toIso8601String(),
-        ],
+        whereArgs: args,
         orderBy: 'created_at DESC',
       );
+      // 🗄️ فترة أقدم من السنة الماضية: من أرشيف السجلات
+      final old = await LogArchive.read('financial_audit_log', where: 'created_at >= ? AND created_at <= ?', whereArgs: args);
+      return LogArchive.merge(live, old, 'created_at')
+        ..sort((a, b) => '${b['created_at']}'.compareTo('${a['created_at']}'));
     } catch (e) {
       debugPrint('خطأ في جلب سجل التدقيق للفترة: $e');
       return [];

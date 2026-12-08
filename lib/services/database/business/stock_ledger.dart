@@ -25,6 +25,7 @@
 import 'package:sqflite/sqflite.dart';
 
 import '../../firebase_sync/uuid_helper.dart';
+import '../core/catch_up_index.dart'; // ⏱️
 
 class StockLedger {
   StockLedger._();
@@ -245,16 +246,17 @@ class StockLedger {
   // ════════════════════════════════════════════════════════════════════
 
   /// تُستدعى عند كل فتح لقاعدة البيانات (بعد ensureSchema). آمنة التكرار.
+  /// شرط «بند بلا معرّف منتج» — له فهرس جزئي بالنص نفسه (CatchUpIndex) كي لا يُمرّ
+  /// على كل البنود في كل تشغيل.
+  static const itemsMissingProductWhere = "(product_sync_uuid IS NULL OR product_sync_uuid = '')";
+
   static Future<void> migrate(Database db) async {
     // بنود قديمة بلا معرّف منتج: بالرقم ثم بالاسم (كمطابقة الخصم القديم)
-    await db.execute('''
-      UPDATE invoice_items SET product_sync_uuid = COALESCE(
+    await CatchUpIndex.update(db, 'invoice_items', '''product_sync_uuid = COALESCE(
           (SELECT sync_uuid FROM products p WHERE p.id = invoice_items.product_id
              AND p.sync_uuid IS NOT NULL AND p.sync_uuid != ''),
           (SELECT sync_uuid FROM products p WHERE p.name = invoice_items.product_name
-             AND p.sync_uuid IS NOT NULL AND p.sync_uuid != '' LIMIT 1))
-      WHERE (product_sync_uuid IS NULL OR product_sync_uuid = '')
-    ''');
+             AND p.sync_uuid IS NOT NULL AND p.sync_uuid != '' LIMIT 1))''', itemsMissingProductWhere);
     await ensureOpenings(db);
   }
 

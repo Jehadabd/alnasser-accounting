@@ -16,6 +16,7 @@ import '../erp_common.dart';
 import '../erp_ui.dart';
 import '../report_export.dart';
 import 'screen_usage.dart';
+import '../../services/database/core/log_archive.dart'; // 🗄️ أرشيف السجلات
 
 class ActivityLog {
   ActivityLog._();
@@ -114,6 +115,19 @@ class ActivityLog {
                  COALESCE(notes, entity_type || ' #' || entity_id) AS details
           FROM financial_audit_log WHERE ${fw.join(' AND ')} ORDER BY created_at DESC LIMIT 3000''', fa);
         out.addAll(f.map((r) => {...r, 'financial': 1}));
+        // 🗄️ فترة أقدم من السنة الماضية: من أرشيف السجلات (الحد نفسه)
+        if (f.length < 3000) {
+          final old = await LogArchive.read('financial_audit_log',
+              where: fw.join(' AND '), whereArgs: fa, orderBy: 'created_at DESC', limit: 3000 - f.length);
+          out.addAll(old.map((r) => {
+                'at': r['created_at'],
+                'user_name': null,
+                'action': r['operation_type'],
+                'screen': r['entity_type'],
+                'details': r['notes'] ?? '${r['entity_type']} #${r['entity_id']}',
+                'financial': 1,
+              }));
+        }
       } catch (_) {}
     }
     out.sort((x, y) => '${y['at']}'.compareTo('${x['at']}'));

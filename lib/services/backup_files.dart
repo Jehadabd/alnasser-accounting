@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'database/core/log_archive.dart'; // 🗄️ أرشيف السجلات
 import 'database/dao/audit_dao.dart';
 import 'database_service.dart';
 
@@ -143,8 +144,10 @@ class BackupFiles {
         archive = TarDecoder().decodeBytes(bytes);
       }
       if (archive != null) {
-        // الأفضل debt_book.db، وإلا أول ملف هو قاعدة SQLite فعلاً
-        final files = archive.files.where((f) => f.isFile).toList()
+        // الأفضل debt_book.db، وإلا أول ملف هو قاعدة SQLite فعلاً — ليس أرشيف السجلات
+        final files = archive.files
+            .where((f) => f.isFile && !f.name.toLowerCase().endsWith(LogArchive.fileName))
+            .toList()
           ..sort((a, b) => (b.name.toLowerCase().endsWith('debt_book.db') ? 1 : 0)
               .compareTo(a.name.toLowerCase().endsWith('debt_book.db') ? 1 : 0));
         for (final f in files) {
@@ -164,6 +167,41 @@ class BackupFiles {
     final out = File('${dir.path}/restore_${DateTime.now().millisecondsSinceEpoch}.db');
     await out.writeAsBytes(db, flush: true);
     return out;
+  }
+
+  /// 🗄️ أرشيف السجلات داخل النسخة [picked] (إن وُجد) يُدمج مع الموجود — اتحاد بلا
+  /// تكرار، لا استبدال. يُستدعى بعد استعادة ناجحة. لا أرشيف في النسخة ⇒ لا شيء.
+  static Future<int> mergeLogArchiveFrom(File picked) async {
+    try {
+      final head = await _head(picked, 300);
+      if (_isSqlite(head)) return 0; // ملف قاعدة مباشر: لا أرشيف معه
+      List<int> bytes = await picked.readAsBytes();
+      if (_starts(bytes, const [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00])) {
+        bytes = XZDecoder().decodeBytes(bytes);
+      } else if (_starts(bytes, const [0x1F, 0x8B])) {
+        bytes = GZipDecoder().decodeBytes(bytes);
+      } else if (_starts(bytes, const [0x42, 0x5A, 0x68])) {
+        bytes = BZip2Decoder().decodeBytes(bytes);
+      }
+      Archive? archive;
+      if (_starts(bytes, const [0x50, 0x4B, 0x03, 0x04])) {
+        archive = ZipDecoder().decodeBytes(bytes);
+      } else if (_looksLikeTar(bytes)) {
+        archive = TarDecoder().decodeBytes(bytes);
+      }
+      if (archive == null) return 0;
+      for (final f in archive.files) {
+        if (!f.isFile || !f.name.toLowerCase().endsWith(LogArchive.fileName)) continue;
+        final c = f.content as List<int>;
+        if (!_isSqlite(c)) continue;
+        final n = await LogArchive.mergeFromBackup(c);
+        debugPrint('🗄️ استعادة أرشيف السجلات: أُضيف $n سطراً');
+        return n;
+      }
+    } catch (e) {
+      debugPrint('🗄️ أرشيف السجلات في النسخة تعذّر دمجه (القاعدة نفسها استُعيدت): $e');
+    }
+    return 0;
   }
 
   static bool _starts(List<int> b, List<int> magic) {

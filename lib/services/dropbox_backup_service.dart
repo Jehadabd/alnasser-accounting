@@ -1022,6 +1022,7 @@ class DropboxBackupService {
       if (dbFile.path != downloadedFile.path) extracted = dbFile;
 
       final ok = await DatabaseService().restoreDatabaseFromFile(dbFile);
+      if (ok) await BackupFiles.mergeLogArchiveFrom(downloadedFile); // 🗄️ أرشيف السجلات إن كان في النسخة
       return ok
           ? BackupResult(success: true, backupName: backup.name)
           : BackupResult(success: false, error: 'فشلت الاستعادة.');

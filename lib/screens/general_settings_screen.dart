@@ -1163,6 +1163,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
       }
 
       final success = await DatabaseService().restoreDatabaseFromFile(dbFile);
+      if (success) await BackupFiles.mergeLogArchiveFrom(file); // 🗄️ أرشيف السجلات إن كان في النسخة
 
       LoadingDialog.hide(); // إغلاق حوار التحميل
       if (mounted) {

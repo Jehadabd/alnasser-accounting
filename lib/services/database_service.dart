@@ -8,7 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../erp/sales/invoice_returns.dart' show InvoiceReturns; // ↩️ حارس حذف الفاتورة التي عليها مرتجع
 import '../erp/sales/return_tx_ref.dart' show ReturnTxRef; // ↩️ مرتجع مبيعات في سجل الديون
-import 'package:flutter/foundation.dart' show kIsWeb, debugPrint; // 🌐 حراسة الويب
+import 'package:flutter/foundation.dart' show kIsWeb, debugPrint, visibleForTesting; // 🌐 حراسة الويب
 import 'package:path/path.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
@@ -62,6 +62,8 @@ import 'database/business/invoice_manager.dart';
 import 'database/business/invoice_debt_reconciler.dart'; // 🛡️ الحارس المحاسبي
 import 'diagnostics/background_integrity.dart'; // 🩺 فحص السلامة الأسبوعي في الخلفية
 import 'diagnostics/startup_timer.dart'; // ⏱️
+import 'database/core/catch_up_index.dart'; // ⏱️ التدارك عبر فهارس جزئية
+import 'database/core/log_archive.dart'; // 🗄️ أرشيف السجلات
 import 'database/business/stock_ledger.dart'; // 📦 دفتر المخزون المشترك
 import 'database/business/customer_name_rule.dart'; // 🛡️ الاسم فريد في سجل الديون
 import 'database/business/invoice_verification.dart'; // ✅ Added
@@ -278,6 +280,21 @@ class DatabaseService {
   /// يزيد مع كل فتح لقاعدة (أول تشغيل، استعادة نسخة…). من يحفظ «الجداول
   /// جاهزة» يقارن به، فلا يظن قاعدة مستعادة جاهزة.
   static int openGeneration = 0;
+
+  /// ⏱️ لاختبار الأداء: يغلق الاتصال (بعد كتابة WAL في الملف) كي يقيس الفتح التالي
+  /// زمن تشغيل حقيقياً. لا يُستدعى من البرنامج.
+  @visibleForTesting
+  Future<void> closeForReopen() async {
+    final db = _database;
+    _database = null;
+    _opening = null;
+    if (db != null && db.isOpen) {
+      try {
+        await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch (_) {}
+      await db.close();
+    }
+  }
 
   Future<Database> get database async {
     if (_database != null) return _database!;
@@ -563,6 +580,8 @@ class DatabaseService {
       debugPrint('⚠️ تحذير في فحص بدء التشغيل: $e');
     }
     if (!kIsWeb) BackgroundIntegrity.schedule(path);
+    // 🗄️ السجلات المحضة الأقدم من السنة الماضية ⇒ ملف أرشيف بجانب القاعدة (مرة/30 يوماً، في الخلفية)
+    if (!kIsWeb) LogArchive.schedule(db);
 
     StartupTimer.lap('wal checkpoint');
     // 🛡️ حارس الهجرة: مقارنة رقماً رقماً بما قبل التحويل. أي اختلاف ⇒ تُعاد
@@ -2971,12 +2990,21 @@ class DatabaseService {
     ''');
   }
 
+  /// ⏱️ شرطا «معاملة بلا هوية» — لكل منهما فهرس جزئي بالنص نفسه (CatchUpIndex)،
+  /// فلا يُمرّ على كل المعاملات في كل تشغيل.
+  static const txMissingUuidWhere =
+      "sync_uuid IS NULL OR sync_uuid = '' OR transaction_uuid IS NULL OR transaction_uuid = ''";
+  static const txLegacyUuidWhere =
+      "transaction_uuid IS NULL OR transaction_uuid = '' OR sync_uuid IS NULL OR sync_uuid = '' OR transaction_uuid != sync_uuid";
+
   Future<void> backfillMissingTransactionUuids(Database db) async {
     debugPrint('🔄 Backfilling missing transaction UUIDs...');
+    await CatchUpIndex.ensure(db, 'transactions', txMissingUuidWhere);
+    // CROSS JOIN: المعاملات أولاً (عبر الفهرس الجزئي) ثم العميل بمفتاحه — لا مرور على كل العملاء
     final List<Map<String, dynamic>> rows = await db.rawQuery(
       'SELECT t.id, t.sync_uuid, t.transaction_uuid, c.name as customer_name, t.amount_changed, t.transaction_date '
       'FROM transactions t '
-      'JOIN customers c ON c.id = t.customer_id '
+      'CROSS JOIN customers c ON c.id = t.customer_id '
       "WHERE t.sync_uuid IS NULL OR t.sync_uuid = '' OR t.transaction_uuid IS NULL OR t.transaction_uuid = ''"
     );
     
@@ -3038,6 +3066,7 @@ class DatabaseService {
   Future<void> sanitizeLegacyTransactionUuids([Database? explicitDb]) async {
     final db = explicitDb ?? await database;
     try {
+      await CatchUpIndex.ensure(db, 'transactions', txLegacyUuidWhere);
       // جلب المعاملات التي لا تحقق: transaction_uuid = sync_uuid وصالح.
       final rows = await db.query(
         'transactions',
@@ -3050,8 +3079,7 @@ class DatabaseService {
           'transaction_date',
           'is_uploaded'
         ],
-        where:
-            "transaction_uuid IS NULL OR transaction_uuid = '' OR sync_uuid IS NULL OR sync_uuid = '' OR transaction_uuid != sync_uuid",
+        where: txLegacyUuidWhere,
       );
       if (rows.isEmpty) return;
 

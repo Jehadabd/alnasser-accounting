@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import '../services/database_service.dart';
 import '../services/database/business/snapshot_chain.dart'; // 🧬 النسخ المحفوظة فروقاً
 import '../services/database/dao/audit_dao.dart';
+import '../services/database/core/log_archive.dart'; // 🗄️ أرشيف السجلات
 import 'invoice_history/invoice_history_model.dart';
 import 'invoice_history/invoice_ledger_moves.dart'; // 📒 حركات سجل الديون للفاتورة (عرض فقط)
 import '../erp/control/printed_vouchers_screen.dart'; // 🧾 سندات هذه الفاتورة المطبوعة
@@ -110,11 +111,18 @@ class _InvoiceHistoryScreenState extends State<InvoiceHistoryScreen> {
 
       // احتياطي للفواتير التي لا تملك أي نسخة محفوظة
       final List<Map<String, dynamic>> auditRows = snapshots.isEmpty
-          ? await _safeRows(() => db.query('financial_audit_log',
-              where: "entity_type = 'invoice' AND entity_id = ? "
-                  "AND operation_type IN ('invoice_create', 'invoice_update')",
-              whereArgs: [id],
-              orderBy: 'created_at ASC, id ASC'))
+          ? await _safeRows(() async {
+              const w = "entity_type = 'invoice' AND entity_id = ? "
+                  "AND operation_type IN ('invoice_create', 'invoice_update')";
+              final live = await db.query('financial_audit_log', where: w, whereArgs: [id], orderBy: 'created_at ASC, id ASC');
+              // 🗄️ فاتورة قديمة: سجلها قد يكون في أرشيف السجلات
+              final old = await LogArchive.read('financial_audit_log', where: w, whereArgs: [id]);
+              return LogArchive.merge(live, old, 'created_at')
+                ..sort((a, b) {
+                  final c = '${a['created_at']}'.compareTo('${b['created_at']}');
+                  return c != 0 ? c : ((a['id'] as num?) ?? 0).compareTo((b['id'] as num?) ?? 0);
+                });
+            })
           : <Map<String, dynamic>>[];
 
       // 📒 أثر الفاتورة في سجل الديون كما هو مكتوب (يشمل نقلها بين العملاء وتسويات الحارس)

@@ -22,6 +22,8 @@
 
 import 'package:sqflite/sqflite.dart';
 
+import '../core/log_archive.dart'; // 🗄️ أرشيف السجلات
+
 class FinancialBlackBox {
   FinancialBlackBox._();
 
@@ -107,8 +109,13 @@ class FinancialBlackBox {
   static Future<List<Map<String, Object?>>> forCustomer(DatabaseExecutor db, int customerId,
       {int limit = 20}) async {
     try {
-      return await db.query(table,
+      final live = await db.query(table,
           where: 'customer_id = ?', whereArgs: [customerId], orderBy: 'id DESC', limit: limit);
+      if (live.length >= limit) return live;
+      // 🗄️ الأقدم من السنة الماضية في أرشيف السجلات
+      final old = await LogArchive.read(table,
+          where: 'customer_id = ?', whereArgs: [customerId], orderBy: 'orig_id DESC', limit: limit - live.length);
+      return LogArchive.merge(live, old, 'at');
     } catch (_) {
       return const [];
     }

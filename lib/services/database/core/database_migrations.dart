@@ -10,6 +10,7 @@ import '../dao/audit_dao.dart'; // 🗜️ أدوات تنظيف وضغط الل
 import '../business/snapshot_chain.dart'; // 🧬 النسخ المحفوظة فروقاً
 import 'database_doctor.dart' show MaintenanceLog; // 🧰 ما فعلته الصيانة التلقائية
 import '../business/stock_ledger.dart'; // 📦 دفتر المخزون المشترك
+import 'catch_up_index.dart'; // ⏱️ التدارك عبر فهارس جزئية
 
 /// فئة مسؤولة عن إدارة مخطط قاعدة البيانات والترقيات
 class DatabaseMigrations {
@@ -1384,25 +1385,38 @@ class DatabaseMigrations {
   }
 
   /// هجرة وتصحيح القيم المالية إلى أعمدة الأعداد الصحيحة (cents/fils) لضمان الدقة المالية 100%
+  ///
+  /// ⏱️ الخطوات نفسها حرفياً (الجدول، ما يُضبط، الشرط)، لكن كل شرط له فهرس جزئي
+  /// بالنص نفسه (CatchUpIndex): يُقرأ الصف الناقص فقط بدل كل صفوف الجدول في كل تشغيل.
+  /// كل خطوة مستقلة: عمود ناقص في قاعدة قديمة يُسقط خطوته وحدها لا الخطوات بعدها.
+  /// العمود REAL يبقى المصدر (النماذج تعيد حساب الفلس إن اختلف)، فلا أثر على أي رقم.
+  /// الرصيد قبل/بعد = 0: فلسه 0 أصلاً، فلم يعد يُعاد كتابته في كل تشغيل (كان كل صف
+  /// رصيده صفر يُكتب من جديد عند كل فتح — النتيجة نفسها بلا كتابة).
+  static const centsCatchUp = <(String, String, String)>[
+    ("customers", "current_total_debt_cents = CAST(ROUND(current_total_debt * 100) AS INTEGER)", "current_total_debt_cents = 0 AND current_total_debt != 0"),
+    ("transactions", "amount_changed_cents = CAST(ROUND(amount_changed * 100) AS INTEGER)", "amount_changed_cents = 0 AND amount_changed != 0"),
+    ("transactions", "balance_before_cents = CAST(ROUND(balance_before_transaction * 100) AS INTEGER)", "balance_before_cents = 0 AND balance_before_transaction IS NOT NULL AND balance_before_transaction != 0"),
+    ("transactions", "new_balance_after_cents = CAST(ROUND(new_balance_after_transaction * 100) AS INTEGER)", "new_balance_after_cents = 0 AND new_balance_after_transaction IS NOT NULL AND new_balance_after_transaction != 0"),
+    ("invoices", "total_amount_cents = CAST(ROUND(total_amount * 100) AS INTEGER)", "(total_amount_cents = 0 AND total_amount != 0) OR (total_amount > 0 AND total_amount_cents = 0)"),
+    ("invoices", "final_total_cents = CAST(ROUND(final_total * 100) AS INTEGER)", "(final_total_cents = 0 AND final_total != 0) OR (final_total > 0 AND final_total_cents = 0)"),
+    ("invoices", "discount_cents = CAST(ROUND(discount * 100) AS INTEGER)", "discount_cents = 0 AND discount != 0"),
+    ("invoices", "amount_paid_cents = CAST(ROUND(amount_paid_on_invoice * 100) AS INTEGER)", "amount_paid_cents = 0 AND amount_paid_on_invoice != 0"),
+    ("invoice_items", "unit_price_cents = CAST(ROUND(unit_price * 100) AS INTEGER)", "(unit_price_cents = 0 AND unit_price != 0) OR (unit_price > 0 AND unit_price_cents = 0)"),
+    ("invoice_items", "cost_price_cents = CAST(ROUND(cost_price * 100) AS INTEGER)", "cost_price_cents = 0 AND cost_price != 0"),
+    ("invoice_items", "applied_price_cents = CAST(ROUND(applied_price * 100) AS INTEGER)", "(applied_price_cents = 0 AND applied_price != 0) OR (applied_price > 0 AND applied_price_cents = 0)"),
+    ("invoice_items", "item_total_cents = CAST(ROUND(item_total * 100) AS INTEGER)", "(item_total_cents = 0 AND item_total != 0) OR (item_total > 0 AND item_total_cents = 0)"),
+    ("products", "unit_price_cents = CAST(ROUND(unit_price * 100) AS INTEGER)", "unit_price_cents = 0 AND unit_price != 0"),
+    ("products", "cost_price_cents = CAST(ROUND(cost_price * 100) AS INTEGER)", "cost_price_cents = 0 AND cost_price != 0"),
+    ("suppliers", "total_debt_iqd_cents = CAST(ROUND(total_debt_iqd * 100) AS INTEGER)", "total_debt_iqd_cents = 0 AND total_debt_iqd != 0"),
+  ];
+
   static Future<void> _migrateFinancialCents(Database db) async {
-    try {
-      await db.execute("UPDATE customers SET current_total_debt_cents = CAST(ROUND(current_total_debt * 100) AS INTEGER) WHERE current_total_debt_cents = 0 AND current_total_debt != 0;");
-      await db.execute("UPDATE transactions SET amount_changed_cents = CAST(ROUND(amount_changed * 100) AS INTEGER) WHERE amount_changed_cents = 0 AND amount_changed != 0;");
-      await db.execute("UPDATE transactions SET balance_before_cents = CAST(ROUND(balance_before_transaction * 100) AS INTEGER) WHERE balance_before_cents = 0 AND balance_before_transaction IS NOT NULL;");
-      await db.execute("UPDATE transactions SET new_balance_after_cents = CAST(ROUND(new_balance_after_transaction * 100) AS INTEGER) WHERE new_balance_after_cents = 0 AND new_balance_after_transaction IS NOT NULL;");
-      await db.execute("UPDATE invoices SET total_amount_cents = CAST(ROUND(total_amount * 100) AS INTEGER) WHERE (total_amount_cents = 0 AND total_amount != 0) OR (total_amount > 0 AND total_amount_cents = 0);");
-      await db.execute("UPDATE invoices SET final_total_cents = CAST(ROUND(final_total * 100) AS INTEGER) WHERE (final_total_cents = 0 AND final_total != 0) OR (final_total > 0 AND final_total_cents = 0);");
-      await db.execute("UPDATE invoices SET discount_cents = CAST(ROUND(discount * 100) AS INTEGER) WHERE discount_cents = 0 AND discount != 0;");
-      await db.execute("UPDATE invoices SET amount_paid_cents = CAST(ROUND(amount_paid_on_invoice * 100) AS INTEGER) WHERE amount_paid_cents = 0 AND amount_paid_on_invoice != 0;");
-      await db.execute("UPDATE invoice_items SET unit_price_cents = CAST(ROUND(unit_price * 100) AS INTEGER) WHERE (unit_price_cents = 0 AND unit_price != 0) OR (unit_price > 0 AND unit_price_cents = 0);");
-      await db.execute("UPDATE invoice_items SET cost_price_cents = CAST(ROUND(cost_price * 100) AS INTEGER) WHERE cost_price_cents = 0 AND cost_price != 0;");
-      await db.execute("UPDATE invoice_items SET applied_price_cents = CAST(ROUND(applied_price * 100) AS INTEGER) WHERE (applied_price_cents = 0 AND applied_price != 0) OR (applied_price > 0 AND applied_price_cents = 0);");
-      await db.execute("UPDATE invoice_items SET item_total_cents = CAST(ROUND(item_total * 100) AS INTEGER) WHERE (item_total_cents = 0 AND item_total != 0) OR (item_total > 0 AND item_total_cents = 0);");
-      await db.execute("UPDATE products SET unit_price_cents = CAST(ROUND(unit_price * 100) AS INTEGER) WHERE unit_price_cents = 0 AND unit_price != 0;");
-      await db.execute("UPDATE products SET cost_price_cents = CAST(ROUND(cost_price * 100) AS INTEGER) WHERE cost_price_cents = 0 AND cost_price != 0;");
-      await db.execute("UPDATE suppliers SET total_debt_iqd_cents = CAST(ROUND(total_debt_iqd * 100) AS INTEGER) WHERE total_debt_iqd_cents = 0 AND total_debt_iqd != 0;");
-    } catch (e) {
-      debugPrint('Financial Cents Migration Error: $e');
+    for (final (table, set, where) in centsCatchUp) {
+      try {
+        await CatchUpIndex.update(db, table, set, where);
+      } catch (e) {
+        debugPrint('Financial Cents Migration Error ($table): $e');
+      }
     }
   }
 

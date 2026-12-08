@@ -86,7 +86,9 @@ class InvoiceDao {
     final no = normalizeInvoiceNo(searchId ?? '');
     if (no.isNotEmpty) {
       // ✅ البحث برقم الفاتورة التجاري فقط (invoice_number)؛ الـ id الداخلي للتتبع التقني حصراً
-      whereClause += ' AND invoice_number LIKE ?';
+      // ⏱️ البحث داخل فهرس الرقم (idx_invoices_number: الرقم + المعرّف فقط) بدل صفوف
+      //    الفواتير كاملة (44 عموداً): النتيجة نفسها بنصف الزمن تقريباً مع 20 سنة.
+      whereClause += ' AND id IN (SELECT id FROM invoices WHERE invoice_number LIKE ?)';
       args.add('%$no%');
     }
 
