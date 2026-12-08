@@ -593,11 +593,27 @@ function toLite(m) {
   }
 }
 
+// مرجع تنزيل مختصر: المفتاح وحقول الوسائط فقط (بلا الصورة المصغّرة jpegThumbnail التي تكبر
+// الملف المحفوظ أضعافاً). يكفي للتنزيل ولإعادة الرفع حين تنتهي صلاحية الرابط عند واتساب.
+const MEDIA_FIELDS = ['url', 'directPath', 'mediaKey', 'mediaKeyTimestamp', 'mimetype', 'fileEncSha256', 'fileSha256', 'fileLength', 'fileName', 'caption', 'seconds', 'ptt', 'width', 'height', 'pageCount', 'title'];
+const MEDIA_MAX = 3000;
+function slimMedia(m) {
+  const c = normalizeMessageContent(m.message);
+  const type = c && getContentType(c);
+  const body = c?.[type];
+  if (!body) return m;
+  const slim = {};
+  for (const f of MEDIA_FIELDS) if (body[f] != null) slim[f] = body[f];
+  return { key: m.key, messageTimestamp: m.messageTimestamp, message: { [type]: slim } };
+}
 function rememberMedia(m, lite) {
   if (!lite?.media) return;
-  media[lite.id] = { m, at: Date.now() };
+  media[lite.id] = { m: slimMedia(m), at: Date.now() };
   const cut = Date.now() - MEDIA_DAYS * 86400000;
-  for (const [k, v] of Object.entries(media)) if (v.at < cut) delete media[k];
+  const ids = Object.keys(media);
+  for (const k of ids) if (media[k].at < cut) delete media[k];
+  const left = Object.keys(media);
+  if (left.length > MEDIA_MAX) for (const k of left.sort((a, b) => media[a].at - media[b].at).slice(0, left.length - MEDIA_MAX)) delete media[k];
   saveLater('media.enc', () => media, 1500);
 }
 
@@ -1309,7 +1325,17 @@ export const server = http.createServer(async (req, res) => {
       const ref = media[id];
       if (!ref) return json(res, 404, { ok: false, error: 'gone' });
       await ensureConnected();
-      let buf = await downloadMediaMessage(ref.m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
+      let buf;
+      try {
+        buf = await downloadMediaMessage(ref.m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
+      } catch (e) {
+        // الرابط عند واتساب انتهى (404/410): نطلب من الهاتف إعادة رفعه ثم نعيد التنزيل
+        console.error('تعذّر تنزيل وسائط، أطلب إعادة رفعها:', String(e?.message || e).slice(0, 120));
+        const fresh = await sock.updateMediaMessage(ref.m);
+        ref.m = slimMedia(fresh);
+        saveLater('media.enc', () => media, 1500);
+        buf = await downloadMediaMessage(fresh, 'buffer', {});
+      }
       const lite = toLite(ref.m);
       let mime = lite?.mime || 'application/octet-stream';
       if (lite?.type === 'ptt' || lite?.type === 'audio') {
@@ -1321,9 +1347,9 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (route === 'POST /api/media-done') {
-      const b = JSON.parse((await readBody(req, 64 * 1024)).toString('utf8') || '{}');
-      for (const id of b.ids || []) delete media[id];
-      saveLater('media.enc', () => media, 1500);
+      // كان يحذف المرجع بعد أول تنزيل فلا يجده جهاز ثانٍ («انتهت مدة الوسائط»). يبقى الآن
+      // MEDIA_DAYS يوماً لكل الأجهزة؛ الطلب مقبول لتوافق النسخ القديمة من التطبيق.
+      await readBody(req, 64 * 1024);
       return json(res, 200, { ok: true });
     }
 

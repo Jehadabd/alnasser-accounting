@@ -661,6 +661,10 @@ async function loadMedia(m) {
       await db.put('msgs', m);
       return null;
     }
+    if (m.gone) {
+      m.gone = false;
+      await db.put('msgs', m);
+    }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     const blob = await r.blob();
     await db.put('media', { k: m.k, blob, at: Date.now() });
@@ -1058,12 +1062,55 @@ async function openChat(jid) {
   markRead();
 }
 
+const reduceMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 function closeChat() {
   if (recorder) stopRecording(false);
-  S.open = null;
-  S.thread = new Map();
-  S.elCache = new Map();
-  render(true);
+  const scr = document.querySelector('.chat-screen');
+  const finish = () => {
+    S.open = null;
+    S.thread = new Map();
+    S.elCache = new Map();
+    render(true);
+  };
+  if (!scr || reduceMotion()) return finish();
+  // الشاشة تنزلق خارجة كما في واتساب، والقائمة تظهر تحتها
+  if (scr.style.transform) scr.style.transform = 'translateX(-100%)'; // يكمل من حيث تركه السحب
+  else scr.classList.add('slide-out');
+  setTimeout(finish, 190);
+}
+
+/** سحب من حافة الشاشة للرجوع (كإيماءة الآيفون؛ الحافة اليمنى لأن الواجهة عربية). */
+function edgeSwipeBack(scr) {
+  let x0 = null;
+  let y0 = 0;
+  let dx = 0;
+  let locked = false;
+  scr.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    x0 = t.clientX > window.innerWidth - 28 ? t.clientX : null;
+    y0 = t.clientY;
+    dx = 0;
+    locked = false;
+  }, { passive: true });
+  scr.addEventListener('touchmove', (e) => {
+    if (x0 == null) return;
+    const t = e.touches[0];
+    const mx = t.clientX - x0;
+    if (!locked) {
+      if (Math.abs(t.clientY - y0) > Math.abs(mx)) return void (x0 = null); // تمرير عمودي
+      locked = true;
+      scr.classList.add('dragging');
+    }
+    dx = Math.min(0, mx);
+    scr.style.transform = `translateX(${dx}px)`;
+  }, { passive: true });
+  scr.addEventListener('touchend', () => {
+    if (x0 == null) return;
+    x0 = null;
+    scr.classList.remove('dragging');
+    if (-dx > window.innerWidth * 0.3) history.back();
+    else scr.style.transform = '';
+  });
 }
 
 async function loadOlder() {
@@ -1225,15 +1272,81 @@ function homeScreen() {
         ...[['all', 'الكل'], ['unread', 'غير المقروءة'], ['groups', 'المجموعات']].map(([k, t]) =>
           h('button', { class: `chip ${S.filter === k ? 'on' : ''}`, role: 'tab', 'aria-selected': String(S.filter === k), onclick: () => { S.filter = k; render(true); } }, t)))),
     h('div', { id: 'banners' }),
+    h('div', { class: 'ptr', id: 'ptr', 'aria-hidden': 'true' }, h('span', { class: 'ptr-ring' })),
     h('main', { class: 'list', id: 'chatlist' }),
     tabs(),
   );
+}
+
+// ── السحب للتحديث (كقائمة الدردشات في واتساب) ──
+function pullToRefresh(scroller, ind, onRefresh) {
+  let y0 = null;
+  let d = 0;
+  let busy = false;
+  const set = (v, spin) => {
+    ind.style.height = `${v}px`;
+    ind.style.setProperty('--p', String(Math.min(1, v / 64)));
+    ind.classList.toggle('spinning', !!spin);
+  };
+  scroller.addEventListener('touchstart', (e) => {
+    y0 = busy || scroller.scrollTop > 0 ? null : e.touches[0].clientY;
+    d = 0;
+    ind.classList.add('dragging');
+  }, { passive: true });
+  scroller.addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    const dy = e.touches[0].clientY - y0;
+    if (dy <= 0) {
+      if (d) set((d = 0));
+      return;
+    }
+    d = Math.min(110, dy * 0.45); // مقاومة كالسحب الأصلي
+    set(d);
+    if (e.cancelable) e.preventDefault(); // لا ارتداد للصفحة كلها
+  }, { passive: false });
+  const end = async () => {
+    ind.classList.remove('dragging');
+    if (y0 == null) return;
+    y0 = null;
+    if (d < 64) return set(0);
+    busy = true;
+    set(56, true);
+    navigator.vibrate?.(8);
+    try {
+      await onRefresh();
+    } finally {
+      busy = false;
+      set(0);
+    }
+  };
+  scroller.addEventListener('touchend', end);
+  scroller.addEventListener('touchcancel', end);
+}
+
+/** تحديث يدوي: اتصال جديد إن انقطع، وإلا طلب ما فات من الخادم، ثم إعادة الرسم. */
+async function refreshAll() {
+  const t0 = Date.now();
+  if (!S.ws) {
+    S.retry = 0;
+    connect();
+  } else if (S.wsOpen) {
+    S.synced = false;
+    wsSend({ t: 'hello', after: S.seq });
+  }
+  for (let i = 0; i < 60 && !S.synced; i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, Math.max(0, 600 - (Date.now() - t0)))); // ليُرى المؤشر
+  render(true);
+  if (!S.synced) toast('تعذّر الاتصال بالخادم — حاول بعد قليل');
 }
 
 function paintHome() {
   $('#banners')?.replaceChildren(...banners());
   const box = $('#chatlist');
   if (!box) return;
+  if (!box._ptr) {
+    box._ptr = true;
+    pullToRefresh(box, $('#ptr'), refreshAll);
+  }
   const q = latinDigits(S.q.trim().toLowerCase());
   let list = [...S.chats.values()].filter((c) => c.ts > 0);
   if (S.filter === 'unread') list = list.filter((c) => c.unread);
@@ -1249,8 +1362,20 @@ function paintHome() {
     );
     return;
   }
-  box.replaceChildren(...list.slice(0, 400).map(chatRow));
+  // صفوف ثابتة تُعاد استعمالها: لا يُعاد بناء 400 صف مع كل حدث (كان سبب التقطّع)
+  const els = list.slice(0, 400).map((c) => {
+    const l = c.last || {};
+    const sig = `${displayName(c.jid)}|${c.ts}|${c.unread}|${l.text}|${l.status}|${l.fromMe}|${l.author}|${S.urls.has(`av|${c.jid}`)}|${listTime(c.ts)}`;
+    const hit = rowCache.get(c.jid);
+    if (hit && hit.sig === sig) return hit.el;
+    const el = chatRow(c);
+    rowCache.set(c.jid, { sig, el });
+    return el;
+  });
+  const kids = box.children;
+  if (kids.length !== els.length || els.some((el, i) => kids[i] !== el)) box.replaceChildren(...els);
 }
+const rowCache = new Map();
 
 function chatRow(c) {
   const l = c.last || {};
@@ -1370,7 +1495,7 @@ function chatScreen() {
   const file = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, hidden: true, onchange: (e) => pickFiles(e.target) });
   const cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: (e) => pickFiles(e.target) });
   const docIn = h('input', { type: 'file', hidden: true, onchange: (e) => pickFiles(e.target, 'document') });
-  const scr = h('div', { class: 'screen chat-screen slide-in' },
+  const scr = h('div', { class: `screen chat-screen ${reduceMotion() ? '' : 'slide-in'}` },
     h('header', { class: 'bar chat-head' },
       h('button', { class: 'icon-btn', 'aria-label': 'رجوع', html: I.back, onclick: () => history.back() }),
       h('div', { class: 'who' }, avatarEl(jid, 'sm'),
@@ -1388,6 +1513,7 @@ function chatScreen() {
   const comp = scr.querySelector('#composer');
   comp._normal = [...comp.childNodes];
   new ResizeObserver(() => fitBars(scr)).observe(scr.querySelector('#foot'));
+  edgeSwipeBack(scr);
   return scr;
 }
 
@@ -1622,7 +1748,8 @@ function mediaEl(m) {
     return box;
   }
   if (m.gone) {
-    box.append(h('div', { class: 'text', style: 'padding:30px 12px;text-align:center;color:var(--muted);font-size:14px' }, 'انتهت مدة الوسائط على الخادم — افتحها من الهاتف'));
+    box.append(h('button', { class: 'text', style: 'padding:30px 12px;text-align:center;color:var(--muted);font-size:14px;width:100%',
+      onclick: () => { m.gone = false; S.elCache.delete(m.k); loadMedia(m); } }, 'غير متوفر على الخادم — اضغط لإعادة المحاولة'));
     return box;
   }
   mediaUrl(m).then((x) => {
@@ -1657,13 +1784,48 @@ function voiceEl(m) {
   return el;
 }
 
+// الملف يُعرض داخل التطبيق، والمشاركة/الحفظ بزر مستقل: الآيفون يرفض navigator.share إن جاء
+// بعد انتظار التنزيل (انتهت «لمسة المستخدم») — فكان الملف لا يفتح أبداً.
 async function openDoc(m) {
   const u = (await mediaUrl(m)) || (await loadMedia(m));
   if (!u) return;
   const rec = await db.get('media', m.k);
-  const f = new File([rec.blob], m.fileName || 'file', { type: m.mime || rec.blob.type });
-  if (navigator.canShare?.({ files: [f] })) navigator.share({ files: [f] }).catch(() => {});
-  else window.open(u, '_blank');
+  if (!rec?.blob) return;
+  docViewer(m, u, rec.blob);
+}
+
+function docViewer(m, u, blob) {
+  const name = m.fileName || 'ملف';
+  const type = m.mime || blob.type || 'application/octet-stream';
+  const f = new File([blob], name, { type });
+  const kb = blob.size / 1024;
+  const size = kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(kb))} KB`;
+  const canPreview = /pdf|^image\/|^text\//i.test(type);
+  const share = async () => {
+    try {
+      if (navigator.canShare?.({ files: [f] })) await navigator.share({ files: [f], title: name });
+      else {
+        const a = h('a', { href: u, download: name });
+        document.body.append(a);
+        a.click();
+        a.remove();
+      }
+    } catch (e) {
+      if (e?.name !== 'AbortError') toast('تعذّرت المشاركة');
+    }
+  };
+  const el = h('div', { class: 'viewer doc-viewer', role: 'dialog', 'aria-label': name },
+    h('header', { class: 'bar' },
+      h('button', { class: 'icon-btn', 'aria-label': 'إغلاق', html: I.close, onclick: () => el.remove() }),
+      h('h1', { dir: 'auto', style: 'font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, name),
+      h('button', { class: 'icon-btn', 'aria-label': 'مشاركة أو حفظ', html: I.share || I.down, onclick: share })),
+    canPreview
+      ? h('iframe', { class: 'doc-frame', src: u, title: name })
+      : h('div', { class: 'doc-card' }, h('span', { html: I.doc }), h('b', {}, name), h('span', {}, `${size} · ${type}`)),
+    h('div', { class: 'doc-actions' },
+      h('button', { class: 'btn block', onclick: share }, 'مشاركة / حفظ في الملفات'),
+      h('button', { class: 'btn ghost block', onclick: () => window.open(u, '_blank') }, 'فتح في المتصفح')));
+  app.append(el);
 }
 
 function viewImage(u, cap) {
