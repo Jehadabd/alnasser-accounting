@@ -49,4 +49,28 @@ void main() {
     final server = utf8.decode(zip.findFile('server.js')!.content as List<int>);
     expect(server, contains("app: 'owner-chat'"));
   });
+
+  test('عنوان مساحة Hugging Face يُبنى بقاعدتها', () {
+    expect(OwnerChatService.hfHost('Jihad_Ali/alnaser-owner-chat'), 'https://jihad-ali-alnaser-owner-chat.hf.space');
+    expect(OwnerChatService.hfHost('abc/alnaser-owner-chat'), 'https://abc-alnaser-owner-chat.hf.space');
+  });
+
+  test('README المساحة يعلن Docker على المنفذ 8080 (ما يقرأه Hugging Face)', () {
+    final r = OwnerChatService.hfReadme();
+    expect(r.startsWith('---\n'), isTrue);
+    expect(r, contains('sdk: docker\n'));
+    expect(r, contains('app_port: 8080\n'));
+  });
+
+  test('الأيقونات تُرفع نصاً (icons.json) لا صوراً ثنائية', () async {
+    expect(OwnerChatService.files.where((f) => f.endsWith('.png')), isEmpty);
+    final zip = ZipDecoder().decodeBytes(await OwnerChatService.buildZip());
+    final icons = jsonDecode(utf8.decode(zip.findFile('public/icons.json')!.content as List<int>)) as Map;
+    expect(icons.keys, containsAll(['icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png']));
+  });
+
+  test('رمز ليس من Hugging Face يُرفض قبل أي اتصال', () async {
+    await expectLater(OwnerChatService.deployHf('abc', (_) {}), throwsA(isA<OwnerChatDeployException>()));
+    expect(await OwnerChatService.hfToken(), '');
+  });
 }

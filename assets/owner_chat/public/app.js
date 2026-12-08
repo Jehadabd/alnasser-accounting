@@ -258,6 +258,12 @@ function connect() {
   ws.onerror = () => ws.close();
 }
 
+// نبضة «أشاهد الآن» كل 15 ثانية: الخادم لا يرسل إشعاراً ما دامت تصله، ويرسله فور انقطاعها
+// (حتى لو بقي الاتصال عالقاً بعد إغلاق التطبيق دون إشعار).
+setInterval(() => {
+  if (document.visibilityState === 'visible') wsSend({ t: 'vis', v: true });
+}, 15000);
+
 function wsSend(o) {
   if (S.ws && S.wsOpen) {
     S.ws.send(JSON.stringify(o));
@@ -358,6 +364,7 @@ async function applyBatch(items) {
   let last = S.seq;
   const touched = new Set();
   const autoDl = [];
+  let banner = null;
   await db.tx(['msgs', 'chats'], 'readwrite', async ({ msgs, chats }) => {
     for (const ev of items) {
       if (!(ev.seq > last)) continue;
@@ -421,6 +428,7 @@ async function applyBatch(items) {
         if (S.open === m.chat) S.thread.set(k, rec);
         touched.add(m.chat);
         if (!ev.history && rec.media && ['image', 'ptt', 'audio', 'sticker'].includes(rec.type)) autoDl.push(rec);
+        if (!ev.history && !m.fromMe && S.open !== m.chat) banner = rec;
       }
     }
   });
@@ -430,7 +438,21 @@ async function applyBatch(items) {
   if (S.open && touched.has(S.open)) markRead();
   render();
   badge();
+  if (banner && S.open && document.visibilityState === 'visible') inAppBanner(banner);
   for (const m of autoDl) loadMedia(m).catch(() => {});
+}
+
+/** إشعار داخل التطبيق حين تصل رسالة لمحادثة أخرى (كما في واتساب). */
+function inAppBanner(m) {
+  document.querySelector('.in-banner')?.remove();
+  const el = h('button', { class: 'in-banner', onclick: () => { el.remove(); openChat(m.chat); } },
+    avatarEl(m.chat, 'sm'),
+    h('span', { class: 'in-banner-t' },
+      h('b', {}, displayName(m.chat)),
+      h('span', {}, `${isGroup(m.chat) && m.authorName ? `${m.authorName}: ` : ''}${previewOf(m)}`)));
+  document.body.append(el);
+  navigator.vibrate?.(15);
+  setTimeout(() => el.remove(), 4000);
 }
 
 async function onSent({ temp, id, ts, chat }) {
@@ -1743,6 +1765,13 @@ function paintSettings() {
     } }, 'حماية البيانات من الحذف التلقائي')));
   fillStorage(kvs);
 
+  if (st.store) {
+    cards.push(h('section', { class: 'card' },
+      h('h2', {}, 'الحفظ على الخادم'),
+      h('p', {}, st.store.ok === false
+        ? `هنا وقع خطأ في حفظ الحالة: ${st.store.error || ''}`
+        : st.store.at ? `آخر حفظ: ${dayLabel(st.store.at)} ${tf.format(st.store.at)} — إن أُعيد تشغيل الخادم يستعيد الربط وحده.` : 'يُحفظ خلال دقائق من أول ربط.')));
+  }
   if (st.linked) {
     cards.push(h('section', { class: 'card' },
       h('h2', {}, 'نسخة الربط'),

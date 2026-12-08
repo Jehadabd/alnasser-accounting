@@ -38,6 +38,8 @@ class OwnerChatService {
   static const _kKey = 'owner_chat_key';
   static const _kUrl = 'owner_chat_url';
   static const _kOkUrl = 'owner_chat_ok_url';
+  static const _kHfToken = 'owner_chat_hf_token';
+  static const _kHfSpace = 'owner_chat_hf_space';
 
   /// ملفات الخادم وتطبيق الويب كما في assets/owner_chat (يجب أن تطابق pubspec.yaml).
   static const files = [
@@ -50,10 +52,7 @@ class OwnerChatService {
     'public/app.css',
     'public/sw.js',
     'public/manifest.webmanifest',
-    'public/icon-180.png',
-    'public/icon-192.png',
-    'public/icon-512.png',
-    'public/icon-maskable-512.png',
+    'public/icons.json', // الأيقونات نصاً: يقدّمها الخادم كصور (بعض الاستضافات ترفض الملفات الثنائية)
   ];
 
   // ───────────── المفتاح ─────────────
@@ -177,4 +176,170 @@ class OwnerChatService {
     await f.writeAsBytes(bytes, flush: true);
     return f;
   }
+
+  // ───────────── Hugging Face Spaces (رفع وتشغيل تلقائي) ─────────────
+  // مجاني بلا بطاقة: حاوية Docker (معالجان، 16GB). قرصها يُمسح عند إعادة التشغيل، فالخادم يحفظ
+  // حالته مشفّرة في مستودع بيانات خاص على الحساب نفسه (STORE_REPO) ويستعيدها وحده.
+
+  static const _hub = 'https://huggingface.co';
+  static const spaceName = 'alnaser-owner-chat';
+  static const storeName = 'alnaser-owner-chat-state';
+
+  static Future<String> hfToken() async => await _secure.read(key: _kHfToken) ?? '';
+  static Future<void> setHfToken(String t) => _secure.write(key: _kHfToken, value: t.trim());
+  static Future<String> hfSpace() async => (await SharedPreferences.getInstance()).getString(_kHfSpace) ?? '';
+
+  /// اسم النطاق كما يبنيه Hugging Face: user/name ⇒ user-name.hf.space (حروف صغيرة، والرموز «-»).
+  @visibleForTesting
+  static String hfHost(String spaceId) =>
+      'https://${spaceId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '')}.hf.space';
+
+  /// README الخاص بالمساحة: رأس YAML يخبر Hugging Face أنها Docker على المنفذ 8080.
+  @visibleForTesting
+  static String hfReadme() => '---\n'
+      'title: Alnaser Owner Chat\n'
+      'emoji: 💬\n'
+      'colorFrom: green\n'
+      'colorTo: gray\n'
+      'sdk: docker\n'
+      'app_port: 8080\n'
+      'pinned: false\n'
+      '---\n\n'
+      'خادم «رسائل المالك» — برنامج الناصر. التفاصيل في DOCS.md.\n';
+
+  static Map<String, String> _auth(String token) => {'authorization': 'Bearer $token'};
+
+  static Future<http.Response> _post(String path, String token, Object body, {Duration timeout = const Duration(seconds: 60)}) =>
+      http
+          .post(Uri.parse('$_hub$path'), headers: {..._auth(token), 'content-type': 'application/json'}, body: jsonEncode(body))
+          .timeout(timeout);
+
+  static String _err(http.Response r) {
+    try {
+      final j = jsonDecode(r.body);
+      if (j is Map && j['error'] != null) return '${r.statusCode}: ${j['error']}';
+    } catch (_) {}
+    return '${r.statusCode}: ${r.body.length > 160 ? r.body.substring(0, 160) : r.body}';
+  }
+
+  /// يرفع الخادم ويشغّله على Hugging Face ثم ينتظر حتى يعمل. يعيد عنوانه.
+  /// [step] يُستدعى بكل خطوة (نص عربي) للعرض.
+  static Future<String> deployHf(String token, void Function(String) step) async {
+    token = token.trim();
+    if (!token.startsWith('hf_')) throw const OwnerChatDeployException('الرمز يبدأ بـ hf_ — انسخه من صفحة Access Tokens');
+    await setHfToken(token);
+
+    step('التحقق من الحساب…');
+    final who = await http.get(Uri.parse('$_hub/api/whoami-v2'), headers: _auth(token)).timeout(const Duration(seconds: 30));
+    if (who.statusCode == 401) throw const OwnerChatDeployException('الرمز غير صحيح أو منتهٍ');
+    if (who.statusCode != 200) throw OwnerChatDeployException('تعذّر التحقق من الحساب (${_err(who)})');
+    final user = (jsonDecode(who.body) as Map)['name'] as String?;
+    if (user == null || user.isEmpty) throw const OwnerChatDeployException('لم يُعرف اسم الحساب');
+    final spaceId = '$user/$spaceName';
+    final storeId = '$user/$storeName';
+
+    step('تجهيز المساحة $spaceId…');
+    for (final body in [
+      {'name': spaceName, 'type': 'space', 'sdk': 'docker', 'private': false},
+      {'name': storeName, 'type': 'dataset', 'private': true},
+    ]) {
+      final r = await _post('/api/repos/create', token, body);
+      if (r.statusCode != 200 && r.statusCode != 201 && r.statusCode != 409) {
+        if (r.statusCode == 403) throw const OwnerChatDeployException('الرمز للقراءة فقط — أنشئ رمزاً بصلاحية Write');
+        throw OwnerChatDeployException('تعذّر إنشاء ${body['name']} (${_err(r)})');
+      }
+    }
+
+    // العنوان كما يعرفه Hugging Face (وإلا نبنيه بقاعدته)
+    var host = hfHost(spaceId);
+    try {
+      final info = await http.get(Uri.parse('$_hub/api/spaces/$spaceId'), headers: _auth(token)).timeout(const Duration(seconds: 30));
+      final j = jsonDecode(info.body);
+      if (j is Map) {
+        final h = j['host'] ?? (j['subdomain'] != null ? 'https://${j['subdomain']}.hf.space' : null);
+        if (h is String && h.startsWith('https://')) host = h.replaceAll(RegExp(r'/+$'), '');
+      }
+    } catch (_) {}
+
+    step('حفظ الأسرار في المساحة (المفتاح، مستودع الحالة)…');
+    final secrets = {
+      'ACCESS_KEY': await key(),
+      'HF_TOKEN': token,
+      'STORE_REPO': storeId,
+      'PUBLIC_URL': host,
+    };
+    for (final e in secrets.entries) {
+      final r = await _post('/api/spaces/$spaceId/secrets', token, {'key': e.key, 'value': e.value});
+      if (r.statusCode != 200 && r.statusCode != 201) throw OwnerChatDeployException('تعذّر حفظ ${e.key} (${_err(r)})');
+    }
+
+    step('رفع الملفات…');
+    final files = <Map<String, String>>[];
+    for (final f in files0) {
+      final data = await rootBundle.load('assets/owner_chat/$f');
+      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final path = f == 'README.md' ? 'DOCS.md' : f;
+      files.add({'path': path, 'content': base64Encode(bytes), 'encoding': 'base64'});
+    }
+    files.add({'path': 'README.md', 'content': base64Encode(utf8.encode(hfReadme())), 'encoding': 'base64'});
+    final c = await _post('/api/spaces/$spaceId/commit/main', token, {'summary': 'رسائل المالك', 'files': files},
+        timeout: const Duration(minutes: 3));
+    if (c.statusCode != 200 && c.statusCode != 201) throw OwnerChatDeployException('تعذّر رفع الملفات (${_err(c)})');
+    await (await SharedPreferences.getInstance()).setString(_kHfSpace, spaceId);
+
+    step('البناء والتشغيل على Hugging Face (أول مرة 3–6 دقائق)…');
+    final end = DateTime.now().add(const Duration(minutes: 15));
+    String last = '';
+    var restarted = false;
+    while (DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(seconds: 6));
+      try {
+        final r = await http.get(Uri.parse('$_hub/api/spaces/$spaceId/runtime'), headers: _auth(token)).timeout(const Duration(seconds: 20));
+        final stage = '${(jsonDecode(r.body) as Map)['stage'] ?? ''}';
+        if (stage != last) {
+          last = stage;
+          step('الحالة: ${_stageAr(stage)}');
+        }
+        if (stage == 'RUNNING') {
+          final chk = await check(host);
+          if (chk.ok) return host;
+        } else if (stage.endsWith('_ERROR')) {
+          throw OwnerChatDeployException('فشل ${_stageAr(stage)} — افتح سجلات المساحة: $_hub/spaces/$spaceId?logs=build');
+        } else if ((stage == 'SLEEPING' || stage == 'PAUSED' || stage == 'STOPPED') && !restarted) {
+          restarted = true;
+          await _post('/api/spaces/$spaceId/restart', token, const {});
+        }
+      } on OwnerChatDeployException {
+        rethrow;
+      } catch (_) {
+        // انقطاع لحظي: نعيد المحاولة
+      }
+    }
+    throw OwnerChatDeployException('لم يكتمل التشغيل خلال 15 دقيقة — آخر حالة: ${_stageAr(last)}. افتح $_hub/spaces/$spaceId');
+  }
+
+  /// ملفات الرفع إلى Hugging Face (README.md الخاص بنا يُرفع باسم DOCS.md).
+  static List<String> get files0 => files;
+
+  static String _stageAr(String s) => const {
+        'NO_APP_FILE': 'بانتظار الملفات',
+        'BUILDING': 'يُبنى',
+        'APP_STARTING': 'يبدأ التشغيل',
+        'RUNNING': 'يعمل',
+        'RUNNING_BUILDING': 'يعمل ويُعاد بناؤه',
+        'BUILD_ERROR': 'البناء',
+        'RUNTIME_ERROR': 'التشغيل',
+        'CONFIG_ERROR': 'الإعدادات',
+        'SLEEPING': 'نائم',
+        'PAUSED': 'متوقف مؤقتاً',
+        'STOPPED': 'متوقف',
+      }[s] ??
+      s;
+}
+
+class OwnerChatDeployException implements Exception {
+  const OwnerChatDeployException(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }

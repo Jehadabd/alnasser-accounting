@@ -11,8 +11,12 @@
 //   • الإشعارات Web Push (iOS 16.4+ للتطبيق المضاف إلى الشاشة الرئيسية).
 //   • البصمة: الآيفون يسجّل AAC ⇒ تُحوَّل إلى OGG/Opus (بصمة واتساب)، والواردة
 //     OGG/Opus ⇒ AAC ليشغّلها الآيفون. ffmpeg من ffmpeg-static.
+//   • استضافة قرصها يُمسح (Hugging Face Spaces وأمثالها): مع HF_TOKEN و STORE_REPO تُحفظ
+//     الحالة كلها (الربط، الطابور، مفتاح الإشعارات…) مشفّرةً في مستودع خاص، وتُستعاد عند
+//     الإقلاع دون الآيفون. ومع PUBLIC_URL يزور الخادم نفسه كل 20 دقيقة فلا ينام.
 //
-// المتغيرات: ACCESS_KEY (إلزامي، 24+ حرفاً)، PORT (8080)، HOST (0.0.0.0)، STATE_DIR (./data)
+// المتغيرات: ACCESS_KEY (إلزامي، 24+ حرفاً)، PORT (8080)، HOST (0.0.0.0)، STATE_DIR (./data)،
+//            HF_TOKEN + STORE_REPO (اختياري)، PUBLIC_URL (اختياري؛ في Hugging Face يُعرف وحده)
 
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -87,22 +91,137 @@ function decrypt(b64) {
 
 const file = (n) => path.join(STATE_DIR, n);
 const timers = {};
-function saveLater(name, get, ms = 400) {
-  clearTimeout(timers[name]);
-  timers[name] = setTimeout(() => {
-    try {
-      const v = get();
-      if (v == null) {
-        fs.rmSync(file(name), { force: true });
-      } else {
-        fs.writeFileSync(`${file(name)}.tmp`, encrypt(v));
-        fs.renameSync(`${file(name)}.tmp`, file(name));
-      }
-    } catch (e) {
-      console.error(`تعذّر حفظ ${name}:`, e.message);
+const pendingSaves = {}; // name ⇒ get (لم يُكتب بعد)
+
+function writeNow(name, get) {
+  try {
+    const v = get();
+    if (v == null) {
+      fs.rmSync(file(name), { force: true });
+    } else {
+      fs.writeFileSync(`${file(name)}.tmp`, encrypt(v));
+      fs.renameSync(`${file(name)}.tmp`, file(name));
     }
+  } catch (e) {
+    console.error(`تعذّر حفظ ${name}:`, e.message);
+  }
+}
+
+function saveLater(name, get, ms = 400, urgent = false) {
+  clearTimeout(timers[name]);
+  pendingSaves[name] = get;
+  timers[name] = setTimeout(() => {
+    delete pendingSaves[name];
+    writeNow(name, get);
+    remoteMark(urgent);
   }, ms);
 }
+
+/** يكتب كل ما ينتظر الحفظ الآن (قبل الرفع أو الإغلاق). */
+function flushSaves() {
+  for (const [name, get] of Object.entries(pendingSaves)) {
+    clearTimeout(timers[name]);
+    delete pendingSaves[name];
+    writeNow(name, get);
+  }
+}
+
+// ─────────────────────────── الحفظ البعيد (استضافة بلا قرص دائم) ───────────────────────────
+const HF_TOKEN = (process.env.HF_TOKEN || '').trim();
+const STORE_REPO = (process.env.STORE_REPO || '').trim(); // user/name — مستودع بيانات خاص
+const REMOTE = !!(HF_TOKEN && /^[\w.-]+\/[\w.-]+$/.test(STORE_REPO));
+const HUB = (process.env.HF_ENDPOINT || 'https://huggingface.co').replace(/\/+$/, '');
+const STATE_FILES = ['session.enc', 'queue.enc', 'names.enc', 'push.enc', 'vapid.enc', 'media.enc'];
+const REMOTE_EVERY = 10 * 60000;
+let remoteDirty = false;
+let remoteBusy = false;
+let remoteLast = 0;
+let remoteT = null;
+let remoteSquashAt = 0;
+const remote = { ok: null, at: 0, error: null };
+
+async function remoteRestore() {
+  if (!REMOTE) return;
+  if (STATE_FILES.some((n) => fs.existsSync(file(n)))) return; // القرص باقٍ
+  try {
+    const r = await fetch(`${HUB}/datasets/${STORE_REPO}/resolve/main/state.json`, {
+      headers: { authorization: `Bearer ${HF_TOKEN}` },
+      signal: AbortSignal.timeout(30000),
+    });
+    if (r.status === 404) return console.log('لا حالة محفوظة بعد (أول تشغيل)');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    let n = 0;
+    for (const [name, content] of Object.entries(j.files || {})) {
+      if (STATE_FILES.includes(name) && typeof content === 'string') {
+        fs.writeFileSync(file(name), content);
+        n++;
+      }
+    }
+    remote.ok = true;
+    remote.at = Number(j.at || 0);
+    console.log(`استُعيدت الحالة من المستودع الخاص (${n} ملفات، محفوظة ${new Date(remote.at).toISOString()})`);
+  } catch (e) {
+    remote.ok = false;
+    remote.error = String(e.message || e);
+    console.error('تعذّرت استعادة الحالة من المستودع:', remote.error);
+  }
+}
+
+function remoteMark(urgent) {
+  if (!REMOTE) return;
+  remoteDirty = true;
+  clearTimeout(remoteT);
+  const wait = urgent ? 3000 : Math.max(15000, REMOTE_EVERY - (Date.now() - remoteLast));
+  remoteT = setTimeout(() => remotePush().catch(() => {}), wait);
+}
+
+async function remotePush() {
+  if (!REMOTE || !remoteDirty || remoteBusy) return;
+  remoteBusy = true;
+  remoteDirty = false;
+  try {
+    flushSaves();
+    const files = {};
+    for (const n of STATE_FILES) if (fs.existsSync(file(n))) files[n] = fs.readFileSync(file(n), 'utf8');
+    let body = JSON.stringify({ v: 1, at: Date.now(), files });
+    if (body.length > 7_000_000) {
+      delete files['media.enc']; // مراجع الوسائط وحدها قد تكبر؛ الباقي صغير
+      body = JSON.stringify({ v: 1, at: Date.now(), files });
+    }
+    const r = await fetch(`${HUB}/api/datasets/${STORE_REPO}/commit/main`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${HF_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ summary: 'state', files: [{ path: 'state.json', content: Buffer.from(body).toString('base64'), encoding: 'base64' }] }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 160)}`);
+    remoteLast = Date.now();
+    remote.ok = true;
+    remote.at = remoteLast;
+    remote.error = null;
+    if (Date.now() - remoteSquashAt > 24 * 3600000) {
+      // سجل المستودع لا يكبر: يُدمج يومياً في التزام واحد
+      remoteSquashAt = Date.now();
+      fetch(`${HUB}/api/datasets/${STORE_REPO}/super-squash/main`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${HF_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'state' }),
+      }).catch(() => {});
+    }
+  } catch (e) {
+    remoteDirty = true;
+    remote.ok = false;
+    remote.error = String(e.message || e);
+    console.error('تعذّر حفظ الحالة في المستودع:', remote.error);
+    clearTimeout(remoteT);
+    remoteT = setTimeout(() => remotePush().catch(() => {}), 60000);
+  } finally {
+    remoteBusy = false;
+  }
+}
+
+await remoteRestore();
 function load(name, fallback) {
   try {
     if (fs.existsSync(file(name))) return decrypt(fs.readFileSync(file(name), 'utf8'));
@@ -126,16 +245,16 @@ const media = load('media.enc', {}); // id ⇒ { m: WAMessage, at }
 const names = load('names.enc', {}); // jid ⇒ name
 let subs = load('push.enc', []); // اشتراكات الإشعارات
 const vapid = load('vapid.enc', null) || webpush.generateVAPIDKeys();
-saveLater('vapid.enc', () => vapid, 10);
+saveLater('vapid.enc', () => vapid, 10, true); // يجب أن يبقى ثابتاً وإلا تتوقف الإشعارات
 webpush.setVapidDetails('mailto:owner@alnaser.local', vapid.publicKey, vapid.privateKey);
 
 const linked = () => !!store?.creds?.me;
 const myJid = () => (store?.creds?.me?.id ? jidNormalizedUser(store.creds.me.id) : null);
 const myNumber = () => (myJid() || '').split('@')[0] || null;
 
-function sessionChanged() {
+function sessionChanged(urgent = false) {
   rev++;
-  saveLater('session.enc', () => (store ? { rev, store } : null), 300);
+  saveLater('session.enc', () => (store ? { rev, store } : null), 300, urgent);
   revBroadcastLater();
 }
 
@@ -183,7 +302,9 @@ function send(ws, obj) {
 function broadcast(obj) {
   for (const c of clients) send(c.ws, obj);
 }
-const anyVisible = () => [...clients].some((c) => c.visible);
+// «يشاهد الآن» = أرسل الآيفون نبضة رؤية خلال 35 ثانية. اتصال عالق بعد إغلاق التطبيق
+// لا يمنع الإشعار (الآيفون ينبض كل 15 ثانية ما دامت الشاشة ظاهرة).
+const anyVisible = () => [...clients].some((c) => c.visible && Date.now() - c.visAt < 35000);
 
 /** حدث يُحفظ في الطابور حتى يؤكد الآيفون استلامه. */
 function enqueue(ev) {
@@ -205,6 +326,7 @@ function status() {
     qr: linked() ? null : qrSvg,
     error: lastError,
     rev,
+    store: REMOTE ? { ok: remote.ok, at: remote.at, error: remote.error } : null,
   };
 }
 const pushStatus = () => broadcast(status());
@@ -355,7 +477,7 @@ async function connect() {
     getMessage: async () => undefined,
   });
   sock = s;
-  s.ev.on('creds.update', () => sessionChanged());
+  s.ev.on('creds.update', () => sessionChanged(!s.__meSaved && !!store?.creds?.me && (s.__meSaved = true)));
   s.ev.on('connection.update', async (u) => {
     if (sock !== s) return;
     if (u.qr) {
@@ -382,7 +504,7 @@ async function connect() {
         console.log('فُكّ الربط من الهاتف — الجلسة حُذفت');
         store = null;
         lastError = 'logged_out';
-        sessionChanged();
+        sessionChanged(true);
       } else if (linked() || code === DisconnectReason.restartRequired) {
         lastError = code === DisconnectReason.restartRequired ? null : `closed_${code ?? 'unknown'}`;
         clearTimeout(reconnectTimer);
@@ -675,11 +797,30 @@ const TYPES = {
   '.svg': 'image/svg+xml',
 };
 
+let iconsCache = null;
+function iconFromJson(name) {
+  // الأيقونات تُشحن نصاً (icons.json) لأن بعض الاستضافات ترفض الملفات الثنائية في الرفع المباشر
+  try {
+    iconsCache ??= JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, 'icons.json'), 'utf8'));
+    return iconsCache[name] ? Buffer.from(iconsCache[name], 'base64') : null;
+  } catch {
+    return null;
+  }
+}
+
 function serveStatic(url, res) {
   let p = decodeURIComponent(url.pathname);
   if (p === '/' || p === '') p = '/index.html';
   const full = path.normalize(path.join(PUBLIC_DIR, p));
-  if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) return false;
+  if (!full.startsWith(PUBLIC_DIR)) return false;
+  if (!fs.existsSync(full) && /^\/icon-[\w-]+\.png$/.test(p)) {
+    const buf = iconFromJson(p.slice(1));
+    if (!buf) return false;
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=604800', 'content-length': buf.length });
+    res.end(buf);
+    return true;
+  }
+  if (!fs.existsSync(full) || fs.statSync(full).isDirectory()) return false;
   const ext = path.extname(full);
   res.writeHead(200, {
     'content-type': TYPES[ext] || 'application/octet-stream',
@@ -709,7 +850,7 @@ export const server = http.createServer(async (req, res) => {
       const sub = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
       if (!sub?.endpoint) return json(res, 400, { ok: false });
       subs = [...subs.filter((s) => s.endpoint !== sub.endpoint), sub].slice(-10);
-      saveLater('push.enc', () => subs);
+      saveLater('push.enc', () => subs, 400, true);
       return json(res, 200, { ok: true });
     }
 
@@ -803,10 +944,17 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 wss.on('connection', (ws) => {
-  const c = { ws, visible: true };
+  const c = { ws, visible: true, visAt: Date.now() };
   clients.add(c);
   send(ws, status());
-  const alive = setInterval(() => ws.readyState === 1 && ws.ping(), 25000);
+  // اتصال لا يرد على ping خلال 20 ثانية ⇒ يُقطع (الآيفون أُغلق دون إشعار)
+  ws.isAlive = true;
+  ws.on('pong', () => (ws.isAlive = true));
+  const alive = setInterval(() => {
+    if (!ws.isAlive) return ws.terminate();
+    ws.isAlive = false;
+    if (ws.readyState === 1) ws.ping();
+  }, 20000);
   ws.on('close', () => {
     clearInterval(alive);
     clients.delete(c);
@@ -837,6 +985,7 @@ wss.on('connection', (ws) => {
         }
         case 'vis':
           c.visible = !!msg.v;
+          c.visAt = Date.now();
           break;
         case 'link':
           await startLink();
@@ -885,6 +1034,30 @@ wss.on('connection', (ws) => {
     connect().catch((e) => console.error(e.message));
   }
 }
+
+// لا ينام: زيارة الرابط العام كل 20 دقيقة (الاستضافات المجانية تنام بلا زيارات)
+const PUBLIC_URL = (process.env.PUBLIC_URL || (process.env.SPACE_HOST ? `https://${process.env.SPACE_HOST}` : '')).replace(/\/+$/, '');
+if (PUBLIC_URL) {
+  setInterval(() => {
+    fetch(`${PUBLIC_URL}/ping`, { signal: AbortSignal.timeout(20000) }).catch(() => {});
+  }, 20 * 60000).unref();
+}
+
+// إغلاق منظّم (إعادة تشغيل الاستضافة): يُحفظ كل شيء قبل الخروج
+let closing = false;
+async function shutdown(sig) {
+  if (closing) return;
+  closing = true;
+  console.log(`${sig} — حفظ الحالة قبل الإغلاق`);
+  flushSaves();
+  if (REMOTE && remoteDirty) {
+    clearTimeout(remoteT);
+    await Promise.race([remotePush(), new Promise((r) => setTimeout(r, 8000))]);
+  }
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 if (process.env.NO_LISTEN !== '1') {
   server.on('error', (e) => {
