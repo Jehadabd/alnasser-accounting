@@ -263,19 +263,53 @@ class OwnerChatService {
     return '${r.statusCode}';
   }
 
+  /// مُهَل إعادة المحاولة مع GitHub عند انقطاع الاتصال أو خطأ مؤقت في خوادمه.
+  static const ghRetryDelays = [Duration(seconds: 2), Duration(seconds: 5), Duration(seconds: 10)];
+
+  /// هل يستحق رد GitHub إعادة المحاولة؟ (أعطال خوادمه، أو كثرة الطلبات المؤقتة)
+  @visibleForTesting
+  static bool ghRetryable(int status, String body) =>
+      status >= 500 || status == 429 || (status == 403 && body.toLowerCase().contains('secondary rate limit'));
+
   static Future<Map<String, dynamic>> _ghJson(String method, String path, String token, [Object? body]) async {
     final uri = Uri.parse('$_gh$path');
     final h = {..._ghH(token), 'content-type': 'application/json'};
     final b = body == null ? null : jsonEncode(body);
-    final r = await (switch (method) {
-      'GET' => http.get(uri, headers: h),
-      'PATCH' => http.patch(uri, headers: h, body: b),
-      _ => http.post(uri, headers: h, body: b),
-    })
-        .timeout(const Duration(seconds: 60));
-    if (r.statusCode >= 300) throw OwnerChatDeployException('GitHub $method $path (${_ghErr(r)})');
-    return r.body.isEmpty ? <String, dynamic>{} : (jsonDecode(r.body) as Map).cast<String, dynamic>();
+    Object? lastNet;
+    for (var attempt = 0;; attempt++) {
+      http.Response r;
+      try {
+        r = await (switch (method) {
+          'GET' => http.get(uri, headers: h),
+          'PATCH' => http.patch(uri, headers: h, body: b),
+          _ => http.post(uri, headers: h, body: b),
+        })
+            .timeout(const Duration(seconds: 60));
+      } on Exception catch (e) {
+        // انقطاع الاتصال قبل وصول الرد (ClientException / SocketException / مهلة): نعيد المحاولة.
+        // إنشاء blob/tree بالمحتوى نفسه يعطي المعرّف نفسه، فالإعادة آمنة.
+        lastNet = e;
+        if (attempt >= ghRetryDelays.length) {
+          throw OwnerChatDeployException('انقطع الاتصال بـ GitHub أثناء الرفع (حاولنا ${attempt + 1} مرات). '
+              'تأكد من الإنترنت ثم اضغط «رفع مرة أخرى» — ما رُفع يبقى ولا يُعاد. ($lastNet)');
+        }
+        await Future<void>.delayed(ghRetryDelays[attempt]);
+        continue;
+      }
+      if (r.statusCode >= 300) {
+        if (ghRetryable(r.statusCode, r.body) && attempt < ghRetryDelays.length) {
+          await Future<void>.delayed(ghRetryDelays[attempt]);
+          continue;
+        }
+        throw OwnerChatDeployException('GitHub $method $path (${_ghErr(r)})');
+      }
+      return r.body.isEmpty ? <String, dynamic>{} : (jsonDecode(r.body) as Map).cast<String, dynamic>();
+    }
   }
+
+  /// معرّف الملف كما يحسبه git — لمقارنة ما على GitHub فلا يُرفع إلا ما تغيّر.
+  static String gitBlobSha(List<int> bytes) =>
+      sha1.convert([...utf8.encode('blob ${bytes.length}'), 0, ...bytes]).toString();
 
   /// ملفات المستودع العام: الخادم + الواجهة (لا أسرار).
   static Future<Map<String, List<int>>> _repoFiles() async {
@@ -328,10 +362,31 @@ class OwnerChatService {
         await Future<void>.delayed(const Duration(seconds: 2)); // المستودع الجديد يحتاج لحظات
       }
     }
+    // ما على GitHub الآن: لا نرفع إلا الملفات التي تغيّرت (أسرع، وأقل عرضة لانقطاع الاتصال)
+    final remote = <String, String>{};
+    if (parent != null) {
+      try {
+        final commit = await _ghJson('GET', '$repo/git/commits/$parent', token);
+        final treeSha = (commit['tree'] as Map)['sha'] as String;
+        final t = await _ghJson('GET', '$repo/git/trees/$treeSha?recursive=1', token);
+        for (final x in (t['tree'] as List).cast<Map>()) {
+          if (x['type'] == 'blob') remote[x['path'] as String] = x['sha'] as String;
+        }
+      } catch (_) {
+        // لا مقارنة ⇒ نرفع الكل كما كان
+      }
+    }
+    final local = await _repoFiles();
+    final changed = local.entries.where((e) => remote[e.key] != gitBlobSha(e.value)).length;
+    step(changed == 0 ? 'لا ملفات تغيّرت — يُحدَّث الالتزام فقط…' : 'رفع $changed ملف تغيّر من ${local.length}…');
     final tree = <Map<String, String>>[];
-    for (final e in (await _repoFiles()).entries) {
-      final blob = await _ghJson('POST', '$repo/git/blobs', token, {'content': base64Encode(e.value), 'encoding': 'base64'});
-      tree.add({'path': e.key, 'mode': '100644', 'type': 'blob', 'sha': blob['sha'] as String});
+    for (final e in local.entries) {
+      var sha = gitBlobSha(e.value);
+      if (remote[e.key] != sha) {
+        final blob = await _ghJson('POST', '$repo/git/blobs', token, {'content': base64Encode(e.value), 'encoding': 'base64'});
+        sha = blob['sha'] as String;
+      }
+      tree.add({'path': e.key, 'mode': '100644', 'type': 'blob', 'sha': sha});
     }
     final t = await _ghJson('POST', '$repo/git/trees', token, {'tree': tree});
     final c = await _ghJson('POST', '$repo/git/commits', token, {
