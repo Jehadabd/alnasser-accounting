@@ -140,6 +140,7 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
               OwnerChatHosting(engineUrl: _okUrl, onChanged: _load, stepBadge: _stepBadge(1, _okUrl.isNotEmpty)),
               _step2(),
               _step3(link),
+              if (_okUrl.isNotEmpty) _AccountsCard(key: ValueKey(_okUrl)),
               _keyCard(),
               const SetBanner(
                 'حدود يجب معرفتها: الاستلام لجهاز واحد (لا تفتحه على آيفونين) — لا مكالمات — '
@@ -247,7 +248,7 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
                 final steps = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const _Li(1, 'امسح الرمز بكاميرا الجهاز (أو أرسل له الرابط) ← يفتح في Safari.'),
                   const _Li(2, 'زر المشاركة ← «إضافة إلى الشاشة الرئيسية»، وافتحه من أيقونته.'),
-                  const _Li(3, 'يفتح فارغاً كواتساب أول مرة: الإعدادات ← إظهار رمز الربط.'),
+                  const _Li(3, 'يفتح على صفحة «اربط رقمك» والباركود ظاهر فيها.'),
                   const _Li(4, 'صاحب الرقم يمسحه من هاتفه: واتساب ← الأجهزة المرتبطة ← ربط جهاز. كل رقم يرى محادثاته فقط، وإن رُبط رقم مفتوح من قبل تظهر محادثاته.'),
                   const _Li(5, 'في التطبيق: الإعدادات ← تفعيل الإشعارات.'),
                   const SizedBox(height: 8),
@@ -349,6 +350,171 @@ class _Hero extends StatelessWidget {
               ),
             ]),
           ),
+        ]),
+      );
+}
+
+/// الحسابات على الخادم: من رُبط به أي رقم، وحذف ما لا يُحتاج (يحرّر مكاناً لدعوة جديدة).
+class _AccountsCard extends StatefulWidget {
+  const _AccountsCard({super.key});
+  @override
+  State<_AccountsCard> createState() => _AccountsCardState();
+}
+
+class _AccountsCardState extends State<_AccountsCard> {
+  OwnerChatAccounts? _data;
+  String? _error;
+  bool _loading = true;
+  bool _old = false;
+  String? _deleting;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final d = await OwnerChatService.accounts();
+      if (!mounted) return;
+      setState(() {
+        _data = d;
+        _old = d == null;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e is OwnerChatDeployException ? e.message : 'تعذّر الاتصال بالخادم';
+        _loading = false;
+      });
+    }
+  }
+
+  static String _phone(String? me) => me == null || me.isEmpty ? '' : '+$me';
+
+  static String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return 'الآن';
+    if (d.inMinutes < 60) return 'منذ ${d.inMinutes} دقيقة';
+    if (d.inHours < 24) return 'منذ ${d.inHours} ساعة';
+    return 'منذ ${d.inDays} يوم';
+  }
+
+  Future<void> _delete(OwnerChatAccount a) async {
+    final linked = a.me != null;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('حذف الحساب من الخادم؟'),
+        content: Text(linked
+            ? 'يُفك ربط الرقم ${_phone(a.me)} من «الأجهزة المرتبطة» في هاتفه، وتُحذف محادثات هذا الحساب من الخادم، '
+                'ويخرج من أجهزته (${a.devices}). المحادثات تبقى في واتساب على هاتفه. لا يمكن التراجع.'
+            : 'حساب لم يُربط به رقم بعد — لا محادثات فيه. يُحذف ويتحرر مكانه لدعوة جديدة.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kSetRed),
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _deleting = a.id);
+    try {
+      await OwnerChatService.deleteAccount(a.id);
+      if (mounted) setToast(context, 'حُذف الحساب — يمكنك إرسال دعوة جديدة');
+    } catch (e) {
+      if (mounted) setToast(context, e is OwnerChatDeployException ? e.message : 'تعذّر الحذف');
+    }
+    if (!mounted) return;
+    setState(() => _deleting = null);
+    await _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = _data;
+    return SetCard(
+      title: 'الحسابات على الخادم',
+      subtitle: d == null ? 'كل حساب رقم واتساب مستقل بمحادثاته' : '${d.used} من ${d.max} — حسابك الرئيسي محسوب منها',
+      icon: Icons.groups_rounded,
+      color: _green,
+      trailing: IconButton(
+        tooltip: 'تحديث',
+        onPressed: _loading ? null : _refresh,
+        icon: _loading
+            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Icon(Icons.refresh_rounded),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: _error != null
+            ? Text(_error!, style: const TextStyle(color: kSetRed))
+            : _old
+                ? const Text('الخادم نسخة قديمة — اضغط «رفع مرة أخرى» لتظهر الحسابات هنا.', style: TextStyle(color: kSetMuted))
+                : d == null
+                    ? const SizedBox(height: 8)
+                    : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        _row(
+                          title: 'حسابك الرئيسي',
+                          sub: d.mainMe == null ? 'غير مربوط' : _phone(d.mainMe),
+                          icon: Icons.verified_user_rounded,
+                        ),
+                        for (final a in d.list)
+                          _row(
+                            title: a.me != null ? _phone(a.me) : 'لم يُربط به رقم بعد',
+                            sub: [
+                              'أُنشئ ${_ago(a.at)}',
+                              if (a.devices > 0) 'الأجهزة: ${a.devices}',
+                              if (a.me == null) 'يُحذف وحده بعد ${d.unlinkedHours} ساعة إن لم يُربط',
+                            ].join(' · '),
+                            icon: a.me != null ? Icons.chat_rounded : Icons.hourglass_empty_rounded,
+                            action: _deleting == a.id
+                                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                                : TextButton.icon(
+                                    style: TextButton.styleFrom(foregroundColor: kSetRed),
+                                    onPressed: _deleting == null ? () => _delete(a) : null,
+                                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                                    label: const Text('حذف'),
+                                  ),
+                          ),
+                        if (d.used >= d.max)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 6),
+                            child: Text('الخادم ممتلئ: لا تعمل دعوة جديدة حتى تحذف حساباً.', style: TextStyle(color: kSetRed, fontWeight: FontWeight.w600)),
+                          ),
+                      ]),
+      ),
+    );
+  }
+
+  Widget _row({required String title, required String sub, required IconData icon, Widget? action}) => Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: kSetBorder),
+        ),
+        child: Row(children: [
+          Icon(icon, color: _green, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, textDirection: title.startsWith('+') ? TextDirection.ltr : null, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 2),
+              Text(sub, style: const TextStyle(fontSize: 12.5, color: kSetMuted)),
+            ]),
+          ),
+          if (action != null) action,
         ]),
       );
 }

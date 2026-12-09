@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = '1.9.3';
+const VERSION = '1.9.4';
 const MASTER = (process.env.ACCESS_KEY || '').trim();
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -287,7 +287,7 @@ function childLinked(kid) {
 
 // حساب أُنشئ بدعوة ولم يُربط به رقم خلال UNLINKED_HOURS ⇒ مهجور (لا محادثات فيه أصلاً):
 // يُحذف ليعود مكانه متاحاً لدعوة جديدة، وتتحرر ذاكرته. لا يُحذف إلا إن قالت عمليته صراحةً «غير مربوط».
-const UNLINKED_HOURS = Math.max(0.005, Number(process.env.UNLINKED_HOURS) || 3);
+const UNLINKED_HOURS = Math.max(0.005, Number(process.env.UNLINKED_HOURS) || 1);
 const SWEEP_MS = Math.max(5, Number(process.env.SWEEP_SEC) || 600) * 1000;
 async function sweepUnlinked() {
   for (const acc of [...reg.accounts]) {
@@ -379,6 +379,26 @@ function kidFor(key) {
   const id = byKey.get(hk(key));
   return id ? kids.get(id) : null;
 }
+/** مفتاح المالك (ACCESS_KEY) — مقارنة ثابتة الزمن. */
+function isMaster(key) {
+  const a = Buffer.from(String(key || ''));
+  const b = Buffer.from(MASTER);
+  return MASTER.length >= 24 && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+/** فك ربط حساب قبل حذفه: يختفي من «الأجهزة المرتبطة» في هاتف صاحبه بدل أن يبقى جهازاً ميتاً. */
+function unlinkKid(kid) {
+  return new Promise((r) => {
+    if (!kid?.proc) return r();
+    const q = http.request({ host: '127.0.0.1', port: kid.port, method: 'POST', path: '/api/unlink', headers: { 'x-key': kid.key }, timeout: 15000 }, (x) => {
+      x.resume();
+      x.on('end', r);
+    });
+    q.on('error', r);
+    q.on('timeout', () => q.destroy());
+    q.end();
+  });
+}
+
 const json = (res, code, o) => {
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
   res.end(JSON.stringify(o));
@@ -436,7 +456,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'OPTIONS' && (url.pathname.startsWith('/api/') || url.pathname === '/ping')) {
-      res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'x-key, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-max-age': '86400' });
+      res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'x-key, content-type', 'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS', 'access-control-max-age': '86400' });
       return res.end();
     }
     const main = kids.get('main');
@@ -477,6 +497,26 @@ const server = http.createServer(async (req, res) => {
       reg.devices = reg.devices.filter((d) => d.h !== h);
       byKey.delete(h);
       saveReg();
+      return json(res, 200, { ok: true });
+    }
+
+    // إدارة المالك من برنامج الناصر (مفتاح ACCESS_KEY فقط): قائمة الحسابات وحذف ما لا يحتاجه
+    if (url.pathname === '/api/admin/accounts' && req.method === 'GET') {
+      if (!isMaster(keyOf(req, url))) return json(res, 401, { ok: false, error: 'bad_key' });
+      const list = await Promise.all(reg.accounts.map(async (a) => {
+        const linked = await childLinked(kids.get(a.id));
+        if (linked === true && !a.me) await resolveLink(a);
+        return { id: a.id, me: a.me || null, at: a.at || 0, linked: linked ?? null, devices: reg.devices.filter((d) => d.acc === a.id).length, up: !!kids.get(a.id)?.proc };
+      }));
+      return json(res, 200, { ok: true, max: MAX_ACCOUNTS, unlinkedHours: UNLINKED_HOURS, main: { me: mainMe }, accounts: list });
+    }
+    if (url.pathname === '/api/admin/account' && req.method === 'DELETE') {
+      if (!isMaster(keyOf(req, url))) return json(res, 401, { ok: false, error: 'bad_key' });
+      const id = String(url.searchParams.get('id') || '');
+      if (id === 'main') return json(res, 400, { ok: false, error: 'main' });
+      if (!reg.accounts.some((a) => a.id === id)) return json(res, 404, { ok: false, error: 'not_found' });
+      await unlinkKid(kids.get(id));
+      await deleteAccount(id);
       return json(res, 200, { ok: true });
     }
 

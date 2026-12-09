@@ -122,4 +122,26 @@ void main() {
     expect(OwnerChatService.ghRetryable(401, ''), isFalse);
     expect(OwnerChatService.ghRetryable(422, ''), isFalse);
   });
+
+  test('قائمة حسابات الخادم: تُقرأ كما يرسلها gateway.js (/api/admin/accounts)', () {
+    final d = OwnerChatAccounts.fromJson({
+      'ok': true,
+      'max': 3,
+      'unlinkedHours': 1,
+      'main': {'me': '9647701234567'},
+      'accounts': [
+        {'id': 'a1', 'me': '9647709999999', 'at': 1767225600000, 'linked': true, 'devices': 2, 'up': true},
+        {'id': 'b2', 'me': null, 'at': 1767225600000, 'linked': false, 'devices': 1, 'up': true},
+      ],
+    });
+    expect(d.max, 3);
+    expect(d.used, 3);
+    expect(d.mainMe, '9647701234567');
+    expect(d.list.map((a) => a.id), ['a1', 'b2']);
+    expect(d.list.first.me, '9647709999999');
+    expect(d.list.first.devices, 2);
+    expect(d.list.last.me, isNull);
+    expect(d.list.last.linked, isFalse);
+    expect(d.list.last.at, DateTime.fromMillisecondsSinceEpoch(1767225600000));
+  });
 }

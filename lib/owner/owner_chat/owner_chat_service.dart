@@ -33,6 +33,42 @@ class OwnerChatCheckResult {
   bool get ok => state == OwnerChatCheck.ok;
 }
 
+/// حساب على الخادم كما تراه إدارة المالك.
+class OwnerChatAccount {
+  const OwnerChatAccount({required this.id, this.me, required this.at, this.linked, this.devices = 0});
+  final String id;
+  final String? me; // رقم واتساب المربوط (null = لم يُربط)
+  final DateTime at;
+  final bool? linked; // null = عمليته لم ترد الآن
+  final int devices;
+
+  factory OwnerChatAccount.fromJson(Map<String, dynamic> j) => OwnerChatAccount(
+        id: '${j['id']}',
+        me: (j['me'] as String?)?.isEmpty ?? true ? null : j['me'] as String,
+        at: DateTime.fromMillisecondsSinceEpoch((j['at'] as num?)?.toInt() ?? 0),
+        linked: j['linked'] as bool?,
+        devices: (j['devices'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class OwnerChatAccounts {
+  const OwnerChatAccounts({required this.max, this.mainMe, required this.list, this.unlinkedHours = 1});
+  final int max;
+  final String? mainMe;
+  final List<OwnerChatAccount> list;
+  final num unlinkedHours;
+
+  /// الحسابات المستعملة من الحد، والرئيسي منها.
+  int get used => list.length + 1;
+
+  factory OwnerChatAccounts.fromJson(Map<String, dynamic> j) => OwnerChatAccounts(
+        max: (j['max'] as num?)?.toInt() ?? 3,
+        mainMe: (j['main'] as Map?)?['me'] as String?,
+        unlinkedHours: (j['unlinkedHours'] as num?) ?? 1,
+        list: [for (final a in (j['accounts'] as List? ?? const [])) OwnerChatAccount.fromJson((a as Map).cast<String, dynamic>())],
+      );
+}
+
 class OwnerChatService {
   OwnerChatService._();
 
@@ -130,6 +166,29 @@ class OwnerChatService {
   }
 
   static String inviteLink(String base, String invite) => '$base/#i=$invite';
+
+  // ───────────── إدارة الحسابات (المالك فقط، بمفتاح الدخول) ─────────────
+
+  /// قائمة الحسابات على الخادم. null = الخادم نسخة قديمة بلا إدارة حسابات (حدّثه).
+  static Future<OwnerChatAccounts?> accounts() async {
+    final base = await verifiedUrl();
+    if (base.isEmpty) return null;
+    final r = await http.get(Uri.parse('$base/api/admin/accounts'), headers: {'x-key': await key()}).timeout(const Duration(seconds: 20));
+    if (r.statusCode == 404) return null;
+    if (r.statusCode == 401) throw const OwnerChatDeployException('المفتاح هنا لا يطابق ACCESS_KEY في الاستضافة');
+    if (r.statusCode != 200) throw OwnerChatDeployException('تعذّر جلب الحسابات (${r.statusCode})');
+    return OwnerChatAccounts.fromJson((jsonDecode(r.body) as Map).cast<String, dynamic>());
+  }
+
+  /// يحذف حساباً من الخادم (يفك ربط رقمه أولاً). الحساب الرئيسي لا يُحذف.
+  static Future<void> deleteAccount(String id) async {
+    final base = await verifiedUrl();
+    if (base.isEmpty) throw const OwnerChatDeployException('افحص عنوان الخادم أولاً');
+    final r = await http
+        .delete(Uri.parse('$base/api/admin/account?id=${Uri.encodeQueryComponent(id)}'), headers: {'x-key': await key()})
+        .timeout(const Duration(seconds: 40));
+    if (r.statusCode != 200 && r.statusCode != 404) throw OwnerChatDeployException('تعذّر حذف الحساب (${r.statusCode})');
+  }
 
   static Future<OwnerChatCheckResult> check(String raw) async {
     final base = normalizeUrl(raw);
