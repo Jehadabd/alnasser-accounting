@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.9.1';
+const VERSION = '1.9.2';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -196,6 +196,7 @@ const S = {
 };
 
 // ───────────────────────── المفتاح والخادم ─────────────────────────
+const LOAD_HASH = location.hash; // الرابط كما حُمّلت به الصفحة (قبل أي تعديل)
 const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -2605,15 +2606,36 @@ async function redeemInvite(inv) {
   if (!r || !j.ok || !j.key) {
     const why = !r
       ? 'لا اتصال بالخادم — تأكد من الإنترنت وأعد فتح الرابط.'
-      : { expired: 'انتهت صلاحية الرمز (30 دقيقة). اعرض رمزاً جديداً في برنامج الناصر وامسحه.', used: 'هذا الرمز استُعمل من قبل. كل رمز لجهاز واحد — اعرض رمزاً جديداً في برنامج الناصر.', full: `وصل الخادم إلى الحد الأقصى للحسابات (${j.max || 3}). احذف حساباً لم تعد تحتاجه من إعداداته أولاً.`, bad: 'الرمز غير صالح لهذا الخادم.' }[j.error] || `تعذّر إنشاء الحساب (${j.error || r.status}).`;
+      : { expired: 'انتهت صلاحية الرمز (30 دقيقة). اعرض رمزاً جديداً في برنامج الناصر وامسحه.', used: standalone()
+        ? 'هذه الأيقونة أُضيفت من نسخة قديمة فحملت رابط الدعوة بدل حسابك. حسابك محفوظ في سفاري: احذف هذه الأيقونة، افتح سفاري على الصفحة نفسها، ثم مشاركة ← إضافة إلى الشاشة الرئيسية من جديد.'
+        : 'هذا الرمز استُعمل من قبل. كل رمز لجهاز واحد — اعرض رمزاً جديداً في برنامج الناصر.', full: `وصل الخادم إلى الحد الأقصى للحسابات (${j.max || 3}). احذف حساباً لم تعد تحتاجه من إعداداته أولاً.`, bad: 'الرمز غير صالح لهذا الخادم.' }[j.error] || `تعذّر إنشاء الحساب (${j.error || r.status}).`;
     clearHash();
     plainScreen('لم يُنشأ الحساب', why, lsGet('oc_key') ? h('button', { class: 'btn block', onclick: () => location.reload() }, 'متابعة بالحساب الحالي') : null);
     return false;
   }
   await forgetAccount();
   lsSet('oc_key', j.key);
-  // في سفاري يبقى المفتاح في الرابط حتى تحمله «إضافة إلى الشاشة الرئيسية» (تخزينها منفصل عن سفاري)
+  // «إضافة إلى الشاشة الرئيسية» تحفظ الرابط الذي حُمّلت به الصفحة، لا الرابط الظاهر بعد تعديله.
+  // فنعيد التحميل على رابط المفتاح: هكذا تفتح الأيقونة الحساب نفسه (تخزينها منفصل عن سفاري)،
+  // ولا تحمل رابط الدعوة الذي لا يصلح إلا مرة واحدة.
   history.replaceState(null, '', `${location.pathname}${location.search}#k=${encodeURIComponent(j.key)}`);
+  location.reload();
+  await new Promise(() => {});
+  return true;
+}
+
+/** في المتصفح (لا من أيقونة الشاشة الرئيسية): إن حُمّلت الصفحة بلا مفتاح في رابطها وعلى الجهاز
+ *  مفتاح محفوظ، نعيد تحميلها على رابط المفتاح مرة واحدة — كي تحمله «إضافة إلى الشاشة الرئيسية». */
+function keyInLoadUrl(key) {
+  if (standalone() || !key || /[#&]k=/.test(LOAD_HASH)) return false;
+  try {
+    if (sessionStorage.getItem('oc_kurl')) return false; // مرة واحدة: لا حلقة إن أسقط المتصفح الرابط
+    sessionStorage.setItem('oc_kurl', '1');
+  } catch {
+    return false;
+  }
+  history.replaceState(null, '', `${location.pathname}${location.search}#k=${encodeURIComponent(key)}`);
+  location.reload();
   return true;
 }
 
@@ -2638,6 +2660,7 @@ async function boot() {
   if (inv && !(await redeemInvite(inv))) return;
   S.key = readKey();
   if (!S.key) return showKeyScreen();
+  if (keyInLoadUrl(S.key)) return;
   if (isIOS() && !standalone() && !sessionStorage.getItem('oc_skip')) return installScreen();
   try {
     await start();

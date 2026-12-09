@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = '1.9.1';
+const VERSION = '1.9.2';
 const MASTER = (process.env.ACCESS_KEY || '').trim();
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -260,6 +260,45 @@ function childMe(kid) {
     r.on('error', () => res(null));
     r.on('timeout', () => r.destroy());
   });
+}
+
+/** حالة الربط كما تقولها عملية الحساب: true/false، أو undefined إن لم ترد (لا نبني عليها حذفاً). */
+function childLinked(kid) {
+  return new Promise((res) => {
+    if (!kid?.proc) return res(undefined);
+    const r = http.get({ host: '127.0.0.1', port: kid.port, path: '/api/me', headers: { 'x-key': kid.key }, timeout: 5000 }, (x) => {
+      let b = '';
+      x.on('data', (d) => (b += d));
+      x.on('end', () => {
+        try {
+          const j = JSON.parse(b);
+          res(typeof j.linked === 'boolean' ? j.linked : undefined);
+        } catch {
+          res(undefined);
+        }
+      });
+    });
+    r.on('error', () => res(undefined));
+    r.on('timeout', () => r.destroy());
+  });
+}
+
+// حساب أُنشئ بدعوة ولم يُربط به رقم خلال UNLINKED_HOURS ⇒ مهجور (لا محادثات فيه أصلاً):
+// يُحذف ليعود مكانه متاحاً لدعوة جديدة، وتتحرر ذاكرته. لا يُحذف إلا إن قالت عمليته صراحةً «غير مربوط».
+const UNLINKED_HOURS = Math.max(0.005, Number(process.env.UNLINKED_HOURS) || 3);
+const SWEEP_MS = Math.max(5, Number(process.env.SWEEP_SEC) || 600) * 1000;
+async function sweepUnlinked() {
+  for (const acc of [...reg.accounts]) {
+    if (closing || acc.me || acc.mergeInto || Date.now() - (acc.at || 0) < UNLINKED_HOURS * 3600000) continue;
+    const linked = await childLinked(kids.get(acc.id));
+    if (linked === true) {
+      await resolveLink(acc);
+      continue;
+    }
+    if (linked !== false) continue;
+    log(`الحساب ${acc.id} لم يُربط برقم خلال ${UNLINKED_HOURS} ساعات — يُحذف`);
+    await deleteAccount(acc.id);
+  }
 }
 
 /** هل رُبط الحساب الجديد؟ إن رُبط برقم له حساب سابق ⇒ يُعلَّم للضم (mergeInto). يعيد true عند الربط. */
@@ -513,6 +552,8 @@ const refreshMainMe = async () => {
 };
 setTimeout(refreshMainMe, 8000);
 setInterval(refreshMainMe, 60000).unref();
+setTimeout(() => sweepUnlinked().catch(() => {}), Math.min(90000, SWEEP_MS));
+setInterval(() => sweepUnlinked().catch(() => {}), SWEEP_MS).unref();
 server.on('error', (e) => {
   console.error(e.code === 'EADDRINUSE' ? `المنفذ ${PORT} مشغول` : e.message);
   process.exit(1);
