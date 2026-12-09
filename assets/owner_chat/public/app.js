@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.9.0';
+const VERSION = '1.9.1';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -1340,15 +1340,18 @@ function render(full) {
 let mounted = null; // 'home' | 'settings' | 'chat' | 'key' | 'install'
 function draw(full) {
   if (!S.key) return;
-  const want = S.open ? 'chat' : S.view;
+  // حساب غير مربوط: «الدردشات» تصير صفحة الربط مباشرة (كأول تشغيل لواتساب ويب)
+  const linkMode = !S.open && S.view === 'home' && S.st.linked === false && !S.restoring;
+  const want = S.open ? 'chat' : linkMode ? 'link' : S.view;
   if (want !== mounted || full) {
     mounted = want;
     const keep = document.activeElement?.matches?.('textarea, input') ? document.activeElement : null;
     if (want === 'chat') app.replaceChildren(chatScreen());
-    else app.replaceChildren(want === 'settings' ? settingsScreen() : homeScreen());
+    else app.replaceChildren(want === 'settings' ? settingsScreen() : want === 'link' ? linkScreen() : homeScreen());
     if (keep && want === 'chat') $('textarea')?.focus();
   }
   if (want === 'home') paintHome();
+  else if (want === 'link') paintLink();
   else if (want === 'settings') paintSettings();
   else paintChat();
 }
@@ -2154,6 +2157,85 @@ function retrySheet(m) {
 }
 
 // ── الإعدادات والربط ──
+/** بطاقة ربط الرقم (QR أو رمز بالرقم) — في صفحة الربط وفي الإعدادات. */
+function linkCard() {
+  const steps = h('ol', {},
+    h('li', {}, 'على الهاتف الذي فيه الرقم: افتح واتساب (أو واتساب للأعمال).'),
+    h('li', {}, 'الإعدادات ← الأجهزة المرتبطة ← ربط جهاز.'),
+    h('li', {}, 'وجّه كاميرا الهاتف نحو الرمز الظاهر هنا — تظهر محادثاتك خلال لحظات.'));
+  const qr = h('div', { class: 'qr', 'aria-label': 'رمز QR للربط' });
+  if (S.qr) {
+    const doc = new DOMParser().parseFromString(S.qr, 'image/svg+xml');
+    const root = doc.documentElement;
+    if (root?.nodeName === 'svg') qr.append(document.importNode(root, true));
+  } else {
+    qr.append(h('span', { class: 'spin dark' }));
+  }
+  const phone = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: 'رقم الحساب، مثل 0770 123 4567', 'aria-label': 'رقم الحساب' });
+  return h('section', { class: 'card' },
+    h('h2', {}, 'ربط رقم واتساب'),
+    h('p', {}, 'يصبح هذا التطبيق «جهازاً مرتبطاً» مثل واتساب ويب. يبقى الهاتف هو الجهاز الأساسي للرقم.'),
+    steps,
+    S.linking || S.qr
+      ? qr
+      : h('button', { class: 'btn block', disabled: !S.wsOpen, onclick: () => { S.linking = true; S.qr = null; S.pairCode = null; wsSend({ t: 'link' }); render(); } }, 'إظهار رمز الربط'),
+    S.qr ? h('p', { style: 'text-align:center' }, 'الرمز يتجدد تلقائياً كل بضع ثوانٍ') : null,
+    S.qr ? h('button', { class: 'btn ghost block', disabled: !S.wsOpen, onclick: () => { S.qr = null; S.linking = true; wsSend({ t: 'link' }); render(); } }, 'لا يعمل الرمز؟ اعرض رمزاً جديداً') : null,
+    h('details', { style: 'margin-top:12px' },
+      h('summary', { style: 'color:var(--accent-dark);font-weight:600' }, 'الربط برقم الهاتف بدل المسح'),
+      h('p', {}, 'مفيد إن كان الهاتف بعيداً عن الآيفون. يظهر رمز من 8 خانات تكتبه في إشعار واتساب على الهاتف.'),
+      phone,
+      h('button', { class: 'btn ghost block', disabled: !S.wsOpen, onclick: () => {
+        const d = normalizePhone(phone.value);
+        if (!d) return toast('اكتب رقم الحساب، مثل 0770 123 4567');
+        S.pairCode = null;
+        S.linking = true;
+        wsSend({ t: 'pair', phone: d });
+        toast('جارٍ طلب الرمز…');
+      } }, 'طلب رمز الربط'),
+      S.pairCode ? h('div', { class: 'code' }, S.pairCode.replace(/(.{4})(?=.)/, '$1-')) : null));
+}
+
+// صفحة الربط: أول ما يراه حساب جديد. الرمز يُطلب تلقائياً (بعد مهلة قصيرة كي لا يسبق
+// استعادة نسخة محفوظة على هذا الجهاز).
+function linkScreen() {
+  return h('div', { class: 'screen' },
+    h('header', { class: 'bar big' }, h('div', { class: 'row' }, h('h1', {}, 'اربط رقمك'))),
+    h('div', { id: 'banners' }),
+    h('main', { class: 'page with-tabs', id: 'linkpage' }),
+    tabs());
+}
+function paintLink() {
+  $('#banners')?.replaceChildren(...banners().filter((b) => !/غير مرتبط/.test(b.textContent)));
+  const box = $('#linkpage');
+  if (!box) return;
+  // لا نعيد البناء إلا إن تغيّر شيء: رقم يُكتب في خانة «الربط برقم الهاتف» لا يُمحى مع كل تحديث
+  const sig = `${S.qr ? S.qr.length + S.qr.slice(-40) : ''}|${S.linking}|${S.pairCode}|${S.wsOpen}`;
+  if (box._sig !== sig) {
+    box._sig = sig;
+    // الرمز يتجدد كل ~20 ثانية: نُبقي خانة «الربط برقم الهاتف» مفتوحة وما كُتب فيها
+    const wasOpen = box.querySelector('details')?.open;
+    const typed = box.querySelector('input[type=tel]')?.value || '';
+    const focused = document.activeElement?.matches?.('#linkpage input[type=tel]');
+    box.replaceChildren(linkCard());
+    const d = box.querySelector('details');
+    if (d && wasOpen) d.open = true;
+    const inp = box.querySelector('input[type=tel]');
+    if (inp && typed) inp.value = typed;
+    if (inp && focused) inp.focus();
+  }
+  if (!S.linking && !S.qr && S.wsOpen && !S.autoLinkT) {
+    S.autoLinkT = setTimeout(() => {
+      S.autoLinkT = 0;
+      if (mounted !== 'link' || S.linking || S.qr || !S.wsOpen || S.restoring || S.st.linked || document.visibilityState !== 'visible') return;
+      S.linking = true;
+      S.pairCode = null;
+      wsSend({ t: 'link' });
+      render();
+    }, 1200);
+  }
+}
+
 function settingsScreen() {
   return h('div', { class: 'screen' },
     h('header', { class: 'bar big' }, h('div', { class: 'row' }, h('h1', {}, 'الإعدادات'))),
@@ -2175,42 +2257,7 @@ function paintSettings() {
         h('p', { style: 'direction:ltr;text-align:right' }, st.linked ? fmtNum(st.me) : S.wsOpen ? 'الخادم يعمل — الحساب غير مرتبط' : 'لا اتصال بالخادم'))),
     st.linked ? h('p', {}, st.connected ? 'متصل بواتساب ويستقبل الرسائل.' : 'غير متصل لحظياً — يعيد الاتصال تلقائياً.') : null));
 
-  if (!st.linked) {
-    const steps = h('ol', {},
-      h('li', {}, 'على الهاتف الذي فيه الرقم: افتح واتساب للأعمال.'),
-      h('li', {}, 'الإعدادات ← الأجهزة المرتبطة ← ربط جهاز.'),
-      h('li', {}, 'وجّه كاميرا الهاتف نحو الرمز الظاهر هنا.'));
-    const qr = h('div', { class: 'qr', 'aria-label': 'رمز QR للربط' });
-    if (S.qr) {
-      const doc = new DOMParser().parseFromString(S.qr, 'image/svg+xml');
-      const root = doc.documentElement;
-      if (root?.nodeName === 'svg') qr.append(document.importNode(root, true));
-    } else {
-      qr.append(h('span', { class: 'spin dark' }));
-    }
-    const phone = h('input', { class: 'input', type: 'tel', inputmode: 'tel', placeholder: 'رقم الحساب، مثل 0770 123 4567', 'aria-label': 'رقم الحساب' });
-    cards.push(h('section', { class: 'card' },
-      h('h2', {}, 'ربط رقم واتساب الأعمال'),
-      h('p', {}, 'يصبح هذا التطبيق «جهازاً مرتبطاً» مثل واتساب ويب. يبقى الهاتف هو الجهاز الأساسي للرقم.'),
-      steps,
-      S.linking || S.qr
-        ? qr
-        : h('button', { class: 'btn block', disabled: !S.wsOpen, onclick: () => { S.linking = true; S.qr = null; S.pairCode = null; wsSend({ t: 'link' }); render(); } }, 'إظهار رمز الربط'),
-      S.qr ? h('p', { style: 'text-align:center' }, 'الرمز يتجدد تلقائياً كل بضع ثوانٍ') : null,
-      h('details', { style: 'margin-top:12px' },
-        h('summary', { style: 'color:var(--accent-dark);font-weight:600' }, 'الربط برقم الهاتف بدل المسح'),
-        h('p', {}, 'مفيد إن كان الهاتف بعيداً عن الآيفون. يظهر رمز من 8 خانات تكتبه في إشعار واتساب على الهاتف.'),
-        phone,
-        h('button', { class: 'btn ghost block', disabled: !S.wsOpen, onclick: () => {
-          const d = normalizePhone(phone.value);
-          if (!d) return toast('اكتب رقم الحساب، مثل 0770 123 4567');
-          S.pairCode = null;
-          S.linking = true;
-          wsSend({ t: 'pair', phone: d });
-          toast('جارٍ طلب الرمز…');
-        } }, 'طلب رمز الربط'),
-        S.pairCode ? h('div', { class: 'code' }, S.pairCode.replace(/(.{4})(?=.)/, '$1-')) : null)));
-  }
+  if (!st.linked) cards.push(linkCard());
 
   const pushTxt = { on: 'مفعّلة على هذا الجهاز ✓', off: 'غير مفعّلة', denied: 'ممنوعة من إعدادات الآيفون', unsupported: 'تحتاج إضافة التطبيق إلى الشاشة الرئيسية', error: 'تعذّر التفعيل' }[S.push] || '';
   const ps = st.diag?.push;
@@ -2435,10 +2482,18 @@ function showKeyScreen(msg) {
   app.replaceChildren(h('div', { class: 'screen' },
     h('header', { class: 'bar' }, h('h1', {}, 'رسائل المالك')),
     h('main', { class: 'page' }, h('section', { class: 'card' },
-      h('h2', {}, 'أدخل مفتاح الدخول'),
-      h('p', {}, msg || 'لإنشاء حساب لهذا الجهاز: افتح برنامج الناصر ← رسائل المالك، وامسح رمز QR بكاميرا هذا الجهاز. أو الصق مفتاح حساب موجود هنا.'),
-      input,
-      h('button', { class: 'btn block', onclick: go2 }, 'دخول')))));
+      h('h2', {}, 'هذا الجهاز بلا حساب بعد'),
+      msg ? h('p', {}, msg) : null,
+      h('ol', {},
+        h('li', {}, 'في برنامج الناصر: رسائل المالك ← بطاقة «جهاز جديد».'),
+        h('li', {}, 'امسح الرمز بكاميرا هذا الجهاز، أو افتح «رابط الدعوة» المرسل لك.'),
+        h('li', {}, 'يُنشأ لهذا الجهاز حساب خاص، ثم يطلب منك ربط رقم واتساب.')),
+      h('p', {}, 'لا تحتاج أي رمز أو مفتاح تكتبه هنا.'),
+      h('details', { style: 'margin-top:10px' },
+        h('summary', { style: 'color:var(--accent-dark);font-weight:600' }, 'عندي مفتاح حساب'),
+        h('p', {}, 'المفتاح يفتح حساباً موجوداً بكل محادثاته. لا تكتب هنا مفتاح الحساب الرئيسي على جهاز شخص آخر.'),
+        input,
+        h('button', { class: 'btn block', onclick: go2 }, 'دخول'))))));
 }
 
 function installScreen() {
