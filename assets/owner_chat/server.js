@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -375,7 +375,20 @@ const names = load('names.enc', {}); // jid ⇒ name
 let subs = load('push.enc', []); // اشتراكات الإشعارات
 const vapid = load('vapid.enc', null) || webpush.generateVAPIDKeys();
 saveLater('vapid.enc', () => vapid, 10, true); // يجب أن يبقى ثابتاً وإلا تتوقف الإشعارات
-webpush.setVapidDetails('mailto:owner@alnaser.local', vapid.publicKey, vapid.privateKey);
+// موضوع توقيع الإشعارات: آبل ترفض (403 BadJwtToken) عنواناً غير حقيقي مثل mailto:…@….local.
+// نوقّع برابط الخادم العام نفسه — يُعرف من VAPID_SUBJECT/PUBLIC_URL، أو من أول طلب يصل عبر الاستضافة.
+let publicOrigin = '';
+function vapidSubject() {
+  const s = process.env.VAPID_SUBJECT || process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || (process.env.SPACE_HOST ? `https://${process.env.SPACE_HOST}` : '') || publicOrigin;
+  return s ? s.replace(/\/+$/, '') : 'https://github.com/WhiskeySockets/Baileys';
+}
+function learnOrigin(req) {
+  if (publicOrigin) return;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (!host || /^(localhost|127\.|\[::1\]|0\.0\.0\.0|10\.|192\.168\.)/.test(host) || !host.includes('.')) return;
+  publicOrigin = `https://${host}`;
+  console.log(`عنوان الخادم العام: ${publicOrigin} (موقّع الإشعارات)`);
+}
 
 const linked = () => !!store?.creds?.me;
 const myJid = () => (store?.creds?.me?.id ? jidNormalizedUser(store.creds.me.id) : null);
@@ -433,7 +446,8 @@ function broadcast(obj) {
 }
 // «يشاهد الآن» = أرسل الآيفون نبضة رؤية خلال 35 ثانية. اتصال عالق بعد إغلاق التطبيق
 // لا يمنع الإشعار (الآيفون ينبض كل 15 ثانية ما دامت الشاشة ظاهرة).
-const anyVisible = () => [...clients].some((c) => c.visible && Date.now() - c.visAt < 35000);
+// «مفتوح» فقط ما دامت النبضة تصل (كل 8 ثوانٍ): الآيفون يجمّد التطبيق فور الخروج فتنقطع، فيُرسل الإشعار
+const anyVisible = () => [...clients].some((c) => c.visible && Date.now() - c.visAt < 20000);
 
 // ── «متصل / آخر ظهور / يكتب…» ──
 // واتساب لا يرسل حالة الآخرين لمن يظهر «غير متصل». فنظهر متصلين فقط ما دام التطبيق مفتوحاً على
@@ -687,14 +701,19 @@ async function pushAll(payload) {
   let ok = 0;
   for (const s of subs) {
     try {
-      await webpush.sendNotification(s, payload, { TTL: 86400, urgency: 'high' });
+      const r = await webpush.sendNotification(s, payload, {
+        TTL: 86400,
+        urgency: 'high',
+        vapidDetails: { subject: vapidSubject(), publicKey: vapid.publicKey, privateKey: vapid.privateKey },
+      });
+      console.log(`إشعار أُرسل ← ${new URL(s.endpoint).host} (${r?.statusCode || 'ok'})`);
       keep.push(s);
       ok++;
       pushStats.sent++;
       pushStats.lastAt = Date.now();
     } catch (e) {
       pushStats.failed++;
-      pushStats.lastError = `${e.statusCode || ''} ${String(e.body || e.message || e).slice(0, 160)}`.trim();
+      pushStats.lastError = `${e.statusCode || ''} ${String(e.body || e.message || e).slice(0, 160)}`.trim() + (s.endpoint ? ` ← ${new URL(s.endpoint).host}` : '');
       console.error('تعذّر إرسال إشعار:', pushStats.lastError);
       if (e.statusCode !== 404 && e.statusCode !== 410) keep.push(s); // منتهٍ ⇒ يُحذف
     }
@@ -1319,6 +1338,7 @@ function serveStatic(url, res) {
 export const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
+    if (!url.searchParams.has('keepalive')) learnOrigin(req);
     // واجهة الآيفون قد تُستضاف على موقع آخر (Netlify / Vercel / Firebase): يُسمح لها بالطلب،
     // والحماية بالمفتاح نفسه (x-key) لا بالموقع.
     if (url.pathname.startsWith('/api/') || url.pathname === '/ping') {
@@ -1345,9 +1365,13 @@ export const server = http.createServer(async (req, res) => {
     if (route === 'GET /api/vapid') return json(res, 200, { ok: true, key: vapid.publicKey });
 
     if (route === 'POST /api/push-sub') {
-      const sub = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
+      const b = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
+      const sub = b.sub || b; // النسخ القديمة ترسل الاشتراك وحده
       if (!sub?.endpoint) return json(res, 400, { ok: false });
-      subs = [...subs.filter((s) => s.endpoint !== sub.endpoint), sub].slice(-10);
+      const dev = String(b.dev || '').slice(0, 64) || null;
+      // الآيفون يغيّر عنوان الاشتراك أحياناً: اشتراك الجهاز نفسه يحلّ محل القديم (لا إشعارات مكررة أو ضائعة)
+      subs = [...subs.filter((s) => s.endpoint !== sub.endpoint && (!dev || s.dev !== dev)), { ...sub, dev, at: Date.now() }].slice(-10);
+      console.log(`اشتراك إشعارات ${dev ? `للجهاز ${dev.slice(0, 6)}` : ''} ← ${new URL(sub.endpoint).host} (المجموع ${subs.length})`);
       saveLater('push.enc', () => subs, 400, true);
       return json(res, 200, { ok: true });
     }

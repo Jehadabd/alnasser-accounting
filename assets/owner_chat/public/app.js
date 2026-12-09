@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -264,11 +264,13 @@ function connect() {
   ws.onerror = () => ws.close();
 }
 
-// نبضة «أشاهد الآن» كل 15 ثانية: الخادم لا يرسل إشعاراً ما دامت تصله، ويرسله فور انقطاعها
-// (حتى لو بقي الاتصال عالقاً بعد إغلاق التطبيق دون إشعار).
+// نبضة «أشاهد الآن» كل 8 ثوانٍ: الخادم لا يرسل إشعاراً ما دامت تصله، ويرسله بعد 20 ثانية من انقطاعها
+// (الآيفون يجمّد التطبيق فور الخروج، أحياناً قبل أن يصل «أُغلق»).
 setInterval(() => {
   if (document.visibilityState === 'visible') wsSend({ t: 'vis', v: true });
-}, 15000);
+}, 8000);
+// الخروج من التطبيق: نخبر الخادم فوراً ليبدأ الإشعارات دون انتظار
+window.addEventListener('pagehide', () => wsSend({ t: 'vis', v: false }));
 
 function wsSend(o) {
   if (S.ws && S.wsOpen) {
@@ -976,6 +978,27 @@ async function testPush() {
   }
 }
 
+function lsGet(k) {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+function lsSet(k, v) {
+  try {
+    localStorage.setItem(k, v);
+  } catch {}
+}
+function deviceId() {
+  let d = lsGet('oc_dev');
+  if (!d) {
+    d = Array.from(crypto.getRandomValues(new Uint8Array(9)), (b) => b.toString(16).padStart(2, '0')).join('');
+    lsSet('oc_dev', d);
+  }
+  return d;
+}
+
 async function enablePush(fromTap) {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !window.Notification) {
     if (fromTap) toast(isIOS() && !standalone() ? 'أضف التطبيق إلى الشاشة الرئيسية أولاً، ثم افتحه من أيقونته' : 'هذا المتصفح لا يدعم الإشعارات');
@@ -990,12 +1013,17 @@ async function enablePush(fromTap) {
       return render();
     }
     const reg = await navigator.serviceWorker.ready;
+    const { key } = await apiJson('/api/vapid');
     let sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      const { key } = await apiJson('/api/vapid');
-      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
+    // مفتاح الخادم تغيّر (خادم جديد/استضافة جديدة) ⇒ الاشتراك القديم يُرفض بصمت: نجدّده
+    if (sub && lsGet('oc_vapid') && lsGet('oc_vapid') !== key) {
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
     }
-    await api('/api/push-sub', { method: 'POST', body: JSON.stringify(sub), headers: { 'content-type': 'application/json' } });
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
+    lsSet('oc_vapid', key);
+    // نرسله في كل فتح: الآيفون يبدّل عنوان الاشتراك أحياناً، والخادم يستبدل القديم لنفس الجهاز
+    await api('/api/push-sub', { method: 'POST', body: JSON.stringify({ sub, dev: deviceId() }), headers: { 'content-type': 'application/json' } });
     S.push = 'on';
     if (fromTap) toast('تم تفعيل الإشعارات');
   } catch (e) {
@@ -1251,6 +1279,8 @@ async function pumpAvatars() {
 
 function banners() {
   const out = [];
+  if (isIOS() && !standalone())
+    out.push(h('div', { class: 'banner' }, 'الإشعارات لا تعمل من سفاري — اضغط زر المشاركة ⬆︎ ثم «إضافة إلى الشاشة الرئيسية» وافتح التطبيق من أيقونته'));
   if (!navigator.onLine) out.push(h('div', { class: 'banner err' }, 'لا يوجد إنترنت — الرسائل المحفوظة متاحة للقراءة'));
   else if (!S.wsOpen) out.push(h('div', { class: 'banner' }, h('span', { class: 'spin dark', style: 'width:16px;height:16px;border-width:2px' }), 'جارٍ الاتصال بالخادم…'));
   else if (S.restoring) out.push(h('div', { class: 'banner' }, 'جارٍ إعادة الربط من النسخة المحفوظة…'));
