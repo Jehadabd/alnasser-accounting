@@ -10,13 +10,11 @@
 // القرار والإصلاح كما كانا: «طبيب قاعدة البيانات» و«الفحص العميق» عند الطلب.
 
 import 'dart:async';
-import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:get_storage/get_storage.dart';
-import 'package:sqlite3/sqlite3.dart' as s3;
-
 import '../error_log.dart';
+import 'integrity_check.dart'; // 🌐 مشروط: sqlite3 خارج بناء الويب
 
 class BackgroundIntegrity {
   BackgroundIntegrity._();
@@ -38,7 +36,8 @@ class BackgroundIntegrity {
       final last = box.read<int>(_key);
       final now = DateTime.now().millisecondsSinceEpoch;
       if (last != null && now - last < _every.inMilliseconds) return;
-      final result = await Isolate.run(() => _check(dbPath));
+      final result = await quickCheckFile(dbPath);
+      if (result == 'skipped') return;
       await box.write(_key, now);
       if (result == 'ok') {
         ErrorLog.note('🩺 فحص سلامة ملف القاعدة (أسبوعي، في الخلفية): سليم');
@@ -49,19 +48,6 @@ class BackgroundIntegrity {
       debugPrint('🩺 quick_check: $result');
     } catch (e) {
       debugPrint('🩺 تعذّر فحص السلامة في الخلفية: $e');
-    }
-  }
-
-  /// داخل الـ Isolate: اتصال قراءة فقط مستقل.
-  static String _check(String path) {
-    final db = s3.sqlite3.open(path, mode: s3.OpenMode.readOnly);
-    try {
-      db.execute('PRAGMA busy_timeout = 5000');
-      final rows = db.select('PRAGMA quick_check');
-      final msgs = [for (final r in rows) '${r.values.first}'];
-      return msgs.length == 1 && msgs.first == 'ok' ? 'ok' : msgs.take(5).join(' | ');
-    } finally {
-      db.dispose();
     }
   }
 }
