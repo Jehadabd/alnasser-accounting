@@ -15,4 +15,5 @@ ENV STATE_DIR=/app/data
 ENV NODE_OPTIONS=--max-old-space-size=150
 ENV PORT=8080
 EXPOSE 8080
-CMD ["node", "server.js"]
+# البوابة: حساب مستقل لكل جهاز، كل حساب عملية server.js خاصة به (حدّ الحسابات MAX_ACCOUNTS، افتراضياً 3)
+CMD ["node", "gateway.js"]

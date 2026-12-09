@@ -4,12 +4,12 @@
   "private": true,
   "description": "رسائل المالك: رقم واتساب على الآيفون كجهاز مرتبط — المحرك + تطبيق الويب",
   "type": "module",
-  "main": "server.js",
+  "main": "gateway.js",
   "engines": {
     "node": ">=20.19"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node gateway.js"
   },
   "dependencies": {
     "baileys": ">=7.0.0-rc13 <8.0.0",

@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -1135,9 +1135,23 @@ async function maybeRestore() {
 function onStatus(st) {
   const was = S.st;
   S.st = st;
+  // الخادم أحدث من الواجهة المفتوحة (الآيفون يُبقي النسخة القديمة في الذاكرة): نحدّث مرة واحدة لكل إصدار
+  if (st.v && st.v !== VERSION) {
+    let done = null;
+    try {
+      done = sessionStorage.getItem('oc_upd');
+    } catch {}
+    if (done !== st.v) {
+      try {
+        sessionStorage.setItem('oc_upd', st.v);
+      } catch {}
+      navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {}).finally(() => setTimeout(() => location.reload(), 600));
+    }
+  }
   if (st.qr) S.qr = st.qr;
   if (st.linked) {
     if (!was.linked && S.linking) toast('تم الربط ✓');
+    if (!was.linked) checkMerge();
     S.qr = null;
     S.pairCode = null;
     S.linking = false;
@@ -2227,6 +2241,33 @@ function paintSettings() {
     h('div', { class: 'kv' }, h('span', {}, 'وارد منذ التشغيل'), h('span', {}, st.diag ? `${st.diag.incoming} · معروض ${st.diag.shown}${st.diag.undecryptable ? ` · لم يُفك ${st.diag.undecryptable}` : ''}` : '—')),
     h('div', { class: 'kv' }, h('span', {}, 'من'), h('span', { style: 'direction:rtl' }, 'برنامج الناصر — حساب المالك')),
     h('button', { class: 'btn danger block', onclick: () => confirmSheet('مسح كل المحادثات والوسائط من هذا الجهاز؟ لا يمكن التراجع.', 'مسح', wipeLocal) }, 'مسح المحادثات من هذا الجهاز')));
+
+  // الحساب على هذا الجهاز: لكل جهاز حسابه (دعوة من برنامج الناصر)
+  if (!S.acc && !S.accLoading) {
+    S.accLoading = true;
+    apiJson('/api/account').then((j) => { S.acc = j.ok ? j : { old: true }; render(true); }).catch(() => { S.acc = { old: true }; });
+  }
+  const acc = S.acc;
+  cards.push(h('section', { class: 'card' },
+    h('h2', {}, 'الحساب على هذا الجهاز'),
+    acc && !acc.old
+      ? h('p', {}, acc.main ? 'الحساب الرئيسي (مفتاح المالك).' : `حساب الرقم المربوط (${acc.id}) — يراه فقط من ربط هذا الرقم بهاتفه${acc.devices > 1 ? ` · ${acc.devices} أجهزة` : ''}.`,
+        h('br'), h('span', { style: 'color:var(--muted);font-size:14px' }, `الحسابات على الخادم: ${acc.accounts} من ${acc.max}`))
+      : h('p', {}, '—'),
+    h('button', { class: 'btn ghost block', onclick: () => confirmSheet('الخروج من الحساب على هذا الجهاز؟ تُحذف محادثاته من هنا فقط، ويبقى الحساب على الخادم وأجهزته الأخرى.', 'خروج', async () => {
+      await api('/api/device', { method: 'DELETE' }).catch(() => {});
+      await forgetAccount();
+      location.replace(location.pathname);
+    }) }, 'الخروج من الحساب على هذا الجهاز'),
+    acc && !acc.old && !acc.main
+      ? h('button', { class: 'btn danger block', style: 'margin-top:8px', onclick: () => confirmSheet('حذف هذا الحساب من الخادم نهائياً؟ يُفك ربط واتساب وتُحذف محادثاته من الخادم ومن هذا الجهاز.', 'حذف الحساب', async () => {
+        wsSend({ t: 'unlink' }); // يُفك ربط واتساب أولاً فيختفي الجهاز من «الأجهزة المرتبطة» في الهاتف
+        await new Promise((r) => setTimeout(r, 1500));
+        await api('/api/account', { method: 'DELETE' }).catch(() => {});
+        await forgetAccount();
+        location.replace(location.pathname);
+      }) }, 'حذف الحساب من الخادم')
+      : null));
   const y = box.scrollTop;
   const typing = document.activeElement?.matches?.('#settings input, #settings textarea');
   if (typing) return; // لا نعيد الرسم أثناء الكتابة في حقل
@@ -2365,7 +2406,7 @@ function showKeyScreen(msg) {
     h('header', { class: 'bar' }, h('h1', {}, 'رسائل المالك')),
     h('main', { class: 'page' }, h('section', { class: 'card' },
       h('h2', {}, 'أدخل مفتاح الدخول'),
-      h('p', {}, msg || 'افتح الرابط المرسل من برنامج الناصر، أو الصق المفتاح من شاشة «رسائل المالك» هناك.'),
+      h('p', {}, msg || 'لإنشاء حساب لهذا الجهاز: افتح برنامج الناصر ← رسائل المالك، وامسح رمز QR بكاميرا هذا الجهاز. أو الصق مفتاح حساب موجود هنا.'),
       input,
       h('button', { class: 'btn block', onclick: go2 }, 'دخول')))));
 }
@@ -2408,8 +2449,108 @@ async function start() {
   if (want) openChat(want);
 }
 
+// ───────────────────────── حساب لكل جهاز (دعوة من برنامج الناصر) ─────────────────────────
+function readInvite() {
+  const m = location.hash.match(/[#&]i=([^&]+)/);
+  return m ? decodeURIComponent(m[1]).trim() : null;
+}
+
+function plainScreen(title, text, ...buttons) {
+  mounted = 'plain';
+  app.replaceChildren(h('div', { class: 'screen' },
+    h('header', { class: 'bar' }, h('h1', {}, 'رسائل المالك')),
+    h('main', { class: 'page' }, h('section', { class: 'card', style: 'text-align:center' },
+      h('img', { src: 'icon-192.png', alt: '', width: 72, height: 72, style: 'border-radius:18px;margin:6px auto 10px;display:block' }),
+      h('h2', {}, title), text ? h('p', {}, text) : null, ...buttons))));
+}
+
+/** يمسح كل ما يخص الحساب على هذا الجهاز: المحادثات، الإشعارات (اشتراكها تابع للحساب)، المفتاح. */
+// أثناء الخروج تُغلق قاعدة البيانات، وما كان في الطريق من كتابات يفشل — هذا متوقع لا خطأ
+window.addEventListener('unhandledrejection', (e) => {
+  if (S.leaving) e.preventDefault();
+});
+window.addEventListener('error', (e) => {
+  if (S.leaving) e.preventDefault();
+});
+
+async function forgetAccount() {
+  S.leaving = true;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    await sub?.unsubscribe();
+  } catch {}
+  try {
+    S.ws?.close();
+  } catch {}
+  try {
+    db.d?.close();
+  } catch {}
+  await new Promise((r) => {
+    const q = indexedDB.deleteDatabase('owner-chat');
+    q.onsuccess = q.onerror = q.onblocked = () => r();
+  });
+  for (const k of ['oc_key', 'oc_vapid', 'oc_vapid_pub']) {
+    try {
+      localStorage.removeItem(k);
+    } catch {}
+  }
+}
+
+/** يحوّل الدعوة إلى حساب جديد مستقل لهذا الجهاز. يعيد true إن صار عندنا مفتاح نكمل به. */
+async function redeemInvite(inv) {
+  const clearHash = () => history.replaceState(null, '', location.pathname + location.search);
+  if (lsGet('oc_key')) {
+    const yes = await new Promise((done) => plainScreen('هذا الجهاز مرتبط بحساب',
+      'الرمز الذي فتحته يُنشئ حساباً جديداً مستقلاً. إن أنشأته تُحذف محادثات الحساب الحالي من هذا الجهاز (تبقى على الخادم وفي أجهزته الأخرى).',
+      h('button', { class: 'btn block', onclick: () => done(true) }, 'إنشاء حساب جديد'),
+      h('button', { class: 'btn ghost block', style: 'margin-top:8px', onclick: () => done(false) }, 'إبقاء الحساب الحالي')));
+    if (!yes) {
+      clearHash();
+      return true;
+    }
+  }
+  plainScreen('جارٍ تجهيز حسابك…', 'لحظات — يُنشأ لهذا الجهاز حساب خاص به.', h('span', { class: 'spin dark', style: 'display:block;margin:12px auto' }));
+  let r = null;
+  let j = {};
+  try {
+    r = await fetch(engineUrl('/api/invite'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite: inv }), cache: 'no-store' });
+    j = await r.json().catch(() => ({}));
+  } catch {}
+  if (!r || !j.ok || !j.key) {
+    const why = !r
+      ? 'لا اتصال بالخادم — تأكد من الإنترنت وأعد فتح الرابط.'
+      : { expired: 'انتهت صلاحية الرمز (30 دقيقة). اعرض رمزاً جديداً في برنامج الناصر وامسحه.', used: 'هذا الرمز استُعمل من قبل. كل رمز لجهاز واحد — اعرض رمزاً جديداً في برنامج الناصر.', full: `وصل الخادم إلى الحد الأقصى للحسابات (${j.max || 3}). احذف حساباً لم تعد تحتاجه من إعداداته أولاً.`, bad: 'الرمز غير صالح لهذا الخادم.' }[j.error] || `تعذّر إنشاء الحساب (${j.error || r.status}).`;
+    clearHash();
+    plainScreen('لم يُنشأ الحساب', why, lsGet('oc_key') ? h('button', { class: 'btn block', onclick: () => location.reload() }, 'متابعة بالحساب الحالي') : null);
+    return false;
+  }
+  await forgetAccount();
+  lsSet('oc_key', j.key);
+  // في سفاري يبقى المفتاح في الرابط حتى تحمله «إضافة إلى الشاشة الرئيسية» (تخزينها منفصل عن سفاري)
+  history.replaceState(null, '', `${location.pathname}${location.search}#k=${encodeURIComponent(j.key)}`);
+  return true;
+}
+
+/** بعد الربط: إن كان الرقم المربوط له حساب سابق على الخادم ينتقل هذا الجهاز إليه
+ *  (كما يفتح واتساب حسابك بمحادثاته على أي جهاز تربطه). */
+async function checkMerge() {
+  try {
+    const j = await apiJson('/api/account');
+    if (!j.merged || !j.key) return;
+    plainScreen('حسابك موجود', 'هذا الرقم مفتوح من قبل على الخادم — ننقلك إلى حسابه بمحادثاته…', h('span', { class: 'spin dark', style: 'display:block;margin:12px auto' }));
+    const key = j.key;
+    await forgetAccount();
+    lsSet('oc_key', key);
+    history.replaceState(null, '', `${location.pathname}${location.search}#k=${encodeURIComponent(key)}`);
+    setTimeout(() => location.reload(), 600);
+  } catch {}
+}
+
 async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
+  const inv = readInvite();
+  if (inv && !(await redeemInvite(inv))) return;
   S.key = readKey();
   if (!S.key) return showKeyScreen();
   if (isIOS() && !standalone() && !sessionStorage.getItem('oc_skip')) return installScreen();

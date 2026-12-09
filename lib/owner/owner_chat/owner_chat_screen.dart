@@ -29,6 +29,8 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
   String _key = '';
   String _okUrl = '';
   String _iphoneBase = ''; // الواجهة المستقلة إن وُجدت، وإلا المحرك
+  String _invite = ''; // دعوة لجهاز واحد (30 دقيقة) — تتجدد بزر «رمز جديد»
+  DateTime? _inviteAt;
   bool _checking = false;
   OwnerChatCheckResult? _result;
 
@@ -115,7 +117,11 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
     if (!OwnerAccess.enabled) {
       return Scaffold(appBar: AppBar(), body: const Center(child: Text('هذه الميزة لحساب المالك فقط')));
     }
-    final link = _okUrl.isEmpty || _iphoneBase.isEmpty ? '' : OwnerChatService.iphoneLink(_iphoneBase, _key);
+    if (_key.isNotEmpty && (_invite.isEmpty || DateTime.now().difference(_inviteAt!) > const Duration(minutes: 25))) {
+      _invite = OwnerChatService.invite(_key);
+      _inviteAt = DateTime.now();
+    }
+    final link = _okUrl.isEmpty || _iphoneBase.isEmpty ? '' : OwnerChatService.inviteLink(_iphoneBase, _invite);
     return Scaffold(
       backgroundColor: const Color(0xFFF4F6FA),
       appBar: AppBar(
@@ -213,8 +219,8 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
   }
 
   Widget _step3(String link) => SetCard(
-        title: 'الآيفون',
-        subtitle: 'افتح كاميرا الآيفون ووجّهها نحو الرمز',
+        title: 'جهاز جديد',
+        subtitle: 'رمز لجهاز واحد، صالح 30 دقيقة — يفتح التطبيق فارغاً ليربط صاحبه رقمه',
         icon: Icons.phone_iphone_rounded,
         color: _green,
         trailing: _stepBadge(3, false),
@@ -239,20 +245,36 @@ class _OwnerChatScreenState extends State<OwnerChatScreen> {
                   ),
                 );
                 final steps = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const _Li(1, 'يفتح الرابط في Safari.'),
-                  const _Li(2, 'زر المشاركة ← «إضافة إلى الشاشة الرئيسية».'),
-                  const _Li(3, 'افتح «رسائل المالك» من أيقونتها ← الإعدادات ← إظهار رمز الربط.'),
-                  const _Li(4, 'على هاتف الرقم: واتساب للأعمال ← الأجهزة المرتبطة ← ربط جهاز ← امسح الرمز الظاهر في الآيفون.'),
-                  const _Li(5, 'في الآيفون: الإعدادات ← تفعيل الإشعارات.'),
+                  const _Li(1, 'امسح الرمز بكاميرا الجهاز (أو أرسل له الرابط) ← يفتح في Safari.'),
+                  const _Li(2, 'زر المشاركة ← «إضافة إلى الشاشة الرئيسية»، وافتحه من أيقونته.'),
+                  const _Li(3, 'يفتح فارغاً كواتساب أول مرة: الإعدادات ← إظهار رمز الربط.'),
+                  const _Li(4, 'صاحب الرقم يمسحه من هاتفه: واتساب ← الأجهزة المرتبطة ← ربط جهاز. كل رقم يرى محادثاته فقط، وإن رُبط رقم مفتوح من قبل تظهر محادثاته.'),
+                  const _Li(5, 'في التطبيق: الإعدادات ← تفعيل الإشعارات.'),
                   const SizedBox(height: 8),
-                  TextButton.icon(
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: link));
-                      if (context.mounted) setToast(context, 'نُسخ الرابط — فيه المفتاح، لا ترسله لأحد');
-                    },
-                    icon: const Icon(Icons.copy_rounded),
-                    label: const Text('نسخ الرابط'),
-                  ),
+                  Wrap(spacing: 4, children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: link));
+                        if (context.mounted) setToast(context, 'نُسخ رابط الدعوة — لجهاز واحد، صالح 30 دقيقة');
+                      },
+                      icon: const Icon(Icons.copy_rounded),
+                      label: const Text('نسخ رابط الدعوة'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => setState(() => _invite = ''),
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('رمز جديد'),
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(foregroundColor: kSetMuted),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: OwnerChatService.iphoneLink(_iphoneBase, _key)));
+                        if (context.mounted) setToast(context, 'نُسخ رابط الحساب الرئيسي — فيه مفتاح المالك، لأجهزتك فقط');
+                      },
+                      icon: const Icon(Icons.key_rounded),
+                      label: const Text('رابط حسابي الرئيسي'),
+                    ),
+                  ]),
                 ]);
                 return Padding(
                   padding: const EdgeInsets.only(top: 12),

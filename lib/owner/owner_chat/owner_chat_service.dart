@@ -14,6 +14,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -43,6 +44,7 @@ class OwnerChatService {
 
   /// ملفات الخادم وتطبيق الويب كما في assets/owner_chat (يجب أن تطابق pubspec.yaml).
   static const files = [
+    'gateway.js', // البوابة: حساب مستقل لكل رقم واتساب، يُنشأ بدعوة من هذه الشاشة
     'server.js',
     'package.json',
     'Dockerfile',
@@ -114,7 +116,20 @@ class OwnerChatService {
   static bool _isLocal(String host) =>
       host == 'localhost' || host == '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.');
 
+  /// رابط الحساب الرئيسي (فيه مفتاح المالك نفسه) — لأجهزة المالك فقط، لا يُرسل لأحد.
   static String iphoneLink(String base, String key) => '$base/#k=${Uri.encodeComponent(key)}';
+
+  /// دعوة لجهاز واحد: «exp.nonce.sig» موقّعة بمفتاح الخادم (HMAC-SHA256)، صالحة [ttl].
+  /// لا تكشف أي حساب: تفتح الموقع فارغاً، ويُربط واتساب عليه كأول مرة. إن رُبط رقم له حساب
+  /// على الخادم، ينضم الجهاز إلى ذلك الحساب بمحادثاته (كواتساب).
+  static String invite(String key, {Duration ttl = const Duration(minutes: 30), DateTime? now, String? nonce}) {
+    final exp = (now ?? DateTime.now()).add(ttl).millisecondsSinceEpoch ~/ 1000;
+    final n = nonce ?? List.generate(12, (_) => Random.secure().nextInt(256)).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final sig = base64Url.encode(Hmac(sha256, utf8.encode(key)).convert(utf8.encode('$exp.$n')).bytes).replaceAll('=', '');
+    return '$exp.$n.$sig';
+  }
+
+  static String inviteLink(String base, String invite) => '$base/#i=$invite';
 
   static Future<OwnerChatCheckResult> check(String raw) async {
     final base = normalizeUrl(raw);

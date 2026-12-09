@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -186,6 +186,9 @@ function flushSaves() {
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 const GH_TOKEN = (process.env.GH_TOKEN || '').trim();
 const STATE_REPO = (process.env.STATE_REPO || '').trim(); // owner/name — مستودع GitHub خاص
+// كل حساب في فرع خاص من مستودع الحالة (البوابة تعطي كل حساب فرعه)؛ الحساب الرئيسي main كما كان
+const STATE_BRANCH = (process.env.STATE_BRANCH || 'main').replace(/[^\w.-]/g, '') || 'main';
+const HF_STATE = STATE_BRANCH === 'main' ? 'state.json' : `state-${STATE_BRANCH}.json`;
 const GH = (process.env.GH_API || 'https://api.github.com').replace(/\/+$/, '');
 const HF_TOKEN = (process.env.HF_TOKEN || '').trim();
 const STORE_REPO = (process.env.STORE_REPO || '').trim(); // user/name — مستودع بيانات Hugging Face
@@ -201,7 +204,7 @@ const ghHeaders = () => ({
 
 /** GitHub: قراءة state.json الخام. null = لا يوجد. */
 async function ghRead() {
-  const r = await fetch(`${GH}/repos/${STATE_REPO}/contents/state.json`, {
+  const r = await fetch(`${GH}/repos/${STATE_REPO}/contents/state.json?ref=${STATE_BRANCH}`, {
     headers: { ...ghHeaders(), accept: 'application/vnd.github.raw' },
     signal: AbortSignal.timeout(30000),
   });
@@ -228,10 +231,10 @@ async function ghWrite(text) {
   const tree = await ghCall('POST', '/git/trees', { tree: [{ path: 'state.json', mode: '100644', type: 'blob', sha: blob.sha }] });
   const commit = await ghCall('POST', '/git/commits', { message: 'state', tree: tree.sha, parents: [] });
   try {
-    await ghCall('PATCH', '/git/refs/heads/main', { sha: commit.sha, force: true });
+    await ghCall('PATCH', `/git/refs/heads/${STATE_BRANCH}`, { sha: commit.sha, force: true });
   } catch (e) {
     if (!/ 404| 422/.test(e.message)) throw e;
-    await ghCall('POST', '/git/refs', { ref: 'refs/heads/main', sha: commit.sha });
+    await ghCall('POST', '/git/refs', { ref: `refs/heads/${STATE_BRANCH}`, sha: commit.sha });
   }
 }
 const STATE_FILES = ['session.enc', 'queue.enc', 'names.enc', 'push.enc', 'vapid.enc', 'media.enc'];
@@ -252,7 +255,7 @@ async function remoteRestore() {
     if (STORE_KIND === 'github') {
       text = await ghRead();
     } else {
-      const r = await fetch(`${HUB}/datasets/${STORE_REPO}/resolve/main/state.json`, {
+      const r = await fetch(`${HUB}/datasets/${STORE_REPO}/resolve/main/${HF_STATE}`, {
         headers: { authorization: `Bearer ${HF_TOKEN}` },
         signal: AbortSignal.timeout(30000),
       });
@@ -313,7 +316,7 @@ async function remotePush() {
       const r = await fetch(`${HUB}/api/datasets/${STORE_REPO}/commit/main`, {
         method: 'POST',
         headers: { authorization: `Bearer ${HF_TOKEN}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ summary: 'state', files: [{ path: 'state.json', content: Buffer.from(body).toString('base64'), encoding: 'base64' }] }),
+        body: JSON.stringify({ summary: 'state', files: [{ path: HF_STATE, content: Buffer.from(body).toString('base64'), encoding: 'base64' }] }),
         signal: AbortSignal.timeout(60000),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 160)}`);
@@ -770,7 +773,9 @@ async function notify(lite) {
       ? lite.text
       : { image: '📷 صورة', video: '🎥 فيديو', ptt: '🎤 بصمة صوتية', audio: '🎵 صوت', sticker: 'ملصق', document: `📄 ${lite.fileName}` }[lite.type] || 'رسالة';
   const title = lite.author && lite.authorName ? `${who} — ${lite.authorName}` : who;
-  await pushAll((s) => pushPayload(s, { title: title || 'رسالة جديدة', body: preview || 'رسالة', chat: lite.chat }));
+  // وسم مختلف لكل رسالة: الآيفون لا يدعم renotify، فالإشعار الثاني بنفس الوسم يستبدل الأول بصمت
+  // (بلا صوت ولا شريط) — كان يبدو «وصل أول إشعار ثم توقفت».
+  await pushAll((s) => pushPayload(s, { title: title || 'رسالة جديدة', body: preview || 'رسالة', chat: lite.chat, tag: `${lite.chat}:${lite.id}` }));
 }
 
 function handleMessage(m, { history = false } = {}) {
@@ -1416,9 +1421,16 @@ export const server = http.createServer(async (req, res) => {
 
     if (route === 'GET /api/logs') return json(res, 200, { ok: true, v: VERSION, lines: logRing });
 
+    // للبوابة: رقم الحساب بعد الربط (يُعرف به أن جهازاً جديداً ربط رقماً له حساب سابق فيُضم إليه)
+    if (route === 'GET /api/me') return json(res, 200, { ok: true, linked: linked(), me: linked() ? myNumber() : null });
+    if (route === 'POST /api/unlink') {
+      await unlink();
+      return json(res, 200, { ok: true });
+    }
+
     if (route === 'POST /api/push-test') {
       if (!subs.length) return json(res, 200, { ok: false, error: 'no_subs', stats: pushStats });
-      const payload = (s) => pushPayload(s, { title: 'رسائل المالك', body: 'إشعار تجريبي — الإشعارات تعمل ✓', chat: null, tag: 'test' });
+      const payload = (s) => pushPayload(s, { title: 'رسائل المالك', body: 'إشعار تجريبي — الإشعارات تعمل ✓', chat: null, tag: `test-${Date.now()}` });
       const delay = Math.min(15, Math.max(0, Number(url.searchParams.get('delay') || 0)));
       if (delay) {
         // الآيفون يوقف التطبيق حين يُغلق؛ الخادم ينتظر ثم يرسل

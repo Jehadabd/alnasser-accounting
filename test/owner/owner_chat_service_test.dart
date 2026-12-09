@@ -93,4 +93,16 @@ void main() {
     await OwnerChatService.deleteEnvFile();
     expect(await f.exists(), isFalse);
   });
+
+  test('دعوة الجهاز: نفس توقيع البوابة (HMAC-SHA256 بـ ACCESS_KEY)، ولا تحمل المفتاح', () {
+    // القيمة المتوقعة محسوبة بـ crypto.createHmac في Node كما في gateway.js
+    final inv = OwnerChatService.invite('k' * 32,
+        ttl: const Duration(minutes: 30), now: DateTime.utc(2026, 1, 1), nonce: '00112233445566778899aabb');
+    expect(inv, '1767227400.00112233445566778899aabb.iyHw4bc7eluvlusDjlodvOUCboj0wPnhUbT0Ao0s8jc');
+    expect(inv.contains('k' * 8), isFalse);
+    final link = OwnerChatService.inviteLink('https://x.app', inv);
+    expect(link, 'https://x.app/#i=$inv');
+    expect(link.contains('#k='), isFalse);
+    expect(OwnerChatService.files, contains('gateway.js'));
+  });
 }
