@@ -256,6 +256,8 @@ class OwnerChatService {
       };
 
   static String _ghErr(http.Response r) {
+    final blocked = ghBlockedMessage(r.statusCode, r.body);
+    if (blocked != null) return blocked;
     try {
       final j = jsonDecode(r.body);
       if (j is Map && j['message'] != null) return '${r.statusCode}: ${j['message']}';
@@ -266,10 +268,21 @@ class OwnerChatService {
   /// مُهَل إعادة المحاولة مع GitHub عند انقطاع الاتصال أو خطأ مؤقت في خوادمه.
   static const ghRetryDelays = [Duration(seconds: 2), Duration(seconds: 5), Duration(seconds: 10)];
 
-  /// هل يستحق رد GitHub إعادة المحاولة؟ (أعطال خوادمه، أو كثرة الطلبات المؤقتة)
+  /// هل يستحق رد GitHub إعادة المحاولة فوراً؟ (أعطال خوادمه فقط). الحظر المؤقت لكثرة الطلبات
+  /// لا يُعاد فيه: الإعادة السريعة تطيل الحظر.
   @visibleForTesting
-  static bool ghRetryable(int status, String body) =>
-      status >= 500 || status == 429 || (status == 403 && body.toLowerCase().contains('secondary rate limit'));
+  static bool ghRetryable(int status, String body) => status >= 500;
+
+  /// رسالة عربية عند حظر GitHub المؤقت لكثرة الطلبات (secondary rate limit / 429)، وإلا null.
+  @visibleForTesting
+  static String? ghBlockedMessage(int status, String body) {
+    final b = body.toLowerCase();
+    if (status == 429 || (status == 403 && (b.contains('secondary rate limit') || b.contains('rate limit exceeded')))) {
+      return 'أوقف GitHub الرفع مؤقتاً بسبب كثرة الطلبات خلال وقت قصير. انتظر نحو ساعة دون الضغط على «رفع»، '
+          'فكل ضغطة أثناء الحظر تطيله، ثم ارفع مرة واحدة';
+    }
+    return null;
+  }
 
   static Future<Map<String, dynamic>> _ghJson(String method, String path, String token, [Object? body]) async {
     final uri = Uri.parse('$_gh$path');
@@ -344,6 +357,13 @@ class OwnerChatService {
       {'name': codeRepo, 'private': false, 'auto_init': true, 'description': 'رسائل المالك — برنامج الناصر (لا أسرار هنا)'},
       {'name': stateRepo, 'private': true, 'auto_init': true, 'description': 'حالة خادم رسائل المالك (مشفّرة)'},
     ]) {
+      // موجود؟ لا نطلب الإنشاء أصلاً: كل طلب إنشاء يُحسب على حد GitHub حتى لو رُفض
+      final exists = await http
+          .get(Uri.parse('$_gh/repos/$login/${body['name']}'), headers: _ghH(token))
+          .timeout(const Duration(seconds: 30));
+      if (exists.statusCode == 200) continue;
+      final blocked = ghBlockedMessage(exists.statusCode, exists.body);
+      if (blocked != null) throw OwnerChatDeployException(blocked);
       final r = await http
           .post(Uri.parse('$_gh/user/repos'), headers: {..._ghH(token), 'content-type': 'application/json'}, body: jsonEncode(body))
           .timeout(const Duration(seconds: 60));

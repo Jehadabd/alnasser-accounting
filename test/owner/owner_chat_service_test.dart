@@ -111,8 +111,13 @@ void main() {
     expect(OwnerChatService.gitBlobSha(utf8.encode('hello\n')), 'ce013625030ba8dba906f756967f9e9ca394464a');
     expect(OwnerChatService.gitBlobSha(utf8.encode('hello\n')), isNot(OwnerChatService.gitBlobSha(utf8.encode('hello'))));
     expect(OwnerChatService.ghRetryable(502, ''), isTrue);
-    expect(OwnerChatService.ghRetryable(429, ''), isTrue);
-    expect(OwnerChatService.ghRetryable(403, '{"message":"You have exceeded a secondary rate limit"}'), isTrue);
+    // الحظر المؤقت لا يُعاد فيه فوراً (يطيل الحظر) — تظهر رسالة انتظار بدلاً من ذلك
+    const blocked = '{"message":"You have exceeded a secondary rate limit and have been temporarily blocked from content creation."}';
+    expect(OwnerChatService.ghRetryable(403, blocked), isFalse);
+    expect(OwnerChatService.ghRetryable(429, ''), isFalse);
+    expect(OwnerChatService.ghBlockedMessage(403, blocked), contains('انتظر'));
+    expect(OwnerChatService.ghBlockedMessage(429, ''), isNotNull);
+    expect(OwnerChatService.ghBlockedMessage(403, '{"message":"Resource not accessible by personal access token"}'), isNull);
     expect(OwnerChatService.ghRetryable(403, '{"message":"Resource not accessible by personal access token"}'), isFalse);
     expect(OwnerChatService.ghRetryable(401, ''), isFalse);
     expect(OwnerChatService.ghRetryable(422, ''), isFalse);

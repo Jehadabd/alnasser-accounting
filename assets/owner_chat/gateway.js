@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = '1.9.2';
+const VERSION = '1.9.3';
 const MASTER = (process.env.ACCESS_KEY || '').trim();
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -157,6 +157,8 @@ function startKid(acc) {
     VAPID_SUBJECT: process.env.VAPID_SUBJECT || process.env.PUBLIC_URL || '',
     CHILD_INDEX: String(kid.index),
     NODE_OPTIONS: `--max-old-space-size=${CHILD_HEAP}`,
+    // الحسابات تتشارك حد GitHub (نحو 500 عملية إنشاء/ساعة): مهلة الحفظ القريب تكبر بعددها
+    REMOTE_SOON_MS: process.env.REMOTE_SOON_MS || String(60000 * MAX_ACCOUNTS),
   };
   const proc = spawn(process.execPath, [path.join(HERE, CHILD_ENTRY)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   kid.proc = proc;

@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.9.2';
+const VERSION = '1.9.3';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -239,6 +239,12 @@ async function ghWrite(text) {
 }
 const STATE_FILES = ['session.enc', 'queue.enc', 'names.enc', 'push.enc', 'vapid.enc', 'media.enc'];
 const REMOTE_EVERY = 10 * 60000;
+// أقصر مهلة لحفظ «قريب» (مفاتيح التشفير). كل حفظ = 4 عمليات إنشاء على GitHub، وحده نحو 500 في الساعة
+// للحساب كله؛ البوابة ترفعها حسب عدد الحسابات كي لا يتجاوز مجموعها الحد.
+const REMOTE_SOON_MS = Math.max(30000, Number(process.env.REMOTE_SOON_MS) || 60000);
+let remoteBackoff = 0; // عند حظر GitHub المؤقت: 15 ← 30 ← 60 دقيقة، ويُصفَّر بعد أول نجاح
+let remoteHoldUntil = 0; // لا رفع قبل هذا الموعد (الحفظ على القرص مستمر)
+const isRateLimited = (msg) => /secondary rate limit|rate limit exceeded|GitHub 429/i.test(msg);
 let remoteDirty = false;
 let remoteBusy = false;
 let remoteLast = 0;
@@ -287,7 +293,8 @@ function remoteMark(urgent) {
   const now = Date.now();
   // true: خلال 3 ثوانٍ (ربط، فك ربط) · 'soon': خلال دقيقة (مفاتيح التشفير تتغير مع كل رسالة؛
   // نسخة قديمة منها بعد إعادة تشغيل تجعل رسائل واردة لا تُفك) · غير ذلك: كل 10 دقائق
-  const due = urgent === true ? now + 3000 : urgent === 'soon' ? now + 60000 : Math.max(now + 15000, remoteLast + REMOTE_EVERY);
+  let due = urgent === true ? now + 3000 : urgent === 'soon' ? Math.max(now + 15000, remoteLast + REMOTE_SOON_MS) : Math.max(now + 15000, remoteLast + REMOTE_EVERY);
+  if (remoteHoldUntil > due) due = remoteHoldUntil; // محظور مؤقتاً: أي طلب أثناء الحظر يطيله
   if (remoteT && remoteDue <= due) return; // رفع أقرب مجدول أصلاً
   clearTimeout(remoteT);
   remoteDue = due;
@@ -322,6 +329,8 @@ async function remotePush() {
       if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 160)}`);
     }
     remoteLast = Date.now();
+    remoteBackoff = 0;
+    remoteHoldUntil = 0;
     remote.ok = true;
     remote.at = remoteLast;
     remote.error = null;
@@ -338,13 +347,15 @@ async function remotePush() {
     remoteDirty = true;
     remote.ok = false;
     remote.error = String(e.message || e);
-    console.error('تعذّر حفظ الحالة في المستودع:', remote.error);
+    const wait = isRateLimited(remote.error) ? (remoteBackoff = Math.min(60, Math.max(15, remoteBackoff / 60000 * 2)) * 60000) : 60000;
+    if (wait > 60000) remoteHoldUntil = Date.now() + wait;
+    console.error(`تعذّر حفظ الحالة في المستودع (إعادة بعد ${Math.round(wait / 60000)} د):`, remote.error);
     clearTimeout(remoteT);
-    remoteDue = Date.now() + 60000;
+    remoteDue = Date.now() + wait;
     remoteT = setTimeout(() => {
       remoteT = null;
       remotePush().catch(() => {});
-    }, 60000);
+    }, wait);
   } finally {
     remoteBusy = false;
   }
