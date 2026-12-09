@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -240,7 +240,7 @@ function connect() {
     S.wsOpen = true;
     S.retry = 0;
     wsSend({ t: 'hello', after: S.seq });
-    wsSend({ t: 'vis', v: document.visibilityState === 'visible' });
+    wsSend({ t: 'vis', v: document.visibilityState === 'visible', dev: deviceId() });
     if (S.open) wsSend({ t: 'watch', jid: S.open });
     render();
   };
@@ -269,10 +269,10 @@ function connect() {
 // نبضة «أشاهد الآن» كل 8 ثوانٍ: الخادم لا يرسل إشعاراً ما دامت تصله، ويرسله بعد 20 ثانية من انقطاعها
 // (الآيفون يجمّد التطبيق فور الخروج، أحياناً قبل أن يصل «أُغلق»).
 setInterval(() => {
-  if (document.visibilityState === 'visible') wsSend({ t: 'vis', v: true });
+  if (document.visibilityState === 'visible') wsSend({ t: 'vis', v: true, dev: deviceId() });
 }, 8000);
 // الخروج من التطبيق: نخبر الخادم فوراً ليبدأ الإشعارات دون انتظار
-window.addEventListener('pagehide', () => wsSend({ t: 'vis', v: false }));
+window.addEventListener('pagehide', () => wsSend({ t: 'vis', v: false, dev: deviceId() }));
 
 function wsSend(o) {
   if (S.ws && S.wsOpen) {
@@ -308,6 +308,7 @@ function onServer(m) {
     case 'ack':
     case 'name':
     case 'alias':
+    case 'read':
       if (S.synced) {
         S.inbox.push(m);
         flushSoon();
@@ -417,6 +418,31 @@ async function applyBatch(items) {
         }
         if (S.open === from) S.reopen = to;
         touched.add(to);
+        continue;
+      }
+      if (ev.t === 'read') {
+        // قُرئت على جهاز آخر أو على الهاتف: نعلّم رسائلها مقروءة ونعيد عدّ ما بعد آخر ما قُرئ
+        const c = S.chats.get(ev.chat);
+        let upTo = ev.all ? Infinity : Number(ev.upTo) || 0;
+        for (const id of (ev.ids || []).slice(0, 300)) {
+          const k = `${ev.chat}|${id}`;
+          const m = S.thread.get(k) || (await P(msgs.get(k)));
+          if (!m || m.fromMe) continue;
+          if (m.ts > upTo) upTo = m.ts;
+          if (!m.rd) {
+            m.rd = true;
+            msgs.put(m);
+            if (S.open === ev.chat) S.thread.set(k, m);
+          }
+        }
+        if (!c || !c.unread || !upTo) continue;
+        if (upTo >= (c.ts || 0)) c.unread = 0;
+        else {
+          const after = await P(msgs.index('chat_ts').getAll(IDBKeyRange.bound([ev.chat, upTo], [ev.chat, Infinity], true, false)));
+          c.unread = Math.min(c.unread, after.filter((m) => !m.fromMe && !m.rd).length);
+        }
+        chats.put(c);
+        touched.add(ev.chat);
         continue;
       }
       if (ev.t === 'name') {
@@ -972,20 +998,24 @@ async function markRead() {
   const jid = S.open;
   if (!jid || document.visibilityState !== 'visible') return;
   const items = [];
+  let upTo = 0;
   for (const m of S.thread.values()) {
     if (!m.fromMe && !m.rd) {
       items.push({ id: m.id, author: m.author || undefined });
+      if (m.ts > upTo) upTo = m.ts;
       m.rd = true;
       db.put('msgs', m);
     }
   }
   const c = S.chats.get(jid);
+  const had = !!c?.unread;
   if (c && c.unread) {
     c.unread = 0;
     await db.put('chats', c);
     badge();
   }
-  if (items.length) wsSend({ t: 'read', chat: jid, items });
+  // يصل الخادمَ فيعلّمها مقروءة في واتساب، ويخبر بقية أجهزة الحساب فتزول «غير مقروءة» عندها أيضاً
+  if (items.length || had) wsSend({ t: 'read', chat: jid, items, upTo: upTo || c?.ts || 0 });
 }
 
 function badge() {
@@ -1261,7 +1291,7 @@ function resume() {
   }
   const t0 = Date.now();
   wsSend({ t: 'hello', after: S.seq });
-  wsSend({ t: 'vis', v: true });
+  wsSend({ t: 'vis', v: true, dev: deviceId() });
   setTimeout(() => {
     if ((S.lastMsgAt || 0) >= t0 || document.visibilityState !== 'visible') return; // الاتصال حي
     const old = S.ws;
@@ -1280,7 +1310,7 @@ window.addEventListener('focus', () => resume());
 
 document.addEventListener('visibilitychange', () => {
   const v = document.visibilityState === 'visible';
-  wsSend({ t: 'vis', v });
+  wsSend({ t: 'vis', v, dev: deviceId() });
   if (v) {
     resume();
     markRead();

@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -450,7 +450,10 @@ function broadcast(obj) {
 // «يشاهد الآن» = أرسل الآيفون نبضة رؤية خلال 35 ثانية. اتصال عالق بعد إغلاق التطبيق
 // لا يمنع الإشعار (الآيفون ينبض كل 15 ثانية ما دامت الشاشة ظاهرة).
 // «مفتوح» فقط ما دامت النبضة تصل (كل 8 ثوانٍ): الآيفون يجمّد التطبيق فور الخروج فتنقطع، فيُرسل الإشعار
-const anyVisible = () => [...clients].some((c) => c.visible && Date.now() - c.visAt < 20000);
+const isLive = (c) => c.visible && Date.now() - c.visAt < 20000;
+const anyVisible = () => [...clients].some(isLive);
+// هل هذا الجهاز يعرض هذه المحادثة الآن على شاشته؟ (كواتساب: لا إشعار عن محادثة أمامك، وما سواها يصلك)
+const viewingOn = (dev, chat) => !!dev && [...clients].some((c) => c.dev === dev && isLive(c) && c.watch === chat);
 
 // ── «متصل / آخر ظهور / يكتب…» ──
 // واتساب لا يرسل حالة الآخرين لمن يظهر «غير متصل». فنظهر متصلين فقط ما دام التطبيق مفتوحاً على
@@ -489,6 +492,30 @@ function enqueue(ev) {
   // الرسائل تُحفظ على GitHub خلال دقيقة (لا عشر دقائق): إعادة تشغيل لا تُضيع ما وصل
   saveLater('queue.enc', () => q, 400, ev.t === 'msg' ? 'soon' : false);
   broadcast(item);
+}
+
+// «مقروء» مشتركة: ما يُقرأ على جهاز (أو على الهاتف نفسه) يُقرأ على كل أجهزة الحساب.
+// تُجمع خلال 400ms في حدث واحد لكل محادثة: { t:'read', chat, ids, upTo?, all? }
+const readBuf = new Map();
+let readTimer = null;
+function sharedRead(chat, ids = [], { upTo = 0, all = false } = {}) {
+  if (!chat) return;
+  const b = readBuf.get(chat) || { ids: new Set(), upTo: 0, all: false };
+  for (const id of ids) if (id) b.ids.add(String(id));
+  if (Number(upTo) > b.upTo) b.upTo = Number(upTo);
+  if (all) b.all = true;
+  readBuf.set(chat, b);
+  readTimer ||= setTimeout(() => {
+    readTimer = null;
+    const list = [...readBuf];
+    readBuf.clear();
+    for (const [jid, x] of list) {
+      const ev = { t: 'read', chat: jid, ids: [...x.ids].slice(-300) };
+      if (x.upTo) ev.upTo = x.upTo;
+      if (x.all) ev.all = true;
+      enqueue(ev);
+    }
+  }, 400);
 }
 
 // تشخيص يظهر في سجل الاستضافة: هل تصل الرسائل؟ هل تُفك؟
@@ -725,16 +752,15 @@ function vapidOptions(endpoint) {
 
 /** يرسل إشعاراً لكل الأجهزة المشتركة. payload: نص جاهز، أو دالة (اشتراك ⇒ نص) لرابط خاص بكل جهاز.
  *  المنتهي (404/410) يُحذف. يعيد عدد ما وصل. */
-async function pushAll(payload) {
-  const keep = [];
+async function pushAll(payload, only = null) {
+  const dead = new Set();
   let ok = 0;
-  for (const s of subs) {
+  for (const s of only || subs) {
     try {
       const body = typeof payload === 'function' ? payload(s) : payload;
       const { dev, at, origin, ...sub } = s; // حقولنا ليست من الاشتراك
       const r = await webpush.sendNotification(sub, body, { TTL: 86400, urgency: 'high', contentEncoding: 'aes128gcm', ...vapidOptions(s.endpoint) });
       console.log(`إشعار أُرسل ← ${new URL(s.endpoint).host} (${r?.statusCode || 'ok'})`);
-      keep.push(s);
       ok++;
       pushStats.sent++;
       pushStats.lastAt = Date.now();
@@ -742,11 +768,11 @@ async function pushAll(payload) {
       pushStats.failed++;
       pushStats.lastError = `${e.statusCode || ''} ${String(e.body || e.message || e).slice(0, 160)}`.trim() + (s.endpoint ? ` ← ${new URL(s.endpoint).host}` : '');
       console.error('تعذّر إرسال إشعار:', pushStats.lastError);
-      if (e.statusCode !== 404 && e.statusCode !== 410) keep.push(s); // منتهٍ ⇒ يُحذف
+      if (e.statusCode === 404 || e.statusCode === 410) dead.add(s.endpoint); // منتهٍ ⇒ يُحذف
     }
   }
-  if (keep.length !== subs.length) {
-    subs = keep;
+  if (dead.size) {
+    subs = subs.filter((s) => !dead.has(s.endpoint));
     saveLater('push.enc', () => subs, 400, true);
   }
   return ok;
@@ -765,7 +791,10 @@ function pushPayload(sub, { title, body, chat, tag }) {
 }
 
 async function notify(lite) {
-  if (lite.fromMe || anyVisible() || !subs.length) return;
+  if (lite.fromMe || !subs.length) return;
+  // كل جهاز وحده: يُستثنى فقط الجهاز الظاهر على المحادثة نفسها. المغلق، والمفتوح على محادثة أخرى، يصلهما
+  const targets = subs.filter((s) => !viewingOn(s.dev, lite.chat));
+  if (!targets.length) return;
   const num = lite.chat.split('@')[0];
   const who = names[lite.chat] || (lite.chat.endsWith('@g.us') ? 'مجموعة' : lite.chat.endsWith('@lid') ? 'جهة اتصال' : `+${num}`);
   const preview =
@@ -775,7 +804,7 @@ async function notify(lite) {
   const title = lite.author && lite.authorName ? `${who} — ${lite.authorName}` : who;
   // وسم مختلف لكل رسالة: الآيفون لا يدعم renotify، فالإشعار الثاني بنفس الوسم يستبدل الأول بصمت
   // (بلا صوت ولا شريط) — كان يبدو «وصل أول إشعار ثم توقفت».
-  await pushAll((s) => pushPayload(s, { title: title || 'رسالة جديدة', body: preview || 'رسالة', chat: lite.chat, tag: `${lite.chat}:${lite.id}` }));
+  await pushAll((s) => pushPayload(s, { title: title || 'رسالة جديدة', body: preview || 'رسالة', chat: lite.chat, tag: `${lite.chat}:${lite.id}` }), targets);
 }
 
 function handleMessage(m, { history = false } = {}) {
@@ -931,6 +960,8 @@ async function connect() {
         // 2 خادم ✓، 3 وصل ✓✓، 4/5 قُرئ ✓✓ أزرق
         const st = update.status >= 4 ? 3 : update.status === 3 ? 2 : update.status === 2 ? 1 : 0;
         if (st) enqueue({ t: 'ack', id: key.id, chat, s: st });
+        // «قُرئ» لرسالة واردة = قرأها صاحب الحساب على الهاتف أو جهاز آخر (read-self)
+        if (update.status >= 4 && !sentMsgs.has(key.id) && (origKeys.has(key.id) || !key.fromMe)) sharedRead(chat, [key.id]);
       }
       if (update.message === null || update.messageStubType === 1) enqueue({ t: 'msg', m: { id: `rv_${key.id}`, chat, type: 'revoke', target: key.id, fromMe: !!key.fromMe, ts: Date.now() } });
     }
@@ -939,7 +970,11 @@ async function connect() {
   s.ev.on('message-receipt.update', (rs) => {
     for (const r of rs) {
       const chat = r.key?.remoteJid ? canon(r.key.remoteJid, r.key.remoteJidAlt) : null;
-      if (!chat || !r.key.fromMe) continue;
+      if (!chat) continue;
+      if (!r.key.fromMe) {
+        if (origKeys.has(r.key.id) && (r.receipt?.readTimestamp || r.receipt?.playedTimestamp)) sharedRead(chat, [r.key.id]);
+        continue;
+      }
       const st = r.receipt?.readTimestamp || r.receipt?.playedTimestamp ? 3 : r.receipt?.receiptTimestamp ? 2 : 0;
       if (st) enqueue({ t: 'ack', id: r.key.id, chat, s: st });
     }
@@ -952,6 +987,10 @@ async function connect() {
   s.ev.on('contacts.update', (cs) => {
     learnPairs(cs);
     for (const c of cs) if (c.id) setName(canon(c.id, c.phoneNumber), c.name || c.notify || c.verifiedName);
+  });
+  // الهاتف علّم المحادثة مقروءة (فتحها أو «تعليم كمقروءة»)
+  s.ev.on('chats.update', (cs) => {
+    for (const c of cs || []) if (c?.id && c.unreadCount === 0) sharedRead(canon(c.id, c.pnJid), [], { all: true });
   });
   s.ev.on('chats.upsert', (cs) => {
     for (const c of cs) {
@@ -1612,6 +1651,7 @@ wss.on('connection', (ws) => {
           // وكل جهاز يتذكر موضعه (after) بنفسه؛ الحجم محدود بـ QUEUE_MAX.
           break;
         case 'vis':
+          if (msg.dev) c.dev = String(msg.dev).slice(0, 64);
           c.visible = !!msg.v;
           c.visAt = Date.now();
           syncMyPresence();
@@ -1658,9 +1698,12 @@ wss.on('connection', (ws) => {
         case 'revoke':
           await revokeForAll(msg.chat, msg.target);
           break;
-        case 'read':
-          await markRead(msg.chat, msg.items);
+        case 'read': {
+          const items = Array.isArray(msg.items) ? msg.items : [];
+          sharedRead(String(msg.chat || ''), items.map((x) => x?.id), { upTo: Number(msg.upTo) || 0, all: !!msg.all });
+          await markRead(msg.chat, items);
           break;
+        }
         default:
           break;
       }
