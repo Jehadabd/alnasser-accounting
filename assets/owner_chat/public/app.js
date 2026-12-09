@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.9.4';
+const VERSION = '1.10.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -51,6 +51,10 @@ const I = {
   ticks: '<svg viewBox="0 0 16 11" aria-hidden="true"><path d="M.8 6l3 3 7-7.5M6 8.6l.6.4 7-7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   clock: '<svg viewBox="0 0 16 11" aria-hidden="true"><circle cx="8" cy="5.5" r="4.3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 3.2v2.5h1.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
   share: svg('<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v7h14v-7"/>'),
+  // سهم واتساب المقوّس للتوجيه — يتجه يساراً لأن الواجهة عربية
+  fwd: svg('<path d="M10 5L3 11.5l7 6.5"/><path d="M3.5 11.5H13a8 8 0 0 1 8 8v.5"/>'),
+  copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
+  check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', '0 0 24 24', 'stroke-width="2.6"'),
 };
 
 const latinDigits = (s) =>
@@ -325,6 +329,11 @@ function onServer(m) {
     case 'sent':
       S.chain = S.chain.then(() => onSent(m)).catch(console.error);
       break;
+    case 'forwarded':
+      toast(m.ok
+        ? `وُجّهت ${m.ok} ${m.ok === 1 ? 'رسالة' : 'رسائل'}${m.failed ? ` — تعذّر ${m.failed}` : ''}${m.skipped ? ` — تُجوهل ${m.skipped} غير متاح` : ''}`
+        : 'تعذّر التوجيه — أعد المحاولة');
+      break;
     case 'pair':
       S.pairCode = m.code || null;
       if (m.error) toast(m.error === 'bad_phone' ? 'الرقم غير صحيح — اكتبه مع رمز الدولة' : 'تعذّر طلب الرمز');
@@ -584,6 +593,8 @@ function errText(e) {
       not_connected: 'واتساب غير متصل حالياً — أعد المحاولة بعد قليل',
       bad_chat: 'رقم المحادثة غير صحيح',
       bad_text: 'الرسالة فارغة أو طويلة جداً',
+      nothing_to_forward: 'هذه الرسائل لا يمكن توجيهها (وسائط قديمة لم يعد الخادم يعرفها)',
+      no_targets: 'اختر محادثة واحدة على الأقل',
       too_large: 'الملف أكبر من 64 ميغابايت',
       ffmpeg_missing: 'محوّل الصوت غير موجود على الخادم',
     }[e] || `تعذّر التنفيذ (${e || 'خطأ'})`
@@ -1207,6 +1218,7 @@ async function openChat(jid) {
     S.oldest = Infinity;
     S.hasMore = true;
     S.reply = null;
+    S.sel = null;
     stickBottom = true;
     if (history.state?.chat !== jid) history.pushState({ chat: jid }, '');
     wsSend({ t: 'watch', jid });
@@ -1224,6 +1236,7 @@ function closeChat() {
   wsSend({ t: 'watch', jid: null });
   const finish = () => {
     S.open = null;
+    S.sel = null;
     S.thread = new Map();
     S.elCache = new Map();
     render(true);
@@ -1731,7 +1744,8 @@ function chatScreen() {
     h('header', { class: 'bar chat-head' },
       h('button', { class: 'icon-btn', 'aria-label': 'رجوع', html: I.back, onclick: () => history.back() }),
       h('div', { class: 'who' }, avatarEl(jid, 'sm'),
-        h('div', { style: 'min-width:0' }, h('b', {}, displayName(jid)), h('small', { id: 'who-sub' }, presenceText(jid))))),
+        h('div', { style: 'min-width:0' }, h('b', {}, displayName(jid)), h('small', { id: 'who-sub' }, presenceText(jid)))),
+      h('div', { class: 'selbar', id: 'selbar', role: 'toolbar', 'aria-label': 'الرسائل المحددة' })),
     h('main', { class: 'thread', id: 'thread', onscroll: onThreadScroll }),
     h('div', { class: 'composer-wrap', id: 'foot' },
       h('div', { id: 'replybar' }),
@@ -1900,7 +1914,7 @@ function paintChat() {
     if (newDay) nodes.push(h('div', { class: 'day' }, dayLabel(m.ts)));
     const sameAsPrev = prev && !newDay && prev.fromMe === m.fromMe && prev.author === m.author;
     const tail = !next || next.fromMe !== m.fromMe || next.author !== m.author || dayStart(next.ts) !== dayStart(m.ts);
-    const sig = JSON.stringify([m.status, m.deleted, m.gone, m.reacts, m.text, S.loading.has(m.k), S.urls.has(m.k), sameAsPrev, tail, m.quoted]);
+    const sig = JSON.stringify([m.status, m.deleted, m.gone, m.reacts, m.text, S.loading.has(m.k), S.urls.has(m.k), sameAsPrev, tail, m.quoted, S.sel ? (S.sel.has(m.k) ? 2 : 1) : 0]);
     let c = S.elCache.get(m.k);
     if (!c || c.sig !== sig) {
       c = { sig, el: msgEl(m, { first: !sameAsPrev, tail }) };
@@ -1910,6 +1924,7 @@ function paintChat() {
     prev = m;
   }
   th.replaceChildren(...nodes);
+  paintSel();
   paintVoice();
   if (stickBottom) th.scrollTop = th.scrollHeight;
 }
@@ -1937,6 +1952,7 @@ function msgEl(m, { first, tail }) {
   const out = m.fromMe;
   const b = h('div', { class: `bubble ${m.deleted ? 'deleted' : ''}` });
   if (!out && first && isGroup(m.chat) && m.author) b.append(h('div', { class: 'author', style: `color:${colorOf(m.author)}` }, authorName(m)));
+  if (m.fwd && !m.deleted) b.append(h('div', { class: 'fwd' }, h('span', { html: I.fwd }), m.fwd === 2 ? 'أُعيد توجيهها كثيراً' : 'مُعاد توجيهها'));
   if (m.quoted && !m.deleted) {
     const q = S.thread.get(`${m.chat}|${m.quoted}`);
     b.append(h('button', { class: 'quote', onclick: () => flashTo(`${m.chat}|${m.quoted}`) },
@@ -1959,12 +1975,153 @@ function msgEl(m, { first, tail }) {
   }
   b.append(stampEl(m));
   if (m.reacts && Object.keys(m.reacts).length) b.append(h('span', { class: 'reacts' }, [...new Set(Object.values(m.reacts))].join('')));
-  if (m.fromMe && m.status === -1) b.addEventListener('click', () => retrySheet(m));
-  longPress(b, () => msgSheet(m));
-  return h('div', {
-    class: `msg ${out ? 'out' : 'in'} ${tail ? 'tail' : ''} ${first ? 'gap' : ''} ${m.reacts && Object.keys(m.reacts).length ? 'has-react' : ''}`,
+  if (m.fromMe && m.status === -1) b.addEventListener('click', () => !S.sel && retrySheet(m));
+  longPress(b, () => (S.sel ? toggleSel(m) : msgSheet(m)));
+  const picked = !!S.sel?.has(m.k);
+  // زر توجيه سريع بجانب الصور والفيديو والملفات (كواتساب)
+  const quick = !S.sel && m.media && canForward(m)
+    ? h('button', { class: 'qfwd', 'aria-label': 'توجيه', html: I.fwd, onclick: () => forwardSheet([m]) })
+    : null;
+  const row = h('div', {
+    class: `msg ${out ? 'out' : 'in'} ${tail ? 'tail' : ''} ${first ? 'gap' : ''} ${m.reacts && Object.keys(m.reacts).length ? 'has-react' : ''} ${S.sel ? 'selecting' : ''} ${picked ? 'picked' : ''}`,
     'data-k': m.k,
-  }, b);
+    'aria-selected': S.sel ? String(picked) : null,
+  }, ...(out ? [quick, b] : [b, quick]));
+  // في وضع التحديد: لمسة الرسالة تحددها أو تلغيها، ولا تفتح الصورة أو الملف
+  row.addEventListener('click', (e) => {
+    if (!S.sel) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleSel(m);
+  }, true);
+  return row;
+}
+
+// ───────────────────────── التحديد والتوجيه ─────────────────────────
+const FWD_TYPES = new Set(['text', 'image', 'video', 'audio', 'ptt', 'document', 'sticker']);
+const FWD_MAX_CHATS = 5; // حد واتساب نفسه
+const FWD_MAX_MSGS = 30;
+function canForward(m) {
+  if (!m || m.deleted || m.temp || m.status === -1 || !FWD_TYPES.has(m.type)) return false;
+  return m.type === 'text' ? !!String(m.text || '').trim() : true;
+}
+
+function startSel(m) {
+  S.sel = new Map();
+  if (m && canForward(m)) S.sel.set(m.k, m);
+  navigator.vibrate?.(15);
+  paintChat();
+}
+function toggleSel(m) {
+  if (!S.sel) return;
+  if (S.sel.has(m.k)) S.sel.delete(m.k);
+  else if (!canForward(m)) return toast('هذه الرسالة لا يمكن توجيهها');
+  else if (S.sel.size >= FWD_MAX_MSGS) return toast(`يمكن تحديد ${FWD_MAX_MSGS} رسالة كحد أقصى`);
+  else S.sel.set(m.k, m);
+  paintChat();
+}
+function endSel() {
+  if (!S.sel) return;
+  S.sel = null;
+  paintChat();
+}
+
+function paintSel() {
+  const scr = $('.chat-screen');
+  const bar = $('#selbar');
+  if (!scr || !bar) return;
+  scr.classList.toggle('selecting', !!S.sel);
+  if (!S.sel) return bar.replaceChildren();
+  const list = [...S.sel.values()].sort((a, b) => a.ts - b.ts);
+  const texts = list.filter((m) => m.type === 'text' || m.caption).map((m) => m.text || m.caption);
+  bar.replaceChildren(
+    h('button', { class: 'icon-btn', 'aria-label': 'إلغاء التحديد', html: I.close, onclick: endSel }),
+    h('b', { 'aria-live': 'polite' }, list.length ? `${list.length}` : 'حدّد رسائل'),
+    h('span', { style: 'flex:1' }),
+    texts.length
+      ? h('button', { class: 'icon-btn', 'aria-label': 'نسخ', html: I.copy, onclick: () => {
+        navigator.clipboard?.writeText(texts.join('\n\n')).then(() => toast('نُسخ'));
+        endSel();
+      } })
+      : null,
+    h('button', { class: 'icon-btn fwd-btn', 'aria-label': 'توجيه', html: I.fwd, disabled: !list.length, onclick: () => forwardSheet(list) }),
+  );
+}
+
+/** «توجيه إلى…»: كل المحادثات مع بحث بالاسم أو الرقم، وحتى 5 محادثات معاً — كواتساب. */
+function forwardSheet(items) {
+  const msgs = items.filter(canForward).sort((a, b) => a.ts - b.ts).slice(0, FWD_MAX_MSGS);
+  if (!msgs.length) return toast('هذه الرسائل لا يمكن توجيهها');
+  const picked = new Map(); // jid ⇒ الاسم
+  const q = h('input', { class: 'input', type: 'search', dir: 'auto', placeholder: 'بحث باسم أو رقم', 'aria-label': 'بحث عن محادثة', enterkeyhint: 'search', autocomplete: 'off' });
+  const list = h('div', { class: 'fw-list', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'المحادثات' });
+  const chips = h('div', { class: 'fw-chips', 'aria-live': 'polite' });
+  const sendBtn = h('button', { class: 'fw-send', 'aria-label': 'إرسال', html: I.send, disabled: true });
+  const close = () => el.remove();
+  const el = h('div', { class: 'viewer fw', role: 'dialog', 'aria-label': 'توجيه إلى' },
+    h('header', { class: 'bar' },
+      h('button', { class: 'icon-btn', 'aria-label': 'إغلاق', html: I.close, onclick: close }),
+      h('div', { style: 'flex:1;min-width:0' },
+        h('h1', { style: 'font-size:17px' }, 'توجيه إلى…'),
+        h('small', { style: 'color:var(--muted);font-size:12.5px' }, msgs.length === 1 ? previewOf(msgs[0]).slice(0, 60) : `${msgs.length} رسائل`))),
+    h('div', { class: 'fw-search' }, q),
+    list,
+    h('div', { class: 'fw-foot' }, chips, sendBtn));
+
+  const toggle = (jid) => {
+    if (picked.has(jid)) picked.delete(jid);
+    else if (picked.size >= FWD_MAX_CHATS) return toast(`يمكن التوجيه إلى ${FWD_MAX_CHATS} محادثات كحد أقصى`);
+    else picked.set(jid, S.chats.has(jid) || isGroup(jid) ? displayName(jid) : prettyPhone(numOf(jid)));
+    paint();
+  };
+  const row = (jid, title, sub) => {
+    const on = picked.has(jid);
+    return h('button', { class: `fw-row ${on ? 'on' : ''}`, role: 'option', 'aria-selected': String(on), onclick: () => toggle(jid) },
+      avatarEl(jid),
+      h('div', { class: 'fw-meta' }, h('b', { dir: 'auto' }, title), sub ? h('small', { dir: 'ltr' }, sub) : null),
+      h('span', { class: 'fw-check', html: on ? I.check : '' }));
+  };
+  function paint() {
+    const raw = q.value.trim();
+    const term = latinDigits(raw).toLowerCase();
+    const digits = term.replace(/\D/g, '');
+    const chats = [...S.chats.values()].filter((c) => c.jid && !c.jid.endsWith('@broadcast')).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    const hits = term
+      ? chats.filter((c) => displayName(c.jid).toLowerCase().includes(term) || (digits.length >= 3 && numOf(c.jid).includes(digits)))
+      : chats;
+    const rows = [];
+    const d = raw && normalizePhone(raw);
+    const jidOfNum = d ? `${d}@s.whatsapp.net` : '';
+    if (d && !S.chats.has(jidOfNum)) rows.push(row(jidOfNum, `إرسال إلى ${prettyPhone(d)}`, 'رقم جديد'));
+    for (const c of hits.slice(0, 300)) rows.push(row(c.jid, displayName(c.jid), isGroup(c.jid) ? 'مجموعة' : fmtNum(numOf(c.jid))));
+    if (!rows.length) rows.push(h('div', { class: 'empty', style: 'padding:28px' }, 'لا نتائج — اكتب رقماً كاملاً للإرسال إليه'));
+    list.replaceChildren(...rows);
+    chips.replaceChildren(...[...picked].map(([jid, name]) =>
+      h('button', { class: 'fw-chip', 'aria-label': `إزالة ${name}`, onclick: () => toggle(jid) }, name, h('span', { html: I.close }))));
+    if (!picked.size) chips.append(h('span', { class: 'fw-hint' }, `اختر حتى ${FWD_MAX_CHATS} محادثات`));
+    sendBtn.disabled = !picked.size;
+  }
+  q.addEventListener('input', paint);
+  sendBtn.onclick = () => {
+    if (!picked.size) return;
+    if (!S.st.connected) return toast('واتساب غير متصل حالياً — أعد المحاولة بعد قليل');
+    const to = [...picked.keys()];
+    const ok = wsSend({
+      t: 'forward',
+      temp: `fw_${rid()}`,
+      to,
+      items: msgs.map((m) => ({ id: m.id, chat: m.chat, fromMe: !!m.fromMe, type: m.type, ts: m.ts, text: m.type === 'text' ? m.text : undefined, ref: m.ref || undefined })),
+    });
+    if (!ok) return toast('لا اتصال بالخادم — أعد المحاولة');
+    toast(`جارٍ توجيه ${msgs.length === 1 ? 'الرسالة' : `${msgs.length} رسائل`}…`, 1500);
+    close();
+    S.sel = null;
+    if (to.length === 1 && S.open !== to[0]) openChat(to[0]); // كواتساب: تُفتح المحادثة إن كانت واحدة
+    else if (S.open) paintChat();
+  };
+  paint();
+  app.append(el);
+  if (!isIOS()) q.focus();
 }
 
 function mediaEl(m) {
@@ -2112,6 +2269,8 @@ function msgSheet(m) {
         wsSend({ t: 'react', chat: m.chat, target: { id: m.id, fromMe: m.fromMe, author: m.author }, emoji: mine ? '' : e });
       } }, e))) : null,
     !m.temp ? h('button', { onclick: () => { s.remove(); S.reply = m; paintReply(); $('.chat-screen')?._ta.focus(); } }, 'رد') : null,
+    canForward(m) ? h('button', { onclick: () => { s.remove(); forwardSheet([m]); } }, 'توجيه') : null,
+    canForward(m) ? h('button', { onclick: () => { s.remove(); startSel(m); } }, 'تحديد رسائل') : null,
     m.text || m.caption ? h('button', { onclick: () => { s.remove(); navigator.clipboard?.writeText(m.text || m.caption).then(() => toast('نُسخ')); } }, 'نسخ') : null,
     m.media && S.urls.has(m.k) ? h('button', { onclick: () => { s.remove(); openDoc(m); } }, 'حفظ / مشاركة') : null,
     m.fromMe && !m.temp && Date.now() - m.ts < 2 * 86400000 && S.st.connected

@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.9.4';
+const VERSION = '1.10.0';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -663,6 +663,8 @@ function toLite(m) {
     authorName: m.pushName || null,
     quoted: body?.contextInfo?.stanzaId || null,
   };
+  // «مُعاد توجيهها» كما في واتساب: 1 = مرة، 2 = كثيراً (5 مرات فأكثر)
+  if (body?.contextInfo?.isForwarded) base.fwd = Number(body.contextInfo.forwardingScore || 0) >= 5 ? 2 : 1;
   switch (type) {
     case 'conversation':
       return { ...base, type: 'text', text: c.conversation };
@@ -1323,6 +1325,87 @@ async function sendMedia(chat, type, buf, mime, caption, fileName) {
   return { id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now(), chat: jid, lite };
 }
 
+// ─────────────────────────── التوجيه (Forward) ───────────────────────────
+// كواتساب: الوسائط لا تُرفع من جديد — تُرسل بمفاتيحها ورابطها على خوادم واتساب (sendMessage { forward }).
+// النص يصير extendedTextMessage بعلامة «مُعاد توجيهها». حد واتساب: 5 محادثات في المرة.
+const FWD_TARGETS = 5;
+const FWD_ITEMS = 30;
+const FWD_TYPES = new Set(['text', 'image', 'video', 'audio', 'ptt', 'document', 'sticker']);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** الرسالة الأصلية بالشكل الذي يحتاجه التوجيه، من مرجع الخادم أو من المرجع الذي يحمله الجهاز. */
+function forwardSource(it) {
+  const id = String(it?.id || '');
+  const chat = toJid(it?.chat || '');
+  if (!id || !chat || !FWD_TYPES.has(it?.type)) return null;
+  if (it.type === 'text') {
+    const text = String(it.text || '');
+    if (!text.trim() || text.length > 6000) return null;
+    return { key: { remoteJid: chat, id, fromMe: !!it.fromMe }, message: { conversation: text } };
+  }
+  let src = media[id]?.m || null;
+  if (!src && typeof it.ref === 'string' && it.ref.length < 64 * 1024) {
+    try {
+      src = JSON.parse(it.ref, BufferJSON.reviver);
+    } catch {
+      src = null;
+    }
+  }
+  if (!src?.message || !src.key) return null;
+  return { ...src, key: { ...src.key, fromMe: !!src.key.fromMe } };
+}
+
+/** وسائط قديمة: نطلب من واتساب رابطاً جديداً قبل التوجيه (وإلا قد لا يستطيع المستلم تنزيلها). */
+async function freshMedia(src) {
+  const c = normalizeMessageContent(src.message);
+  const body = c?.[getContentType(c)];
+  const ts = Number(body?.mediaKeyTimestamp || src.messageTimestamp || 0) * 1000;
+  if (!body?.mediaKey || !ts || Date.now() - ts < 7 * 86400000) return src;
+  try {
+    return (await sock.updateMediaMessage(src)) || src;
+  } catch {
+    return src;
+  }
+}
+
+async function forwardMessages(items, to) {
+  await ensureConnected();
+  const targets = [...new Set((Array.isArray(to) ? to : []).map((t) => toJid(t)).filter(Boolean))].slice(0, FWD_TARGETS);
+  if (!targets.length) throw new Error('no_targets');
+  const list = (Array.isArray(items) ? items : []).slice(0, FWD_ITEMS).sort((a, b) => Number(a?.ts || 0) - Number(b?.ts || 0));
+  const srcs = [];
+  let skipped = 0;
+  for (const it of list) {
+    const src = forwardSource(it);
+    if (!src) {
+      skipped++;
+      continue;
+    }
+    srcs.push(it.type === 'text' ? src : await freshMedia(src));
+  }
+  if (!srcs.length) throw new Error('nothing_to_forward');
+  let ok = 0;
+  const failed = [];
+  for (const jid of targets) {
+    for (const src of srcs) {
+      try {
+        const m = await sock.sendMessage(jid, { forward: src });
+        recentlySent.set(m.key.id, Date.now());
+        keepSent(m);
+        const lite = toLite(m);
+        if (lite) rememberMedia(m, lite);
+        shareSent({ lite, chat: jid }, null);
+        ok++;
+      } catch (e) {
+        failed.push({ chat: jid, id: src.key.id, error: String(e?.message || e).slice(0, 120) });
+      }
+      await sleep(300); // تتابع هادئ كواتساب نفسه، لا دفعة واحدة
+    }
+  }
+  console.log(`توجيه: ${srcs.length} رسالة ← ${targets.length} محادثة · نجح ${ok}${failed.length ? ` · فشل ${failed.length}` : ''}${skipped ? ` · تُجوهل ${skipped}` : ''}`);
+  return { ok, failed, skipped, targets };
+}
+
 setInterval(() => {
   const cut = Date.now() - 10 * 60000;
   for (const [k, v] of recentlySent) if (v < cut) recentlySent.delete(k);
@@ -1701,6 +1784,11 @@ wss.on('connection', (ws) => {
           const r = await once(msg.temp, () => sendText(msg.chat, msg.text, msg.quoted));
           send(ws, { t: 'sent', temp: msg.temp, id: r.id, ts: r.ts, chat: r.chat });
           shareSent(r, msg.temp);
+          break;
+        }
+        case 'forward': {
+          const r = await once(msg.temp, () => forwardMessages(msg.items, msg.to));
+          send(ws, { t: 'forwarded', temp: msg.temp, ok: r.ok, failed: r.failed.length, skipped: r.skipped, to: r.targets.map((j) => canon(j)) });
           break;
         }
         case 'react':
