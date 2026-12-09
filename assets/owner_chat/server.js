@@ -509,6 +509,7 @@ function status() {
     name: store?.creds?.me?.name || null,
     qr: linked() ? null : qrSvg,
     error: lastError,
+    replaced: replacedCount, // 1–2: تحديث للخادم يمر · 3+: نسختان تعملان معاً فعلاً
     rev,
     store: REMOTE ? { ok: remote.ok, at: remote.at, error: remote.error } : null,
     diag: { wa: diag.wa, lib: diag.lib, incoming: diag.incoming, shown: diag.shown, undecryptable: diag.undecryptable, history: diag.history, subs: subs.length, push: pushStats, ptt: diag.ptt },
@@ -868,8 +869,9 @@ async function connect() {
         // نتراجع بمهلة متزايدة بدل التصارع — النسخة القديمة تُغلق عادةً خلال دقيقة أو اثنتين.
         replacedCount++;
         lastError = 'replaced';
-        const wait = Math.min(8, 2 ** Math.min(replacedCount - 1, 3)) * 60000;
-        console.log(`نسخة أخرى أخذت الاتصال — محاولة بعد ${wait / 60000} دقيقة`);
+        // أول مرة: غالباً نشر جديد أخذ مكان هذه النسخة (طبيعي، تُغلق خلال لحظات) ⇒ 30 ثانية فقط
+        const wait = replacedCount === 1 ? 30000 : Math.min(8, 2 ** Math.min(replacedCount - 2, 3)) * 60000;
+        console.log(`نسخة أخرى من الخادم أخذت الاتصال (${replacedCount}) — محاولة بعد ${Math.round(wait / 1000)} ثانية`);
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(() => connect().catch(() => {}), wait);
       } else if (linked() || code === DisconnectReason.restartRequired) {
