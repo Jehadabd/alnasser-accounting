@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -999,6 +999,17 @@ function deviceId() {
   return d;
 }
 
+/** مفتاح الإشعارات العام للخادم، يُحفظ قبل أن يحتاجه زر التفعيل. */
+async function prefetchVapid() {
+  try {
+    const { key } = await apiJson('/api/vapid');
+    if (key) lsSet('oc_vapid_pub', key);
+    return key;
+  } catch {
+    return lsGet('oc_vapid_pub');
+  }
+}
+
 async function enablePush(fromTap) {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !window.Notification) {
     if (fromTap) toast(isIOS() && !standalone() ? 'أضف التطبيق إلى الشاشة الرئيسية أولاً، ثم افتحه من أيقونته' : 'هذا المتصفح لا يدعم الإشعارات');
@@ -1006,6 +1017,8 @@ async function enablePush(fromTap) {
     return render();
   }
   try {
+    // آبل: الاشتراك يجب أن يأتي مباشرة من لمسة المستخدم — فلا ننتظر الشبكة قبله.
+    // مفتاح الخادم محفوظ مسبقاً (prefetchVapid عند الفتح)؛ يُجلب هنا فقط إن لم يكن محفوظاً.
     if (fromTap && Notification.permission === 'default') await Notification.requestPermission();
     if (Notification.permission !== 'granted') {
       S.push = Notification.permission === 'denied' ? 'denied' : 'off';
@@ -1013,7 +1026,8 @@ async function enablePush(fromTap) {
       return render();
     }
     const reg = await navigator.serviceWorker.ready;
-    const { key } = await apiJson('/api/vapid');
+    // من اللمسة: المحفوظ فوراً · عند الفتح (بلا لمسة): الأحدث من الخادم
+    const key = fromTap ? lsGet('oc_vapid_pub') || (await prefetchVapid()) : (await prefetchVapid()) || lsGet('oc_vapid_pub');
     let sub = await reg.pushManager.getSubscription();
     // مفتاح الخادم تغيّر (خادم جديد/استضافة جديدة) ⇒ الاشتراك القديم يُرفض بصمت: نجدّده
     if (sub && lsGet('oc_vapid') && lsGet('oc_vapid') !== key) {
@@ -1023,7 +1037,8 @@ async function enablePush(fromTap) {
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
     lsSet('oc_vapid', key);
     // نرسله في كل فتح: الآيفون يبدّل عنوان الاشتراك أحياناً، والخادم يستبدل القديم لنفس الجهاز
-    await api('/api/push-sub', { method: 'POST', body: JSON.stringify({ sub, dev: deviceId() }), headers: { 'content-type': 'application/json' } });
+    await api('/api/push-sub', { method: 'POST', body: JSON.stringify({ sub, dev: deviceId(), origin: location.origin }), headers: { 'content-type': 'application/json' } });
+
     S.push = 'on';
     if (fromTap) toast('تم تفعيل الإشعارات');
   } catch (e) {
@@ -2308,7 +2323,10 @@ async function start() {
   connect();
   badge();
   if ('Notification' in window && Notification.permission === 'granted') enablePush(false);
-  else S.push = 'Notification' in window ? (Notification.permission === 'denied' ? 'denied' : 'off') : 'unsupported';
+  else {
+    S.push = 'Notification' in window ? (Notification.permission === 'denied' ? 'denied' : 'off') : 'unsupported';
+    if (S.push === 'off') prefetchVapid(); // جاهز قبل أن يضغط «تفعيل الإشعارات»
+  }
   navigator.storage?.persist?.().catch(() => {}); // تطبيق الشاشة الرئيسية: يُمنح غالباً بلا سؤال
   const want = new URLSearchParams(location.search).get('chat');
   if (want) openChat(want);

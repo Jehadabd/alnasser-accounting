@@ -1,5 +1,5 @@
 // رسائل المالك — عامل الخدمة: إشعارات + تشغيل الواجهة دون إنترنت
-const CACHE = 'owner-chat-v8';
+const CACHE = 'owner-chat-v9';
 const SHELL = ['./', 'index.html', 'config.js', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -32,20 +32,25 @@ self.addEventListener('fetch', (e) => {
 });
 
 self.addEventListener('push', (e) => {
+  // يجب أن يُعرض إشعار في كل الأحوال: آبل تلغي الاشتراك إن وصل إشعار دون أن يُعرض شيء.
   let d = {};
   try {
     d = e.data ? e.data.json() : {};
   } catch {
-    d = { title: 'رسالة جديدة', body: e.data ? e.data.text() : '' };
+    d = { title: 'رسائل المالك', body: e.data ? e.data.text() : '' };
   }
+  // الصيغة التصريحية (web_push: 8030): iOS 18.4+ يعرضها وحده إن لم نعرض بديلاً؛ هنا نعرضها
+  // بأنفسنا ليعمل الشيء نفسه على iOS الأقدم وأندرويد.
+  const n = d.web_push === 8030 && d.notification ? d.notification : d;
+  const chat = d.chat || null;
   e.waitUntil(
-    self.registration.showNotification(d.title || 'رسائل المالك', {
-      body: d.body || 'وصلتك رسالة جديدة',
-      tag: d.chat || 'owner-chat',
+    self.registration.showNotification(n.title || 'رسائل المالك', {
+      body: n.body || 'وصلتك رسالة جديدة',
+      tag: n.tag || chat || 'owner-chat',
       renotify: true,
       icon: 'icon-192.png',
       badge: 'icon-192.png',
-      data: { chat: d.chat || null },
+      data: { chat, url: n.navigate || null },
       lang: 'ar',
       dir: 'rtl',
     }),
@@ -64,7 +69,7 @@ self.addEventListener('notificationclick', (e) => {
         if (chat) c.postMessage({ open: chat });
         return;
       }
-      await self.clients.openWindow(chat ? `./?chat=${encodeURIComponent(chat)}` : './');
+      await self.clients.openWindow(e.notification.data?.url || (chat ? `./?chat=${encodeURIComponent(chat)}` : './'));
     })(),
   );
 });

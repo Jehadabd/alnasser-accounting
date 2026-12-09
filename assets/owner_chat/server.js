@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -696,16 +696,32 @@ function once(temp, fn) {
 
 
 /** يرسل إشعاراً لكل الأجهزة المشتركة؛ المنتهي يُحذف. يعيد عدد ما وصل. */
+// توقيع VAPID يُعاد استعماله ساعة لكل خدمة إشعارات (آبل: لا تجدّد التوقيع أكثر من مرة في الساعة)،
+// وصلاحيته 12 ساعة (آبل ترفض ما يتجاوز يوماً).
+const vapidCache = new Map(); // audience ⇒ { headers, at, subject }
+function vapidOptions(endpoint) {
+  const subject = vapidSubject();
+  if (typeof webpush.getVapidHeaders !== 'function') return { vapidDetails: { subject, publicKey: vapid.publicKey, privateKey: vapid.privateKey } };
+  const aud = new URL(endpoint).origin;
+  let c = vapidCache.get(aud);
+  if (!c || c.subject !== subject || Date.now() - c.at > 55 * 60000) {
+    const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
+    c = { headers: webpush.getVapidHeaders(aud, subject, vapid.publicKey, vapid.privateKey, 'aes128gcm', exp), at: Date.now(), subject };
+    vapidCache.set(aud, c);
+  }
+  return { headers: c.headers };
+}
+
+/** يرسل إشعاراً لكل الأجهزة المشتركة. payload: نص جاهز، أو دالة (اشتراك ⇒ نص) لرابط خاص بكل جهاز.
+ *  المنتهي (404/410) يُحذف. يعيد عدد ما وصل. */
 async function pushAll(payload) {
   const keep = [];
   let ok = 0;
   for (const s of subs) {
     try {
-      const r = await webpush.sendNotification(s, payload, {
-        TTL: 86400,
-        urgency: 'high',
-        vapidDetails: { subject: vapidSubject(), publicKey: vapid.publicKey, privateKey: vapid.privateKey },
-      });
+      const body = typeof payload === 'function' ? payload(s) : payload;
+      const { dev, at, origin, ...sub } = s; // حقولنا ليست من الاشتراك
+      const r = await webpush.sendNotification(sub, body, { TTL: 86400, urgency: 'high', contentEncoding: 'aes128gcm', ...vapidOptions(s.endpoint) });
       console.log(`إشعار أُرسل ← ${new URL(s.endpoint).host} (${r?.statusCode || 'ok'})`);
       keep.push(s);
       ok++;
@@ -725,6 +741,18 @@ async function pushAll(payload) {
   return ok;
 }
 
+/** إشعار بالصيغة التصريحية (Declarative Web Push، ‏iOS 18.4+): يعرضه النظام نفسه دون انتظار
+ *  عامل الخدمة، ولا تُلغى بسببه الاشتراكات. الأقدم يمرّ على عامل الخدمة الذي يقرأ الصيغة نفسها. */
+function pushPayload(sub, { title, body, chat, tag }) {
+  const base = (sub.origin || publicOrigin || vapidSubject()).replace(/\/+$/, '');
+  const navigate = /^https:\/\//.test(base) ? `${base}/${chat ? `?chat=${encodeURIComponent(chat)}` : ''}` : undefined;
+  return JSON.stringify({
+    web_push: 8030,
+    notification: { title: String(title || 'رسائل المالك').slice(0, 120), body: String(body || '').slice(0, 180), navigate, tag: tag || chat || 'owner-chat', lang: 'ar', dir: 'rtl', silent: false },
+    chat: chat || null,
+  });
+}
+
 async function notify(lite) {
   if (lite.fromMe || anyVisible() || !subs.length) return;
   const num = lite.chat.split('@')[0];
@@ -734,7 +762,7 @@ async function notify(lite) {
       ? lite.text
       : { image: '📷 صورة', video: '🎥 فيديو', ptt: '🎤 بصمة صوتية', audio: '🎵 صوت', sticker: 'ملصق', document: `📄 ${lite.fileName}` }[lite.type] || 'رسالة';
   const title = lite.author && lite.authorName ? `${who} — ${lite.authorName}` : who;
-  await pushAll(JSON.stringify({ title: title || 'رسالة جديدة', body: String(preview || 'رسالة').slice(0, 180), chat: lite.chat }));
+  await pushAll((s) => pushPayload(s, { title: title || 'رسالة جديدة', body: preview || 'رسالة', chat: lite.chat }));
 }
 
 function handleMessage(m, { history = false } = {}) {
@@ -1369,8 +1397,9 @@ export const server = http.createServer(async (req, res) => {
       const sub = b.sub || b; // النسخ القديمة ترسل الاشتراك وحده
       if (!sub?.endpoint) return json(res, 400, { ok: false });
       const dev = String(b.dev || '').slice(0, 64) || null;
+      const origin = /^https:\/\/[^/]+$/.test(String(b.origin || '')) ? String(b.origin) : null; // موقع الواجهة لفتح المحادثة من الإشعار
       // الآيفون يغيّر عنوان الاشتراك أحياناً: اشتراك الجهاز نفسه يحلّ محل القديم (لا إشعارات مكررة أو ضائعة)
-      subs = [...subs.filter((s) => s.endpoint !== sub.endpoint && (!dev || s.dev !== dev)), { ...sub, dev, at: Date.now() }].slice(-10);
+      subs = [...subs.filter((s) => s.endpoint !== sub.endpoint && (!dev || s.dev !== dev)), { ...sub, dev, origin, at: Date.now() }].slice(-10);
       console.log(`اشتراك إشعارات ${dev ? `للجهاز ${dev.slice(0, 6)}` : ''} ← ${new URL(sub.endpoint).host} (المجموع ${subs.length})`);
       saveLater('push.enc', () => subs, 400, true);
       return json(res, 200, { ok: true });
@@ -1380,7 +1409,7 @@ export const server = http.createServer(async (req, res) => {
 
     if (route === 'POST /api/push-test') {
       if (!subs.length) return json(res, 200, { ok: false, error: 'no_subs', stats: pushStats });
-      const payload = JSON.stringify({ title: 'رسائل المالك', body: 'إشعار تجريبي — الإشعارات تعمل ✓', chat: null });
+      const payload = (s) => pushPayload(s, { title: 'رسائل المالك', body: 'إشعار تجريبي — الإشعارات تعمل ✓', chat: null, tag: 'test' });
       const delay = Math.min(15, Math.max(0, Number(url.searchParams.get('delay') || 0)));
       if (delay) {
         // الآيفون يوقف التطبيق حين يُغلق؛ الخادم ينتظر ثم يرسل
