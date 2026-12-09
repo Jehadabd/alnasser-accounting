@@ -57,7 +57,7 @@ try {
   // المتغيرات من المنصة
 }
 
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 
 // ── سجل الخادم داخل التطبيق: آخر 400 سطر (رسائل الخادم + أخطاء مكتبة واتساب) يقرؤها صاحب المفتاح
 // من إعدادات الآيفون — بلا حاجة لفتح لوحة الاستضافة. لا نصوص رسائل فيه.
@@ -475,11 +475,16 @@ function presenceOut(jid) {
 }
 
 /** حدث يُحفظ في الطابور حتى يؤكد الآيفون استلامه. */
+// رقم التسلسل لا يرجع للخلف أبداً، حتى بعد إعادة تشغيل الخادم من نسخة محفوظة أقدم:
+// كان يبدأ من رقم صغير بعد كل نشر، فيظن الآيفون أن الرسائل الجديدة «مستلمة سابقاً» ويتجاهلها
+// (يصل الإشعار ولا تظهر الرسالة). الآن يتبع الساعة: أكبر دائماً من كل ما سبق.
 function enqueue(ev) {
-  const item = { ...ev, seq: ++q.seq };
+  q.seq = Math.max(q.seq + 1, Date.now());
+  const item = { ...ev, seq: q.seq };
   q.items.push(item);
   if (q.items.length > QUEUE_MAX) q.items.splice(0, q.items.length - QUEUE_MAX);
-  saveLater('queue.enc', () => q);
+  // الرسائل تُحفظ على GitHub خلال دقيقة (لا عشر دقائق): إعادة تشغيل لا تُضيع ما وصل
+  saveLater('queue.enc', () => q, 400, ev.t === 'msg' ? 'soon' : false);
   broadcast(item);
 }
 
@@ -537,6 +542,8 @@ function learnLid(lid, pn) {
   map[lid] = pn;
   sessionChanged();
   if (names[lid] && !names[pn]) setName(pn, names[lid]);
+  // ما وصل سابقاً بمعرّف LID (قبل معرفة رقمه) يُدمج في محادثة الرقم على كل الأجهزة
+  enqueue({ t: 'alias', from: lid, to: pn });
 }
 /** المعرّف المعروض للمحادثة/المرسل: الرقم إن عُرف، وإلا كما هو. */
 function canon(j, alt) {

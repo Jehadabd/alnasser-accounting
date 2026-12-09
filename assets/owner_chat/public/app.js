@@ -1,7 +1,7 @@
 // رسائل المالك — تطبيق الآيفون (ويب يُضاف إلى الشاشة الرئيسية)
 // المحادثات والوسائط تُحفظ هنا في IndexedDB. الخادم مجرد ممر.
 
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 
 // المحرك: الخادم نفسه، أو عنوان آخر حين تُستضاف الواجهة وحدها (config.js)
 const ENGINE = String(window.OC_ENGINE || '').replace(/\/+$/, '') || location.origin;
@@ -245,6 +245,7 @@ function connect() {
     render();
   };
   ws.onmessage = (e) => {
+    if (S.ws === ws) S.lastMsgAt = Date.now();
     let m;
     try {
       m = JSON.parse(e.data);
@@ -254,6 +255,7 @@ function connect() {
     onServer(m);
   };
   ws.onclose = () => {
+    if (S.ws !== ws) return; // اتصال قديم استُبدل عمداً (resume)
     S.ws = null;
     S.wsOpen = false;
     S.synced = false;
@@ -290,6 +292,14 @@ function onServer(m) {
       flushSoon();
       break;
     case 'synced':
+      // الخادم رجع لرقم تسلسل أقل مما عندنا (أُعيد تشغيله من نسخة أقدم): نطلب سجله كله من جديد.
+      // المكرر لا يُضاف مرتين (كل رسالة بمفتاحها)، وما فاتنا يصل.
+      if (typeof m.seq === 'number' && m.seq < S.seq) {
+        S.seq = 0;
+        db.setKv('seq', 0);
+        wsSend({ t: 'hello', after: 0 });
+        break;
+      }
       S.synced = true;
       flushOutbox();
       render();
@@ -297,6 +307,7 @@ function onServer(m) {
     case 'msg':
     case 'ack':
     case 'name':
+    case 'alias':
       if (S.synced) {
         S.inbox.push(m);
         flushSoon();
@@ -381,6 +392,33 @@ async function applyBatch(items) {
     for (const ev of items) {
       if (!(ev.seq > last)) continue;
       last = ev.seq;
+      if (ev.t === 'alias') {
+        // محادثة وصلت بمعرّف LID ثم عُرف رقمها: ننقل رسائلها إلى محادثة الرقم
+        const { from, to } = ev;
+        if (!from || !to || from === to) continue;
+        const moved = await P(msgs.index('chat_ts').getAll(IDBKeyRange.bound([from, -Infinity], [from, Infinity])));
+        for (const r of moved) {
+          msgs.delete(r.k);
+          const k2 = `${to}|${r.id}`;
+          if (!(await P(msgs.count(k2)))) msgs.put({ ...r, chat: to, k: k2 });
+        }
+        const fc = S.chats.get(from);
+        if (fc) {
+          const tc = chatOf(to);
+          if (fc.last && (fc.ts || 0) >= (tc.ts || 0)) {
+            tc.last = fc.last;
+            tc.ts = fc.ts;
+          }
+          tc.unread = (tc.unread || 0) + (fc.unread || 0);
+          if (!tc.name && fc.name) tc.name = fc.name;
+          chats.put(tc);
+          chats.delete(from);
+          S.chats.delete(from);
+        }
+        if (S.open === from) S.reopen = to;
+        touched.add(to);
+        continue;
+      }
       if (ev.t === 'name') {
         const c = chatOf(ev.jid);
         c.name = ev.name;
@@ -449,6 +487,12 @@ async function applyBatch(items) {
   S.seq = last;
   await db.setKv('seq', last);
   wsSend({ t: 'ackq', upTo: last });
+  if (S.reopen) {
+    const j = S.reopen;
+    S.reopen = null;
+    S.open = null;
+    openChat(j);
+  }
   if (S.open && touched.has(S.open)) markRead();
   render();
   badge();
@@ -1191,11 +1235,40 @@ window.addEventListener('popstate', () => {
   if (S.open && history.state?.chat !== S.open) closeChat();
 });
 
+/** العودة إلى التطبيق: الآيفون يجمّد الاتصال في الخلفية فيبقى «مفتوحاً» شكلاً وهو ميت، فلا تصل
+ *  الرسائل الجديدة حتى يُكتشف موته (كان سبب «المحادثة غير محدّثة» — بينما فتحه من الإشعار يبدأ
+ *  اتصالاً جديداً فيظهر كل شيء). نطلب ما فاتنا فوراً؛ إن لم يرد الخادم خلال 3 ثوانٍ نفتح اتصالاً جديداً. */
+function resume() {
+  if (document.visibilityState !== 'visible' || !S.key || Date.now() - (S.resumeAt || 0) < 1000) return;
+  S.resumeAt = Date.now();
+  if (!S.ws || !S.wsOpen) {
+    S.retry = 0;
+    return connect();
+  }
+  const t0 = Date.now();
+  wsSend({ t: 'hello', after: S.seq });
+  wsSend({ t: 'vis', v: true });
+  setTimeout(() => {
+    if ((S.lastMsgAt || 0) >= t0 || document.visibilityState !== 'visible') return; // الاتصال حي
+    const old = S.ws;
+    S.ws = null;
+    S.wsOpen = false;
+    S.synced = false;
+    try {
+      old?.close();
+    } catch {}
+    S.retry = 0;
+    connect();
+  }, 3000);
+}
+window.addEventListener('pageshow', (e) => e.persisted && resume());
+window.addEventListener('focus', () => resume());
+
 document.addEventListener('visibilitychange', () => {
   const v = document.visibilityState === 'visible';
   wsSend({ t: 'vis', v });
   if (v) {
-    if (!S.ws) connect();
+    resume();
     markRead();
   } else if (recorder) {
     stopRecording(false);
