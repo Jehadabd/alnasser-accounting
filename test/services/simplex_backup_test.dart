@@ -64,7 +64,7 @@ void main() {
   });
 
   test('بصمة الملف من وصف الإصدار', () {
-    const body = 'notes\nSHA2-256(simplex-chat-windows-x86-64)= ${'ab' * 32}\nSHA2-256(other)= ${'cd' * 32}';
+    final body = 'notes\nSHA2-256(simplex-chat-windows-x86-64)= ${'ab' * 32}\nSHA2-256(other)= ${'cd' * 32}';
     expect(SimplexEngine.hashFromReleaseBody(body, 'simplex-chat-windows-x86-64'), 'ab' * 32);
     expect(SimplexEngine.hashFromReleaseBody('none', 'simplex-chat-windows-x86-64'), isNull);
   });
