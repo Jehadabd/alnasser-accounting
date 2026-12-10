@@ -13,6 +13,9 @@ analyzer:
   # نسخ احتياطية وملفات منقولة للحذف: ليست جزءاً من التطبيق ولا تُحلَّل
   exclude:
     - "_backup*/**"
+    - "backup_p*/**"
+    - "**/backup_p*/**"
+    - "coverage/**"
     - "_to_delete/**"
     - "build/**"
     - "old_create_invoice_screen.dart"

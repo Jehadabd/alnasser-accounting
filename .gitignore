@@ -78,3 +78,16 @@ android/key.properties
 /android/app/libnode/
 /android/app/src/main/assets/wa_node/
 /android/app/.cxx/
+
+# نسخ احتياطية ومخلّفات أدوات — لا تُرفع ولا تُحلَّل (السجل في Git يكفي)
+backup_p*/
+**/backup_p*/
+_backup*/
+_to_delete/
+*.bak
+*.bak_size
+*.dart.backup
+.refact/
+coverage/
+analyze_full.txt
+build_web_test.txt
