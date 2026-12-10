@@ -63,7 +63,7 @@ void main() {
       }
       expect(errs, isEmpty, reason: errs.join('\n'));
       // الفائز = كمية أحد الأجهزة القديمة + ما باعه (لا تكرار ولا مزج)
-      final soldA = 24 + 5.0, soldB = 3.0;
+      const soldA = 24 + 5.0, soldB = 3.0;
       expect(legacy.values.map((m) => m[a]! + soldA), contains(h.truth.products[a]!.opening));
       expect(legacy.values.map((m) => m[b]! + soldB), contains(h.truth.products[b]!.opening));
       print('أخطاء غير ممسوكة: ${await h.deviceErrors()}');

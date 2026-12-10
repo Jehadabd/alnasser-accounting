@@ -23,7 +23,7 @@ class PrinterPlugNotifier {
     PrinterWatch.start(every: const Duration(seconds: 6));
     _sub = PrinterWatch.added.listen((p) {
       final ctx = nav.currentContext;
-      if (ctx == null) return;
+      if (ctx == null || !ctx.mounted) return;
       final m = ScaffoldMessenger.maybeOf(ctx);
       if (m == null) return;
       final d = PrinterDevice(name: p.name, address: p.url, connectionType: PrinterConnectionType.system);

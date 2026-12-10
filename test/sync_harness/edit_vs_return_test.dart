@@ -11,6 +11,8 @@
 // يُشغَّل مرتين: فاتورة آجلة (المرتجع من الدين) وفاتورة نقدية (المرتجع من الصندوق).
 // كل طريقة على جهاز مستقل بقاعدة جديدة.
 
+// ignore_for_file: avoid_print
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';

@@ -6,7 +6,7 @@ void main() {
   const key = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefgh';
 
   test('ترميز ثم فك يعيد الرابط والمفتاح', () {
-    final c = WaPairCode('http://192.168.1.5:8765', key).encode();
+    final c = const WaPairCode('http://192.168.1.5:8765', key).encode();
     expect(c.startsWith('ALNWA1:'), isTrue);
     expect(c.contains('='), isFalse);
     final d = WaPairCode.decode('  $c\n');
@@ -15,9 +15,9 @@ void main() {
   });
 
   test('يرفض غير الشبكة المحلية والمفتاح القصير والنص العشوائي', () {
-    expect(WaPairCode.decode(WaPairCode('http://8.8.8.8:8765', key).encode()), isNull);
-    expect(WaPairCode.decode(WaPairCode('https://192.168.1.5:8765', key).encode()), isNull);
-    expect(WaPairCode.decode(WaPairCode('http://192.168.1.5:8765', 'short').encode()), isNull);
+    expect(WaPairCode.decode(const WaPairCode('http://8.8.8.8:8765', key).encode()), isNull);
+    expect(WaPairCode.decode(const WaPairCode('https://192.168.1.5:8765', key).encode()), isNull);
+    expect(WaPairCode.decode(const WaPairCode('http://192.168.1.5:8765', 'short').encode()), isNull);
     expect(WaPairCode.decode('http://192.168.1.5:8765'), isNull);
     expect(WaPairCode.decode('ALNWA1:@@@'), isNull);
     expect(WaPairCode.decode(null), isNull);

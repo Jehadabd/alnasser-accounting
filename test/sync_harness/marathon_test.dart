@@ -354,7 +354,7 @@ void marathon({int lane = 0}) {
       'الماراثون${lane == 0 ? '' : ' — المسار $lane'}: $_customers عميل × $_invPerCust فواتير × $_editsPerInv تعديل، '
       'وفاتورة واحدة بين الأسماء: $scenarios سيناريو، وباقي البرنامج بينها', () async {
     final sep = Platform.pathSeparator;
-    final out = Directory('test_results${sep}${lane == 0 ? 'marathon' : 'marathon_lane$lane'}').absolute..createSync(recursive: true);
+    final out = Directory('test_results$sep${lane == 0 ? 'marathon' : 'marathon_lane$lane'}').absolute..createSync(recursive: true);
     final ckDir = Directory('${out.path}${sep}checkpoint');
     final ckOld = Directory('${out.path}${sep}checkpoint_old');
     final progress = File('${out.path}${sep}progress.txt');
@@ -613,7 +613,7 @@ void marathon({int lane = 0}) {
           return false;
         }
         if (rule == true) {
-          bad('$lbl: قُبل حفظ يجعل رصيد «${m.names[prev!.owner]}» سالباً (دينه ${m.exp[prev!.owner]})');
+          bad('$lbl: قُبل حفظ يجعل رصيد «${m.names[prev!.owner]}» سالباً (دينه ${m.exp[prev.owner]})');
         }
 
         final fee = Iqd.up(s.fee);

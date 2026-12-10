@@ -243,7 +243,7 @@ void main() {
     test('متصفح بلا وحدة (أقدم من الوحدات ولا رصيد) ⇒ 4409 قبل أي طلب', () async {
       lic.units = 0;
       final mem = MemoryLanWebDeviceStore();
-      final token = 'legacy-token-0123456789abcdefghij';
+      const token = 'legacy-token-0123456789abcdefghij';
       mem.items = [
         LanWebDevice(id: 'old', name: 'قديم', tokenHash: LanWebAccess.hashToken(token), createdAt: DateTime.now())
       ];

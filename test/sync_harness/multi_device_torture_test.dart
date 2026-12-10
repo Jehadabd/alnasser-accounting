@@ -43,7 +43,7 @@ const _summaryPath = 'test_results/multi/summary.txt';
 
 String _dur(int seconds) {
   final h = seconds ~/ 3600, m = (seconds % 3600) ~/ 60;
-  return h > 0 ? '${h}س ${m}د' : '${m}د';
+  return h > 0 ? '$hس $mد' : '$mد';
 }
 
 /// أنواع معاملات لا تُعدّ من دين الفاتورة (كما في InvoiceDebtReconciler)

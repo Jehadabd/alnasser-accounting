@@ -119,7 +119,7 @@ void main() {
       out.writeln('➖ ${p.title}\n     $where — لم يمر به اختبار: ${p.ifMissed}');
     }
   }
-  out.writeln('\nالمجموع ${_points.length}: مرّ ${passed} — لم يمر $missed — لم يُقَس $unknown');
+  out.writeln('\nالمجموع ${_points.length}: مرّ $passed — لم يمر $missed — لم يُقَس $unknown');
   print(out);
   Directory('test_results/rare_sync').createSync(recursive: true);
   File('test_results/rare_sync/rare_points.txt').writeAsStringSync(out.toString());

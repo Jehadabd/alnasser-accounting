@@ -50,7 +50,7 @@ void main() {
 
   test('forged token rejected', () {
     final parts = _token.split('.');
-    final forgedBody = parts[0].substring(0, parts[0].length - 4) + 'AAAA';
+    final forgedBody = '${parts[0].substring(0, parts[0].length - 4)}AAAA';
     expect(LicenseToken.verify('$forgedBody.${parts[1]}', publicKeyHex: _tokenPub), isNull);
     expect(LicenseToken.verify(_token, publicKeyHex: _vectors[0][0]), isNull);
   });

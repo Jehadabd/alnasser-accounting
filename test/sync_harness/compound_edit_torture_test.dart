@@ -55,7 +55,7 @@ const _summaryPath = 'test_results/compound/summary.txt';
 
 String _dur(int seconds) {
   final h = seconds ~/ 3600, m = (seconds % 3600) ~/ 60;
-  return h > 0 ? '${h}س ${m}د' : '${m}د';
+  return h > 0 ? '$hس $mد' : '$mد';
 }
 
 DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);

@@ -752,7 +752,7 @@ void main() {
 
       // ─────────────────────────── الحلقة ───────────────────────────
       final crashAt = <int>{for (var k = 0; k < _crashes; k++) 20 + rnd.nextInt(max(1, _ops - 20))};
-      final settleEvery = _quick ? 60 : 250;
+      const settleEvery = _quick ? 60 : 250;
       for (var i = 1; i <= _ops; i++) {
         if (problems.length >= _maxProblems) break;
         final dev = devs[rnd.nextInt(2)];

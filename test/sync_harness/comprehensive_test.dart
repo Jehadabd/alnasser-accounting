@@ -59,7 +59,7 @@ const _summaryPath = 'test_results/comprehensive/summary.txt';
 
 String _dur(int seconds) {
   final h = seconds ~/ 3600, m = (seconds % 3600) ~/ 60;
-  return h > 0 ? '${h}س ${m}د' : '${m}د';
+  return h > 0 ? '$hس $mد' : '$mد';
 }
 
 /// للتوزيع: ثوانٍ في التشغيل القصير
@@ -1404,7 +1404,7 @@ void main() {
           for (final s in pickCompound()) {
             apply(x, s);
           }
-          await save(o, x, '$label (تعديل فاتورة ${owner} من $d)', dev: d);
+          await save(o, x, '$label (تعديل فاتورة $owner من $d)', dev: d);
           count('محاولة تعديل فاتورة الجهاز الآخر');
         } else {
           final r = (await h.d(d).call('deleteInvoice', {'inv': o}) as Map).cast<String, Object?>();

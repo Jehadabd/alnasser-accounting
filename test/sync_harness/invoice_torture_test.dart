@@ -145,7 +145,7 @@ void main() {
     var failed = true;
     var ops = 0;
     final sw = Stopwatch()..start();
-    final totalOps = _customers * (_localPer * _localEdits + _syncedPer * _syncEdits);
+    const totalOps = _customers * (_localPer * _localEdits + _syncedPer * _syncEdits);
 
     double r2(double v) => (v * 100).roundToDouble() / 100;
     void near(String what, Object? got, double want) {

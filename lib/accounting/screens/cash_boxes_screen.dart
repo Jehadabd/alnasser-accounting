@@ -139,7 +139,7 @@ class _CashBoxesScreenState extends State<CashBoxesScreen> {
                         try {
                           await _svc.setDefaultCashBox(b.id);
                         } catch (e) {
-                          if (mounted) showError(context, e);
+                          if (mounted) showError(this.context, e);
                         }
                       });
                       _load();
@@ -162,7 +162,7 @@ class _CashBoxesScreenState extends State<CashBoxesScreen> {
                         try {
                           await _svc.renameCashBox(b.id, name.text);
                         } catch (e) {
-                          if (mounted) showError(context, e);
+                          if (mounted) showError(this.context, e);
                         }
                       });
                       _load();
@@ -171,7 +171,7 @@ class _CashBoxesScreenState extends State<CashBoxesScreen> {
                         try {
                           await _svc.setCashBoxActive(b.id, !b.isActive);
                         } catch (e) {
-                          if (mounted) showError(context, e);
+                          if (mounted) showError(this.context, e);
                         }
                       });
                       _load();

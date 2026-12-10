@@ -127,8 +127,11 @@ void main() {
       }
       if ((await bal('D2', c3) - 1000).abs() > 0.01) bad('D2 أضاف قبل الموافقة');
       await h.d('D2').call('armoredDecide', {'cust': c3, 'approve': true});
-      if ((await bal('D2', c3) - 1700).abs() > 0.01) bad('بعد الموافقة رصيد D2 ${await bal('D2', c3)} والمتوقع 1,700');
-      else ok('الإضافة بعد الموافقة: رصيد D2 = 1,700 كـ D1');
+      if ((await bal('D2', c3) - 1700).abs() > 0.01) {
+        bad('بعد الموافقة رصيد D2 ${await bal('D2', c3)} والمتوقع 1,700');
+      } else {
+        ok('الإضافة بعد الموافقة: رصيد D2 = 1,700 كـ D1');
+      }
 
       print('أخطاء غير ممسوكة: ${await h.deviceErrors()}');
       problems.addAll(await h.deviceErrors());

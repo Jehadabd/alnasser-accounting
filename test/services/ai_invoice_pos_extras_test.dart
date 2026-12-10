@@ -31,7 +31,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   group('📅 الصلاحية', () {
     test('كل الصيغ ⇒ yyyy-MM-dd، والشهر بلا يوم من أوله', () {
-      final n = AiInvoiceService.normalizeExpiry;
+      const n = AiInvoiceService.normalizeExpiry;
       expect(n('2028-09-01'), '2028-09-01');
       expect(n('2028/9/1'), '2028-09-01');
       expect(n('01/09/2028'), '2028-09-01'); // كما في فاتورة الصيدلية: يوم/شهر/سنة
@@ -45,7 +45,7 @@ void main() {
     });
 
     test('فارغ أو نص أو تاريخ مستحيل ⇒ null (العمود يبقى فارغاً)', () {
-      final n = AiInvoiceService.normalizeExpiry;
+      const n = AiInvoiceService.normalizeExpiry;
       for (final v in [null, '', 'null', '-', '—', 'CF0352', '31/02/2028', '13/2028', '01/09/1990', 'A5D62']) {
         expect(n(v), isNull, reason: '$v');
       }

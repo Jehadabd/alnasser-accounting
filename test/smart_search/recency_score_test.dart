@@ -23,7 +23,7 @@ void main() {
       (s, r) = RecencyScore.add(s, r, old);
     }
     (s, r) = RecencyScore.add(s, r, now.subtract(const Duration(days: 1)));
-    final oldHeavy = RecencyScore.valueAt(s!, r!, now);
+    final oldHeavy = RecencyScore.valueAt(s, r, now);
 
     double? s2;
     DateTime? r2;

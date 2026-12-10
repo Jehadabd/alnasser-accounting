@@ -136,7 +136,7 @@ void main() {
     });
 
     test('CSV: فاصل منقوطة، تنصيص، UTF-8 مع BOM', () {
-      final text = '﻿الاسم;الرصيد\n"جهاد; عبد";"1,250"\nعلي;"قال ""مرحبا"""\n';
+      const text = '﻿الاسم;الرصيد\n"جهاد; عبد";"1,250"\nعلي;"قال ""مرحبا"""\n';
       final t = SheetReader.read(Uint8List.fromList(utf8.encode(text)), 'a.csv').first;
       expect(t.rows[1], ['جهاد; عبد', '1,250']);
       expect(t.rows[2], ['علي', 'قال "مرحبا"']);

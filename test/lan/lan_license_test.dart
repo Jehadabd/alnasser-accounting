@@ -4,7 +4,6 @@
 // وتقطع المتصلة فوراً حين تتغير قائمة الأجهزة.
 // التشغيل:  flutter test test/lan/lan_license_test.dart
 
-import 'dart:async';
 import 'dart:io';
 
 import 'package:alnaser/lan/lan_client.dart';

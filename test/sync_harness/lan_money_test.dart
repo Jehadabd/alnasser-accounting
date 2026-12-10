@@ -88,7 +88,7 @@ void main() {
       await h.d('T1').call('addProduct', {'name': 'مادة الشبكة', 'stock': 100000});
       final prods = ((await h.d('T1').call('scen', {'op': 'prodIds', 'args': const {}})) as Map)['rows'] as List;
       final pid = ((prods.firstWhere((r) => (r as Map)['name'] == 'مادة الشبكة') as Map)['id'] as num).toInt();
-      final c2name = 'زبون فواتير الشبكة';
+      const c2name = 'زبون فواتير الشبكة';
       var invDebt = 0.0;
       final invUuids = <String>[];
       Future<void> invoices(String dev) async {

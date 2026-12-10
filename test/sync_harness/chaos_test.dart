@@ -38,7 +38,7 @@ void main() {
             'منتجات=${h.truth.products.length} (نسخ مكررة الاسم=${h.twinProducts}، '
             'رُفض اسم مكرر=${h.duplicateNamesRefused}) مبيع=${h.truth.invoices.values.where((i) => i.status == 'محفوظة').fold(0.0, (s, i) => s + i.items.values.fold(0.0, (a, b) => a + b))} '
             'حركات=${h.truth.products.values.fold(0.0, (s, p) => s + p.movements)}، '
-            'كتابات سحابية=${h.cloud.totalWrites}، زمن=${phase1}ث/${sw.elapsed.inSeconds}ث، '
+            'كتابات سحابية=${h.cloud.totalWrites}، زمن=$phase1ث/${sw.elapsed.inSeconds}ث، '
             'أخطاء عمليات=${h.opErrors.length}، أخطاء غير ممسوكة=${uncaught.length}');
         for (final e in h.opErrors.take(5)) {
           print('  عملية: ${e.split('\n').first}');

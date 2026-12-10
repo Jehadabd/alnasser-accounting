@@ -194,8 +194,11 @@ void main() {
       } else {
         final kept = await rest('receiptKeep', {'id': inc.first['id']});
         if (kept['exists'] != false) bad('4: بقي رأس وصل فارغ');
-        if (!near(await bal(cs[0]), 10000) || !near(await box(), box0)) bad('4: تغيّر مال في وصل لم يُسجَّل منه شيء');
-        else ok('4: وصل لم يُسجَّل منه شيء: حُذف رأسه ولم يتغيّر مال');
+        if (!near(await bal(cs[0]), 10000) || !near(await box(), box0)) {
+          bad('4: تغيّر مال في وصل لم يُسجَّل منه شيء');
+        } else {
+          ok('4: وصل لم يُسجَّل منه شيء: حُذف رأسه ولم يتغيّر مال');
+        }
       }
       await invariants('4');
 

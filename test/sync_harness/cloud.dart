@@ -18,10 +18,10 @@ import 'package:cloud_firestore_platform_interface/cloud_firestore_platform_inte
 
 import 'protocol.dart';
 
-class _Doc {
+class CloudDoc {
   Map<String, Object?> data;
   int version;
-  _Doc(this.data, this.version);
+  CloudDoc(this.data, this.version);
 }
 
 class _Listener {
@@ -46,7 +46,7 @@ class CloudError implements Exception {
 }
 
 class FakeCloud {
-  final Map<String, _Doc> docs = {};
+  final Map<String, CloudDoc> docs = {};
   final Map<String, bool> online = {};
   final Map<String, List<CloudRequest>> _queued = {};
   final Map<String, _Listener> _listeners = {};
@@ -352,7 +352,7 @@ class FakeCloud {
             data = {};
             _mergeInto(data, op.data!, now);
           }
-          docs[op.path] = _Doc(data, ++_ver);
+          docs[op.path] = CloudDoc(data, ++_ver);
           break;
         case 'update':
           final data = _deepCopy(docs[op.path]!.data);
@@ -360,7 +360,7 @@ class FakeCloud {
             final f = k.split('\u0000');
             _setPath(data, f, v, now, prev: _get(data, f));
           });
-          docs[op.path] = _Doc(data, ++_ver);
+          docs[op.path] = CloudDoc(data, ++_ver);
           break;
         case 'delete':
           docs.remove(op.path);
@@ -630,7 +630,7 @@ class FakeCloud {
 
   /// كتابة مستند مباشرة (كجهاز خارج الاختبار — مثلاً إصدار قديم من التطبيق).
   void putDoc(String path, Map<String, Object?> data) {
-    docs[path] = _Doc(_deepCopy(data), ++_ver);
+    docs[path] = CloudDoc(_deepCopy(data), ++_ver);
     _notify({path});
   }
 

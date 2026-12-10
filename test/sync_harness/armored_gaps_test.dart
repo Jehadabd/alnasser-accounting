@@ -85,12 +85,18 @@ void main() {
         'sql': 'SELECT transaction_uuid AS u FROM transactions WHERE amount_changed = 400 AND COALESCE(is_deleted, 0) = 0'
       })) as List;
       final lu = legacy.isEmpty ? '' : '${(legacy.first as Map)['u'] ?? ''}';
-      if (!lu.startsWith('txb_')) bad('المعاملة القديمة على D1 لم تُعطَ معرّفاً قبل الكشف ($lu)');
-      else ok('D1: المعاملة القديمة أُعطيت معرّفاً ($lu) قبل بناء الكشف');
+      if (!lu.startsWith('txb_')) {
+        bad('المعاملة القديمة على D1 لم تُعطَ معرّفاً قبل الكشف ($lu)');
+      } else {
+        ok('D1: المعاملة القديمة أُعطيت معرّفاً ($lu) قبل بناء الكشف');
+      }
 
       final d2 = await bal('D2', c);
-      if (!near(d2, 6000)) bad('رصيد D2 بعد الموافقة $d2 والمتوقع 6,000 (3,000 + 2,000 + 400 + 600)');
-      else ok('D2 بعد الموافقة: 6,000 — أُبطلت العالقة، وأُضيفت القديمة، وبقيت معاملته وصف فاتورته');
+      if (!near(d2, 6000)) {
+        bad('رصيد D2 بعد الموافقة $d2 والمتوقع 6,000 (3,000 + 2,000 + 400 + 600)');
+      } else {
+        ok('D2 بعد الموافقة: 6,000 — أُبطلت العالقة، وأُضيفت القديمة، وبقيت معاملته وصف فاتورته');
+      }
 
       // ما صانه D2 يُعاد رفعه فيصل D1
       var d1 = await bal('D1', c);
@@ -100,13 +106,19 @@ void main() {
         await h.d('D1').call('kick');
         d1 = await bal('D1', c);
       }
-      if (!near(d1, 6000)) bad('رصيد D1 بعد رفع ما صانه D2: $d1 والمتوقع 6,000');
-      else ok('D1 استلم ما صانه D2: الجهازان 6,000');
+      if (!near(d1, 6000)) {
+        bad('رصيد D1 بعد رفع ما صانه D2: $d1 والمتوقع 6,000');
+      } else {
+        ok('D1 استلم ما صانه D2: الجهازان 6,000');
+      }
       final row = (await h.d('D1').call('sqlRaw', {
         'sql': "SELECT COUNT(*) AS n FROM transactions WHERE transaction_uuid = 'ghost_invrow'"
       })) as List;
-      if (dd((row.first as Map)['n']) != 1) bad('صف الفاتورة الذي صانه D2 لم يصل D1 داخل حزمتها');
-      else ok('صف الفاتورة وصل D1 داخل حزمة فاتورته');
+      if (dd((row.first as Map)['n']) != 1) {
+        bad('صف الفاتورة الذي صانه D2 لم يصل D1 داخل حزمتها');
+      } else {
+        ok('صف الفاتورة وصل D1 داخل حزمة فاتورته');
+      }
 
       await invariants('D1', 'النهاية');
       await invariants('D2', 'النهاية');

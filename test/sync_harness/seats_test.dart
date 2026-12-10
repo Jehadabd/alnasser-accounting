@@ -474,11 +474,11 @@ class _Run {
     }
     final msg = r['msg'] as String?;
     final otherAtSend = atSend != null && atSend.who != me;
-    final heldThrough = otherAtSend && identical(now, atSend) && atSend?.releasing == null;
+    final heldThrough = otherAtSend && identical(now, atSend) && atSend.releasing == null;
     final freeThrough = quiet && !otherAtSend && (now == null || now.who == me);
     if (msg == null) {
       if (heldThrough) {
-        bad('$lbl: حُجز اسم «$name» وهو محجوز في ${atSend?.who} — القفل لم يمنع شاشتين من العميل نفسه');
+        bad('$lbl: حُجز اسم «$name» وهو محجوز في ${atSend.who} — القفل لم يمنع شاشتين من العميل نفسه');
       } else {
         count(freeThrough ? 'حجز اسم عميل' : 'حجز اسم عميل (لحظة تحرير شاشة أخرى)');
       }
@@ -2154,7 +2154,7 @@ class _Run {
   // ═══════════════════════ الإقلاع والتشغيل ═══════════════════════
 
   Future<void> boot(Directory? from) async {
-    final dbDir = Directory('${out.path}${sep}${from == null ? 'db' : 'db_r${DateTime.now().millisecondsSinceEpoch}'}');
+    final dbDir = Directory('${out.path}$sep${from == null ? 'db' : 'db_r${DateTime.now().millisecondsSinceEpoch}'}');
     if (from == null) {
       if (dbDir.existsSync()) dbDir.deleteSync(recursive: true);
       dbDir.createSync(recursive: true);

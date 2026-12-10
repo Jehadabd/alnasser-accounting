@@ -14,6 +14,8 @@
 //   أفعال خاصة: 'boot' {dir, prefs} يفتح جهاز الشاشة على مجلد القاعدة، 'exit' تنتهي الشاشة.
 //   كل فعل آخر يُمرَّر كما هو إلى جهاز الشاشة (device.dart).
 
+// ignore_for_file: avoid_print
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -76,7 +78,7 @@ class SleepWatch {
 
 class SeatHub {
   ServerSocket? _server;
-  final Map<int, _Peer> peers = {};
+  final Map<int, SeatPeer> peers = {};
 
   /// يفتح المنفذ وينتظر حتى تتصل [count] شاشة.
   Future<void> start(int count, {Duration wait = const Duration(minutes: 15)}) async {
@@ -84,7 +86,7 @@ class SeatHub {
     _server = await ServerSocket.bind(InternetAddress.loopbackIPv4, seatPort);
     final all = Completer<void>();
     _server!.listen((s) {
-      _Peer(s, (n, peer) {
+      SeatPeer(s, (n, peer) {
         peers[n] = peer;
         print('🔌 اتصلت الشاشة $n (${peers.length}/$count)');
         if (peers.length >= count && !all.isCompleted) all.complete();
@@ -114,12 +116,12 @@ class SeatHub {
   }
 }
 
-class _Peer {
-  _Peer(this.s, this.onHello) {
+class SeatPeer {
+  SeatPeer(this.s, this.onHello) {
     utf8.decoder.bind(s).transform(const LineSplitter()).listen(_line, onDone: _done, onError: (_) => _done());
   }
   final Socket s;
-  final void Function(int n, _Peer peer) onHello;
+  final void Function(int n, SeatPeer peer) onHello;
   final _pending = <int, Completer<Object?>>{};
   int _next = 0;
   int seat = 0;
