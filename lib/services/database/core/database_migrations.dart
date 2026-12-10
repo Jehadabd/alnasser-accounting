@@ -990,6 +990,9 @@ class DatabaseMigrations {
         ON transactions(invoice_sync_uuid) WHERE invoice_sync_uuid IS NOT NULL
       ''');
     } catch (_) {}
+    // ⚡ فهرس تاريخ القيود: ملخص الفترة («اليوم بلمحة»، التقارير) يقرأ أيام الفترة فقط
+    //    بدل المرور على كل القيود. لا يغيّر أي بيانات (CREATE INDEX IF NOT EXISTS).
+    await _tryExecQuiet(db, 'CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(transaction_date)');
 
     // 22.ب. 🛡️ أعمدة سلامة المزامنة (محاكاة 10 أجهزة — tools/sync_sim)
     //   origin_device_id   : الجهاز المالك لمعاملة وصلت من المزامنة.

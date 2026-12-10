@@ -494,6 +494,10 @@ class SalesFacts {
 
   static String day(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  /// حدّ أعلى مكافئ تماماً لـ `substr(col, 1, 10) <= day(d)` بصيغة `col < dayEnd(d)`
+  /// (يوم d ثم أعلى محرف يونيكود)، فيستعمل SQLite فهرس العمود بدل المرور على الجدول.
+  /// والحد الأدنى `substr(col, 1, 10) >= day(d)` يكافئ `col >= day(d)` كما هو.
+  static String dayEnd(DateTime d) => '${day(d)}\u{10FFFF}';
   static String monthKey(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}';
 
   /// يحمّل وقائع الفترة [from, to] (أيام كاملة، شاملة الطرفين؛ null = بلا حد).
@@ -521,12 +525,12 @@ class SalesFacts {
     ];
     final args = <Object?>[];
     if (from != null) {
-      where.add('substr(i.invoice_date, 1, 10) >= ?');
+      where.add('i.invoice_date >= ?');
       args.add(day(from));
     }
     if (to != null) {
-      where.add('substr(i.invoice_date, 1, 10) <= ?');
-      args.add(day(to));
+      where.add('i.invoice_date < ?');
+      args.add(dayEnd(to));
     }
     if (source == ReportSource.thisDevice) {
       where.add('COALESCE(i.is_created_by_me, 1) = 1');
@@ -757,12 +761,12 @@ class SalesFacts {
         final rw = <String>["r.status = 'posted'"];
         final ra = <Object?>[];
         if (from != null) {
-          rw.add('substr(r.return_date, 1, 10) >= ?');
+          rw.add('r.return_date >= ?');
           ra.add(day(from));
         }
         if (to != null) {
-          rw.add('substr(r.return_date, 1, 10) <= ?');
-          ra.add(day(to));
+          rw.add('r.return_date < ?');
+          ra.add(dayEnd(to));
         }
         if (customerId != null) {
           rw.add('(r.customer_id = ? OR (r.customer_id IS NULL AND r.customer_name = ?))');
@@ -851,6 +855,44 @@ class SalesFacts {
     return true;
   }
 
+  /// صيغة تاريخ «صارمة»: YYYY-MM-DD أو YYYY-MM-DD[T ]HH:MM:SS[.ffffff] بلا منطقة زمنية،
+  /// شهر 01–12، يوم 01–31، ساعة ≤ 23. لهذه وحدها يُعرف يوم [_parseDate] من أول 10 أحرف (مع فيضان اليوم
+  /// المحتمل نفسه، مثل 02-31، الذي يقدّم التاريخ ≤ 3 أيام). غيرها لا يُستبعد أبداً.
+  static String _strictDateSql(String c) => "COALESCE((substr($c, 6, 2) BETWEEN '01' AND '12' "
+      "AND substr($c, 9, 2) BETWEEN '01' AND '31' AND (COALESCE($c, '') GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]' OR "
+      "(COALESCE($c, '') GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9][T ][0-2][0-9]:[0-5][0-9]:[0-5][0-9]*' "
+      "AND substr($c, 12, 2) <= '23' AND length($c) <= 26 AND instr(substr($c, 11), '+') = 0 "
+      "AND instr(substr($c, 11), '-') = 0 AND instr(substr($c, 11), 'Z') = 0 AND instr(substr($c, 11), 'z') = 0))), 0)";
+
+  /// مرشّح SQL أولي لأحداث التعديل: يستبعد فقط (أ) حدثاً وفاتورته في اليوم نفسه بصيغة
+  /// صارمة، و(ب) حدثاً تاريخاه الصارمان كلاهما بعيدان عن الفترة بأكثر من أسبوع.
+  /// كل ما عداه يمرّ إلى فرز Dart الأصلي، فالنتيجة مطابقة تماماً.
+  static (String, List<Object?>) _editPrefilterSql(DateTime? from, DateTime? to) {
+    const ev = 'e.event_date', inv = 'i.invoice_date';
+    final se = _strictDateSql(ev), si = _strictDateSql(inv);
+    final conds = <String>['NOT ($se AND $si AND substr($ev, 1, 10) = substr($inv, 1, 10))'];
+    final args = <Object?>[];
+    if (from != null || to != null) {
+      String win(String c) {
+        final w = <String>[];
+        if (from != null) {
+          w.add('$c >= ?');
+          args.add(day(DateTime(from.year, from.month, from.day - 7)));
+        }
+        if (to != null) {
+          w.add('$c < ?');
+          args.add('${day(DateTime(to.year, to.month, to.day + 7))}\u{10FFFF}');
+        }
+        return w.join(' AND ');
+      }
+
+      final invWin = win(inv);
+      final evWin = win(ev);
+      conds.add('(NOT $si OR ($invWin) OR NOT $se OR ($evWin))');
+    }
+    return (conds.join(' AND '), args);
+  }
+
   static List<Map<String, Object?>> _decodeItems(Object? json) {
     if (json == null) return const [];
     try {
@@ -876,27 +918,53 @@ class SalesFacts {
   }) async {
     final t = await db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_edit_events'");
     if (t.isEmpty) return const [];
-    final rows = await db.rawQuery('''
-      SELECT e.*, i.invoice_date AS cur_invoice_date, i.customer_id AS inv_customer_id,
-             i.customer_name AS inv_customer_name
+    // ⚡ مرحلتان: (1) المعرّف والتاريخان فقط — كانت تُحمَّل كل الأحداث بنصوص بنودها
+    //    (128 ألف حدث ≈ 74 مليون حرف في كل ملخص فترة) ثم يُرمى أغلبها؛ (2) الصفوف الكاملة
+    //    للأحداث التي تمسّ الفترة فقط. الفرز النهائي في Dart كما كان حرفياً؛ شرط SQL
+    //    [_editPrefilterSql] مرشّح أولي لا يستبعد إلا ما يستحيل أن يمرّ من فرز Dart.
+    final pre = _editPrefilterSql(from, to);
+    final slim = await db.rawQuery('''
+      SELECT e.id, e.event_date, i.invoice_date AS cur_invoice_date
       FROM invoice_edit_events e
       JOIN invoices i ON i.id = e.invoice_id
-      WHERE ${evWhere.isEmpty ? '1 = 1' : evWhere.join(' AND ')}
+      WHERE ${evWhere.isEmpty ? '1 = 1' : evWhere.join(' AND ')} AND ${pre.$1}
       ORDER BY e.event_date, e.id
-    ''', evArgs);
-    if (rows.isEmpty) return const [];
+    ''', [...evArgs, ...pre.$2]);
+    if (slim.isEmpty) return const [];
 
     // الأحداث التي تمسّ الفترة فقط (في يوم واحد مع فاتورتها تتلاشى فلا تُحمَّل)
-    final todo = <(Map<String, Object?>, DateTime, DateTime, bool, bool)>[];
-    final names = <String>{};
-    final ids = <int>{};
-    for (final r in rows) {
+    final hits = <(int, DateTime, DateTime, bool, bool)>[];
+    for (final r in slim) {
       final invDate = _parseDate(r['cur_invoice_date']);
       final evDate = _parseDate(r['event_date']);
       if (day(invDate) == day(evDate)) continue;
       final inInv = _inRange(invDate, from, to);
       final inEv = _inRange(evDate, from, to);
       if (!inInv && !inEv) continue;
+      hits.add(((r['id'] as num).toInt(), invDate, evDate, inInv, inEv));
+    }
+    if (hits.isEmpty) return const [];
+    final full = <int, Map<String, Object?>>{};
+    for (var i = 0; i < hits.length; i += 400) {
+      final chunk = [for (final h in hits.sublist(i, i + 400 > hits.length ? hits.length : i + 400)) h.$1];
+      final fr = await db.rawQuery('''
+        SELECT e.*, i.invoice_date AS cur_invoice_date, i.customer_id AS inv_customer_id,
+               i.customer_name AS inv_customer_name
+        FROM invoice_edit_events e
+        JOIN invoices i ON i.id = e.invoice_id
+        WHERE e.id IN (${List.filled(chunk.length, '?').join(',')})
+      ''', chunk);
+      for (final r in fr) {
+        full[(r['id'] as num).toInt()] = r;
+      }
+    }
+
+    final todo = <(Map<String, Object?>, DateTime, DateTime, bool, bool)>[];
+    final names = <String>{};
+    final ids = <int>{};
+    for (final (id, invDate, evDate, inInv, inEv) in hits) {
+      final r = full[id];
+      if (r == null) continue; // حُذف بين المرحلتين
       todo.add((r, invDate, evDate, inInv, inEv));
       for (final it in [..._decodeItems(r['items_before']), ..._decodeItems(r['items_after'])]) {
         final n = '${it['product_name'] ?? ''}';

@@ -250,13 +250,13 @@ class ReportsService {
              SUM(CASE WHEN $isRet THEN 1 ELSE 0 END) AS ret_n,
              COALESCE(SUM(CASE WHEN $isRet THEN -amount_changed ELSE 0 END), 0) AS ret_t
       FROM transactions
-      WHERE substr(transaction_date, 1, 10) >= ? AND substr(transaction_date, 1, 10) <= ?
+      WHERE transaction_date >= ? AND transaction_date < ?
         AND transaction_type IN ('manual_debt', 'opening_balance', 'manual_payment')
         AND invoice_id IS NULL
         AND COALESCE(is_deleted, 0) = 0
         $_deviceFilter
       GROUP BY substr(transaction_date, 1, 10)
-    ''', [SalesFacts.day(start), SalesFacts.day(end)]);
+    ''', [SalesFacts.day(start), SalesFacts.dayEnd(end)]);
     return {
       for (final r in rows)
         '${r['d']}': {

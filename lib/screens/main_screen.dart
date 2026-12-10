@@ -1527,6 +1527,17 @@ class _TodayStrip extends StatefulWidget {
   State<_TodayStrip> createState() => _TodayStripState();
 }
 
+/// لقطة أرقام «اليوم بلمحة» ليوم واحد.
+class _Glance {
+  const _Glance(this.day, this.today, this.month, this.ar, this.debtors, this.usd);
+  final String day;
+  final Map<String, dynamic> today;
+  final Map<String, dynamic> month;
+  final double ar;
+  final int debtors;
+  final double usd;
+}
+
 class _TodayStripState extends State<_TodayStrip> {
   Map<String, dynamic>? _today;
   Map<String, dynamic>? _month;
@@ -1536,9 +1547,18 @@ class _TodayStripState extends State<_TodayStrip> {
   bool _loading = true;
   Timer? _timer;
 
+  /// ⚡ آخر أرقام محسوبة (في الذاكرة فقط، لليوم نفسه): العودة إلى الرئيسية أو إعادة بنائها
+  /// تعرضها فوراً ثم تُحدَّث بهدوء، بدل «…» وحساب جديد في كل مرة.
+  static _Glance? _last;
+
+  /// حساب جارٍ: نسختان من الشريط (أو المؤقت مع زر التحديث) تنتظران الحساب نفسه.
+  static Future<_Glance>? _inFlight;
+
   @override
   void initState() {
     super.initState();
+    final c = _last;
+    if (c != null && c.day == SalesFacts.day(DateTime.now())) _apply(c);
     // بعد أول رسم حتى لا يؤخر ظهور الرئيسية
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     _timer = Timer.periodic(const Duration(minutes: 2), (_) => _load());
@@ -1550,40 +1570,47 @@ class _TodayStripState extends State<_TodayStrip> {
     super.dispose();
   }
 
+  void _apply(_Glance g) {
+    _today = g.today;
+    _month = g.month;
+    _ar = g.ar;
+    _debtors = g.debtors;
+    _usd = g.usd;
+    _loading = false;
+  }
+
   Future<void> _load() async {
     try {
-      final now = DateTime.now();
-      final rs = ReportsService();
-      final today = await StartupTimer.time('اليوم بلمحة: اليوم', () => rs.getPeriodSummary(startDate: now, endDate: now));
-      final month = await StartupTimer.time('اليوم بلمحة: الشهر',
-          () => rs.getPeriodSummary(startDate: DateTime(now.year, now.month, 1), endDate: now));
-      final db = await DatabaseService().database;
-      var ar = 0.0;
-      var n = 0;
-      try {
-        final c = await db.rawQuery(
-            'SELECT COALESCE(SUM(CASE WHEN current_total_debt > 0 THEN current_total_debt ELSE 0 END), 0) AS ar, '
-            'COALESCE(SUM(CASE WHEN current_total_debt > 0 THEN 1 ELSE 0 END), 0) AS n '
-            'FROM customers WHERE COALESCE(is_deleted, 0) = 0');
-        ar = (c.first['ar'] as num?)?.toDouble() ?? 0;
-        n = (c.first['n'] as num?)?.toInt() ?? 0;
-      } catch (_) {}
-      var usd = 0.0;
-      try {
-        usd = await CurrencyService.rateAt(db, 'USD', now);
-      } catch (_) {}
-      if (!mounted) return;
-      setState(() {
-        _today = today;
-        _month = month;
-        _ar = ar;
-        _debtors = n;
-        _usd = usd;
-        _loading = false;
-      });
+      final g = await (_inFlight ??= _compute().whenComplete(() => _inFlight = null));
+      _last = g;
+      if (mounted) setState(() => _apply(g));
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  static Future<_Glance> _compute() async {
+    final now = DateTime.now();
+    final rs = ReportsService();
+    final today = await StartupTimer.time('اليوم بلمحة: اليوم', () => rs.getPeriodSummary(startDate: now, endDate: now));
+    final month = await StartupTimer.time('اليوم بلمحة: الشهر',
+        () => rs.getPeriodSummary(startDate: DateTime(now.year, now.month, 1), endDate: now));
+    final db = await DatabaseService().database;
+    var ar = 0.0;
+    var n = 0;
+    try {
+      final c = await db.rawQuery(
+          'SELECT COALESCE(SUM(CASE WHEN current_total_debt > 0 THEN current_total_debt ELSE 0 END), 0) AS ar, '
+          'COALESCE(SUM(CASE WHEN current_total_debt > 0 THEN 1 ELSE 0 END), 0) AS n '
+          'FROM customers WHERE COALESCE(is_deleted, 0) = 0');
+      ar = (c.first['ar'] as num?)?.toDouble() ?? 0;
+      n = (c.first['n'] as num?)?.toInt() ?? 0;
+    } catch (_) {}
+    var usd = 0.0;
+    try {
+      usd = await CurrencyService.rateAt(db, 'USD', now);
+    } catch (_) {}
+    return _Glance(SalesFacts.day(now), today, month, ar, n, usd);
   }
 
   double _n(Map<String, dynamic>? m, String k) => (m?[k] as num?)?.toDouble() ?? 0;
