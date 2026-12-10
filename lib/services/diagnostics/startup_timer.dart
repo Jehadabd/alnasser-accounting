@@ -5,6 +5,8 @@
 // واحداً «⏱️ التشغيل» بأبطأ الخطوات، ويكتب الملخص في سجل الأخطاء (ErrorLog) كي
 // يُقرأ من الملف حتى في نسخة الإصدار.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../error_log.dart';
@@ -51,12 +53,46 @@ class StartupTimer {
 
   /// يقيس مهمة واحدة.
   static Future<T> time<T>(String label, Future<T> Function() task) async {
+    _lastStarted = label;
     final w = Stopwatch()..start();
     try {
       return await task();
     } finally {
       _record(label, w.elapsedMilliseconds);
     }
+  }
+
+  // 🧊 كاشف تجمّد الواجهة: مؤقّت كل 50ms؛ إن تأخر عن موعده فالخيط الرئيسي كان محجوزاً
+  // (حساب ثقيل، فك نتائج استعلام كبير...). يسجّل كل توقف ≥ 250ms مع آخر خطوة بدأت قبله،
+  // في الدقيقتين الأوليين فقط ثم يتوقف — كلفته لا تُذكر.
+  static Timer? _stallTimer;
+  static String _lastStarted = 'البدء';
+  static int _stallTotal = 0;
+
+  static void watchStalls({Duration window = const Duration(minutes: 2)}) {
+    if (_stallTimer != null) return;
+    const tick = 50;
+    var last = _app.elapsedMilliseconds;
+    final until = last + window.inMilliseconds;
+    _stallTimer = Timer.periodic(const Duration(milliseconds: tick), (t) {
+      final now = _app.elapsedMilliseconds;
+      final late = now - last - tick;
+      last = now;
+      if (late >= 250) {
+        _stallTotal += late;
+        final line = '🧊 تجمّدت الواجهة ${late}ms عند ${(now / 1000).toStringAsFixed(1)}s — آخر خطوة بدأت: $_lastStarted';
+        debugPrint(line);
+        try {
+          ErrorLog.note(line);
+        } catch (_) {}
+      }
+      if (now > until) {
+        t.cancel();
+        try {
+          ErrorLog.note('🧊 مجموع تجمّد الواجهة في أول ${window.inSeconds}s: ${_stallTotal}ms');
+        } catch (_) {}
+      }
+    });
   }
 
   /// ملخص: الزمن الكلي وأبطأ 8 خطوات.

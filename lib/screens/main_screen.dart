@@ -99,6 +99,7 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
         } catch (e) {
           debugPrint('🔔 تنبيهات المخزون: $e');
         }
+        StartupTimer.report('بعد المطالبات والتنبيهات');
         // 💬 رسائل واتساب: القواعد التلقائية كل دقيقة (لمدير البرنامج، على الجهاز الرئيسي)
         if (!mounted) return;
         WaAutoScheduler.start(context, primarySeat: SeatService.isPrimary);
@@ -1553,8 +1554,9 @@ class _TodayStripState extends State<_TodayStrip> {
     try {
       final now = DateTime.now();
       final rs = ReportsService();
-      final today = await rs.getPeriodSummary(startDate: now, endDate: now);
-      final month = await rs.getPeriodSummary(startDate: DateTime(now.year, now.month, 1), endDate: now);
+      final today = await StartupTimer.time('اليوم بلمحة: اليوم', () => rs.getPeriodSummary(startDate: now, endDate: now));
+      final month = await StartupTimer.time('اليوم بلمحة: الشهر',
+          () => rs.getPeriodSummary(startDate: DateTime(now.year, now.month, 1), endDate: now));
       final db = await DatabaseService().database;
       var ar = 0.0;
       var n = 0;

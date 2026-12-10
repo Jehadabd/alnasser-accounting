@@ -171,6 +171,7 @@ void _promptRestartForSync([int attempt = 0]) {
 
 void main(List<String> args) async {
   StartupTimer.start(); // ⏱️ «منذ البدء» من أول سطر
+  StartupTimer.watchStalls(); // 🧊 يسجّل كل تجمّد للواجهة في أول دقيقتين (سجل الأخطاء)
   WidgetsFlutterBinding.ensureInitialized();
   // 🖥️ رقم الشاشة من برنامج ويندوز (تعدد الشاشات على الحاسبة الواحدة)
   SeatService.parseArgs(args);
@@ -688,6 +689,15 @@ class MyApp extends StatelessWidget {
           return b == null ? null : PopupScreens.route(settings, b);
         },
         initialRoute: initialRoute,
+        // 🧭 مسار البدء وحده. بدونه يعامل Flutter «/license_check» كرابط عميق فيبني «/» تحته
+        //    (الرئيسية كاملة) ثم يفتح الدخول «/main» فوقها: رئيسيتان حيّتان — نافذتا تنبيهات،
+        //    وتحميل العملاء و«اليوم بلمحة» والتنبيهات ومجدول واتساب كلها مرتين.
+        onGenerateInitialRoutes: (name) => [
+          MaterialPageRoute(
+            settings: RouteSettings(name: name),
+            builder: (_) => name == '/license' ? const LicenseScreen() : const LicenseCheckScreen(),
+          ),
+        ],
         navigatorKey: globalNavigatorKey, // ✅ مفتاح الملاح العام
         navigatorObservers: [sideNavObserver, SaveLock.newObserver(), screenUsageObserver, ErrorDialogObserver()],
         // ⌨️ اختصارات لوحة المفاتيح لكل الشاشات (F1 الكاشير، F2 قائمة، F4 المحاسبة...)
