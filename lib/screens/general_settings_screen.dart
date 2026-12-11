@@ -71,6 +71,8 @@ import '../services/smart_search/smart_search.dart' as smart_search; // 🧠 ا�
 import '../widgets/loading_dialog.dart';
 import '../owner/wa_auto/wa_auto_entry_card.dart';
 import '../wa_messages/wa_access.dart';
+import '../sales_agent/sales_agent_screen.dart';
+import '../sales_agent/sales_agent_service.dart';
 
 
 class GeneralSettingsScreen extends StatefulWidget {
@@ -96,6 +98,7 @@ class GeneralSettingsScreen extends StatefulWidget {
         t('الترخيص والأجهزة والشبكة', Icons.devices_rounded),
         if (OwnerAccess.enabled) t('ميزات المالك', Icons.workspace_premium_outlined),
         if (WaAccess.any) t('رسائل واتساب للزبائن', Icons.chat_rounded),
+        if (SalesAgentService.visible) t('الموظف الذكي للمبيعات', Icons.support_agent_rounded),
         t('الفاتورة والطباعة', Icons.receipt_long_outlined),
         t('الأسعار والأرباح', Icons.trending_up),
         t('النسخ الاحتياطي والمزامنة', Icons.cloud_sync_outlined),
@@ -1371,6 +1374,28 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
             'مطالبات تلقائية بقواعد، إرسال فوري، كشف حساب، وخادم واتساب',
             keywords: 'واتساب whatsapp تذكير مطالبة دين ديون خادم سيرفر ربط رسالة متأخر قاعدة قواعد كشف حساب pdf',
             [WaAutoEntryCard()],
+          ),
+        // 🛍️ الموظف الذكي للمبيعات: يرد على زبائن فيسبوك وإنستغرام وواتساب من السحابة
+        if (SalesAgentService.visible)
+          _SettingsSection(
+            'الموظف الذكي للمبيعات',
+            Icons.support_agent_rounded,
+            'رد آلي على فيسبوك وإنستغرام وواتساب بأسعار المواد وتوفرها، وطلبات الزبائن',
+            keywords: 'موظف ذكي مبيعات بوت رد آلي فيسبوك انستغرام إنستغرام واتساب تيك توك ماسنجر زبون طلب منشور فيديو رابط',
+            [
+              _buildSettingsCard(
+                icon: Icons.support_agent_rounded,
+                iconColor: const Color(0xFF7C3AED),
+                title: 'الموظف الذكي للمبيعات',
+                child: _buildActionTile(
+                  icon: Icons.storefront_rounded,
+                  iconColor: const Color(0xFF7C3AED),
+                  title: 'فتح الإعداد والطلبات',
+                  subtitle: 'الخادم، القنوات، روابط فيديوهات المواد، طلبات الزبائن، وتجربة المحادثة',
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SalesAgentScreen())),
+                ),
+              ),
+            ],
           ),
         _SettingsSection(
           'الفاتورة والطباعة',

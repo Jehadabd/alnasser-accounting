@@ -30,6 +30,7 @@ import '../services/auth_service.dart'; // 👤
 import '../models/app_user.dart'; // 👤 AppPermissions
 import '../services/debt_reminders.dart'; // 📅
 import '../services/owner_summary.dart'; // 📊 ملخص المالك اليومي
+import '../sales_agent/sales_agent_service.dart'; // 🛍️ الموظف الذكي للمبيعات
 import '../wa_messages/wa_scheduler.dart' show WaAutoScheduler; // 💬 قواعد رسائل واتساب التلقائية
 import '../marketing/marketing_publisher.dart'; // 📣
 import 'debt_reminders_screen.dart' show showDueRemindersDialog;
@@ -105,6 +106,8 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
         WaAutoScheduler.start(context, primarySeat: SeatService.isPrimary);
         // 📣 النشر الآلي للمنشورات المجدولة (الجهاز الرئيسي فقط؛ لا شيء ما لم يُفعَّل)
         if (SeatService.isPrimary) MarketingPublisher.start();
+        // 🛍️ الموظف الذكي: رفع ما تغيّر من المواد وسحب الطلبات كل 5 دقائق (إن فُعّل)
+        SalesAgentService.start();
         // 💽 فراغ القرص: تنبيه قبل أن يمتلئ (عند التشغيل وكل 30 دقيقة)
         if (mounted) DiskSpaceGuard.startMonitor(context);
       });

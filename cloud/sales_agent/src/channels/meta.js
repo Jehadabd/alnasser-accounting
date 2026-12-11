@@ -1,0 +1,121 @@
+// 📘 ميتا: Messenger (صفحة فيسبوك) + Instagram Direct + WhatsApp Cloud API — تطبيق ميتا واحد.
+// • التحقق من الطلب: X-Hub-Signature-256 = HMAC-SHA256(META_APP_SECRET, الجسم الخام).
+// • كل رسالة تُحوَّل إلى حدث موحّد، والإرسال حسب المنصة.
+
+import { bytesToB64, hex, timingSafeEqual } from '../util.js';
+
+const enc = new TextEncoder();
+
+export async function verifySignature(rawBody, header, appSecret) {
+  if (!appSecret || !header?.startsWith('sha256=')) return false;
+  const k = await crypto.subtle.importKey('raw', enc.encode(appSecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = hex(await crypto.subtle.sign('HMAC', k, enc.encode(rawBody)));
+  return timingSafeEqual(sig, header.slice(7));
+}
+
+/** طلب التحقق عند تسجيل الرابط في لوحة ميتا. */
+export function verifyChallenge(url, verifyToken) {
+  const q = url.searchParams;
+  if (q.get('hub.mode') === 'subscribe' && verifyToken && q.get('hub.verify_token') === verifyToken) {
+    return new Response(q.get('hub.challenge') ?? '', { status: 200 });
+  }
+  return new Response('forbidden', { status: 403 });
+}
+
+/**
+ * @typedef {object} InboundEvent
+ * @property {'facebook'|'instagram'|'whatsapp'} platform
+ * @property {string} channelId   الصفحة / حساب إنستغرام / phone_number_id
+ * @property {string} userId
+ * @property {string} [userName]
+ * @property {string} mid         معرّف الرسالة (لمنع التكرار)
+ * @property {string} text
+ * @property {string[]} urls      روابط مشاركة (منشور/ريل) إضافة للنص
+ * @property {{url?: string, waMediaId?: string}[]} images
+ * @property {boolean} [echo]     رسالة خرجت من الصفحة (رد بشري من صندوق ميتا أو ردّنا)
+ * @property {string} [echoAppId]
+ */
+
+/** @returns {InboundEvent[]} */
+export function parseWebhook(body) {
+  const out = [];
+  if (body?.object === 'page' || body?.object === 'instagram') {
+    const platform = body.object === 'page' ? 'facebook' : 'instagram';
+    for (const entry of body.entry ?? []) {
+      for (const ev of entry.messaging ?? []) {
+        const msg = ev.message;
+        if (!msg || msg.is_deleted) continue;
+        const echo = !!msg.is_echo;
+        const channelId = String(echo ? ev.sender?.id : ev.recipient?.id ?? entry.id);
+        const userId = String(echo ? ev.recipient?.id : ev.sender?.id);
+        const urls = [];
+        const images = [];
+        for (const a of msg.attachments ?? []) {
+          const u = a?.payload?.url;
+          if (!u) continue;
+          if (a.type === 'image') images.push({ url: u });
+          else urls.push(u); // share / ig_reel / reel / fallback: رابط المنشور
+        }
+        if (msg.reply_to?.story?.url) urls.push(msg.reply_to.story.url);
+        out.push({ platform, channelId, userId, mid: String(msg.mid), text: String(msg.text ?? ''), urls, images, echo, echoAppId: msg.app_id ? String(msg.app_id) : undefined });
+      }
+    }
+  } else if (body?.object === 'whatsapp_business_account') {
+    for (const entry of body.entry ?? []) {
+      for (const ch of entry.changes ?? []) {
+        const v = ch.value ?? {};
+        const channelId = String(v.metadata?.phone_number_id ?? '');
+        const names = Object.fromEntries((v.contacts ?? []).map((c) => [c.wa_id, c.profile?.name]));
+        for (const m of v.messages ?? []) {
+          const images = m.type === 'image' && m.image?.id ? [{ waMediaId: m.image.id }] : [];
+          const text = m.text?.body ?? m.image?.caption ?? m.button?.text ?? m.interactive?.button_reply?.title ?? '';
+          out.push({ platform: 'whatsapp', channelId, userId: String(m.from), userName: names[m.from], mid: String(m.id), text: String(text), urls: [], images });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** إرسال نص للزبون. يعيد true عند النجاح. */
+export async function sendText({ platform, channelId, token }, userId, text, { graph = 'v21.0', fetchFn = fetch } = {}) {
+  let url, body;
+  if (platform === 'whatsapp') {
+    url = `https://graph.facebook.com/${graph}/${channelId}/messages`;
+    body = { messaging_product: 'whatsapp', to: userId, type: 'text', text: { body: text.slice(0, 4000) } };
+  } else {
+    url = `https://graph.facebook.com/${graph}/me/messages`;
+    body = { recipient: { id: userId }, messaging_type: 'RESPONSE', message: { text: text.slice(0, 1900) } };
+  }
+  const r = await fetchFn(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  return r.ok;
+}
+
+const MAX_IMAGE = 4 * 1024 * 1024;
+
+/** يحمّل صورة الزبون إلى data: URL للنموذج (حد 4 ميغا). null عند الفشل. */
+export async function fetchImage(ref, { token, graph = 'v21.0', fetchFn = fetch }) {
+  try {
+    let url = ref.url;
+    const headers = {};
+    if (ref.waMediaId) {
+      const meta = await fetchFn(`https://graph.facebook.com/${graph}/${ref.waMediaId}`, { headers: { authorization: `Bearer ${token}` } });
+      if (!meta.ok) return null;
+      url = (await meta.json()).url;
+      headers.authorization = `Bearer ${token}`;
+    }
+    if (!url) return null;
+    const r = await fetchFn(url, { headers });
+    if (!r.ok) return null;
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength > MAX_IMAGE) return null;
+    const type = (r.headers.get('content-type') || 'image/jpeg').split(';')[0];
+    return `data:${type};base64,${bytesToB64(buf)}`;
+  } catch {
+    return null;
+  }
+}

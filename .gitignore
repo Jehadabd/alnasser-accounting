@@ -91,3 +91,7 @@ _to_delete/
 coverage/
 analyze_full.txt
 build_web_test.txt
+
+# 🛍️ cloud/sales_agent
+cloud/sales_agent/node_modules/
+cloud/sales_agent/.wrangler/

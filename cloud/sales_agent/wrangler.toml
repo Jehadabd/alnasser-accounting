@@ -1,0 +1,21 @@
+# 🛍️ الموظف الذكي للمبيعات — Cloudflare Worker
+# النشر:  npx wrangler d1 create sales_agent   ← انسخ database_id أدناه
+#         npx wrangler d1 migrations apply sales_agent --remote
+#         npx wrangler secret put META_APP_SECRET   (وكذلك META_VERIFY_TOKEN, ENC_KEY, META_APP_ID)
+#         npx wrangler deploy
+name = "alnasser-sales-agent"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sales_agent"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+# المفتاح العام لتوقيع التراخيص (ليس سراً) — نفسه في lib/services/license_v4/license_config.dart
+LICENSE_PUBLIC_KEY_HEX = "e35d89ce1ed6066e285ceab0624a19b8f42acac8eabbf29958e34ad2f8e48ec1"
+GRAPH_VERSION = "v21.0"
+# حدّ يومي لاستدعاءات نموذج الذكاء لكل محل (حماية الحصة المجانية)
+DAILY_LLM_CAP = "1500"

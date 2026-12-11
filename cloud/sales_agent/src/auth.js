@@ -1,0 +1,60 @@
+// 🔐 هوية المحل = ترخيص «الناصر» الموقَّع (Ed25519) نفسه: لا حسابات ولا كلمات مرور جديدة.
+// الترخيص «محتوى.توقيع» (base64url)، والتوقيع على نص المحتوى (كما في license_token.dart).
+// يُقبل فقط: حساب مالك، أو حساب فتح له الأدمن «الذكاء» أو «المزامنة»، أو ترخيص مزامنة كاملة.
+
+import { HttpError, b64urlToBytes, hexToBytes } from './util.js';
+
+const keyCache = new Map();
+
+async function publicKey(hexKey) {
+  let k = keyCache.get(hexKey);
+  if (!k) {
+    k = await crypto.subtle.importKey('raw', hexToBytes(hexKey), { name: 'Ed25519' }, false, ['verify']);
+    keyCache.set(hexKey, k);
+  }
+  return k;
+}
+
+/** يتحقق من الترخيص ويعيد محتواه، أو null إن كان التوقيع/الشكل غير صالح. */
+export async function verifyLicense(token, publicKeyHex) {
+  if (typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  try {
+    const ok = await crypto.subtle.verify(
+      { name: 'Ed25519' },
+      await publicKey(publicKeyHex),
+      b64urlToBytes(parts[1]),
+      new TextEncoder().encode(parts[0]),
+    );
+    if (!ok) return null;
+    return JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0])));
+  } catch {
+    return null;
+  }
+}
+
+/** هل يحق لهذا الترخيص استعمال الموظف الذكي؟ */
+export function licenseAllows(p, now = Date.now()) {
+  if (!p || typeof p !== 'object') return { ok: false, why: 'ترخيص غير صالح' };
+  if (p.app && p.app !== 'alnasser') return { ok: false, why: 'الترخيص لبرنامج آخر' };
+  if (!p.lic) return { ok: false, why: 'ترخيص بلا حساب' };
+  const until = Number(p.grc ?? p.exp ?? 0);
+  if (until && now > until) return { ok: false, why: 'انتهى الترخيص' };
+  const own = p.own === 1 || p.own === true;
+  const unl = Array.isArray(p.unl) ? p.unl.map(String) : [];
+  if (own || unl.includes('ai') || unl.includes('sync') || p.mode === 'full_sync') return { ok: true };
+  return { ok: false, why: 'الميزة متاحة لمن فُتح له «الذكاء الاصطناعي» أو «المزامنة»' };
+}
+
+/** من رأس الطلب «Authorization: License <token>» إلى معرّف المحل. */
+export async function authenticateShop(request, env) {
+  const h = request.headers.get('authorization') || '';
+  const m = /^License\s+(.+)$/i.exec(h);
+  if (!m) throw new HttpError(401, 'يلزم ترخيص البرنامج', 'no_license');
+  const payload = await verifyLicense(m[1], env.LICENSE_PUBLIC_KEY_HEX);
+  if (!payload) throw new HttpError(401, 'توقيع الترخيص غير صالح', 'bad_license');
+  const allow = licenseAllows(payload);
+  if (!allow.ok) throw new HttpError(403, allow.why, 'not_allowed');
+  return { shopId: String(payload.lic), payload };
+}

@@ -1,0 +1,166 @@
+// lib/sales_agent/sales_agent_store.dart
+//
+// 🗄️ جداول الموظف الذكي في قاعدة البرنامج (تُنشأ عند أول استعمال، ولا تمس أي جدول مالي):
+//   • product_social_links — روابط منشورات المادة (تيك توك، إنستغرام، فيسبوك).
+//   • sales_agent_pushed   — بصمة آخر نسخة رُفعت من كل مادة، لرفع ما تغيّر فقط.
+//   • sales_agent_orders   — طلبات الزبائن من السحابة: «مسودات» لا فواتير، ولا تخصم مخزوناً.
+
+import 'dart:convert';
+
+import 'package:sqflite/sqflite.dart';
+
+import 'link_key.dart';
+
+class SalesAgentStore {
+  SalesAgentStore._();
+
+  static Future<void> ensure(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS product_social_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL,
+        link_key TEXT NOT NULL UNIQUE,
+        url TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_social_links_product ON product_social_links(product_id)');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sales_agent_pushed (
+        pid INTEGER PRIMARY KEY,
+        fp TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sales_agent_orders (
+        id INTEGER PRIMARY KEY,
+        platform TEXT,
+        customer_name TEXT,
+        phone TEXT,
+        address TEXT,
+        items_json TEXT NOT NULL,
+        note TEXT,
+        created_at TEXT,
+        status TEXT NOT NULL DEFAULT 'new'
+      )''');
+  }
+
+  // ───────────────────────── الروابط ─────────────────────────
+
+  /// يضيف رابطاً لمادة. يعيد رسالة خطأ عربية، أو null عند النجاح.
+  static Future<String?> addLink(DatabaseExecutor db, int productId, String url, {String? resolvedKey}) async {
+    final key = resolvedKey ?? linkKeyOf(url);
+    if (key == null || key.startsWith('facebookshare:')) return 'رابط غير معروف: الصق رابط فيديو أو منشور من تيك توك أو إنستغرام أو فيسبوك';
+    await ensure(db);
+    final other = await db.query('product_social_links', where: 'link_key = ?', whereArgs: [key], limit: 1);
+    if (other.isNotEmpty && other.first['product_id'] != productId) return 'هذا المنشور مربوط بمادة أخرى';
+    await db.rawInsert(
+        'INSERT OR REPLACE INTO product_social_links (product_id, link_key, url, created_at) VALUES (?, ?, ?, ?)',
+        [productId, key, url.trim(), DateTime.now().toIso8601String()]);
+    return null;
+  }
+
+  static Future<void> removeLink(DatabaseExecutor db, int id) async {
+    await ensure(db);
+    await db.delete('product_social_links', where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<List<Map<String, Object?>>> links(DatabaseExecutor db) async {
+    await ensure(db);
+    return db.rawQuery('''
+      SELECT l.*, p.name AS product_name FROM product_social_links l
+      LEFT JOIN products p ON p.id = l.product_id ORDER BY l.id DESC''');
+  }
+
+  // ───────────────────────── الكاتالوج ─────────────────────────
+
+  /// المواد كما تُرفع: الاسم، الوحدة، سعر المفرد (سعر 1)، سعر الجملة (سعر 2)، الكمية، القسم، الباركود.
+  static Future<List<Map<String, Object?>>> currentCatalog(DatabaseExecutor db) async {
+    final rows = await db.rawQuery('''
+      SELECT p.id, p.name, p.unit,
+             CASE WHEN COALESCE(p.price1, 0) > 0 THEN p.price1 ELSE p.unit_price END AS retail,
+             p.price2 AS wholesale, p.stock_quantity AS qty, c.name AS category, p.barcode
+      FROM products p LEFT JOIN categories c ON c.id = p.category_id
+      WHERE COALESCE(p.is_deleted, 0) = 0 AND TRIM(COALESCE(p.name, '')) <> ''
+      ORDER BY p.id''');
+    return [for (final r in rows) Map<String, Object?>.from(r)];
+  }
+
+  /// بصمة مادة: تتغير بتغيّر أي حقل يُرفع.
+  static String fingerprint(Map<String, Object?> p) =>
+      jsonEncode([p['name'], p['unit'], p['retail'], p['wholesale'], p['qty'], p['category'], p['barcode']]);
+
+  /// ما تغيّر منذ آخر رفع: مواد جديدة/معدّلة، ومعرّفات حُذفت.
+  static ({List<Map<String, Object?>> changed, List<int> deleted, Map<int, String> fps}) diff(
+      List<Map<String, Object?>> current, Map<int, String> pushed) {
+    final changed = <Map<String, Object?>>[];
+    final fps = <int, String>{};
+    final seen = <int>{};
+    for (final p in current) {
+      final id = (p['id'] as num).toInt();
+      seen.add(id);
+      final fp = fingerprint(p);
+      fps[id] = fp;
+      if (pushed[id] != fp) changed.add(p);
+    }
+    final deleted = [for (final id in pushed.keys) if (!seen.contains(id)) id];
+    return (changed: changed, deleted: deleted, fps: fps);
+  }
+
+  static Future<Map<int, String>> pushedFingerprints(DatabaseExecutor db) async {
+    await ensure(db);
+    final r = await db.query('sales_agent_pushed');
+    return {for (final x in r) (x['pid'] as num).toInt(): '${x['fp']}'};
+  }
+
+  /// بعد نجاح الرفع: تُحفظ بصمات ما رُفع ويُنسى ما حُذف.
+  static Future<void> markPushed(DatabaseExecutor db, Map<int, String> fps, List<int> deleted, {bool full = false}) async {
+    await ensure(db);
+    final b = db.batch();
+    if (full) b.delete('sales_agent_pushed');
+    for (final id in deleted) {
+      b.delete('sales_agent_pushed', where: 'pid = ?', whereArgs: [id]);
+    }
+    fps.forEach((id, fp) => b.rawInsert('INSERT OR REPLACE INTO sales_agent_pushed (pid, fp) VALUES (?, ?)', [id, fp]));
+    await b.commit(noResult: true);
+  }
+
+  static Future<void> resetPushed(DatabaseExecutor db) async {
+    await ensure(db);
+    await db.delete('sales_agent_pushed');
+  }
+
+  // ───────────────────────── الطلبات ─────────────────────────
+
+  static Future<int> lastOrderId(DatabaseExecutor db) async {
+    await ensure(db);
+    final r = await db.rawQuery('SELECT COALESCE(MAX(id), 0) AS m FROM sales_agent_orders');
+    return (r.first['m'] as num).toInt();
+  }
+
+  static Future<void> saveOrders(DatabaseExecutor db, List<Map<String, dynamic>> orders) async {
+    await ensure(db);
+    for (final o in orders) {
+      await db.rawInsert('''
+        INSERT OR IGNORE INTO sales_agent_orders (id, platform, customer_name, phone, address, items_json, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', [
+        o['id'], o['platform'], o['customer_name'], o['phone'], o['address'],
+        jsonEncode(o['items'] ?? const []), o['note'], o['created_at'],
+      ]);
+    }
+  }
+
+  static Future<List<Map<String, Object?>>> orders(DatabaseExecutor db, {bool openOnly = true}) async {
+    await ensure(db);
+    return db.query('sales_agent_orders', where: openOnly ? "status = 'new'" : null, orderBy: 'id DESC', limit: 200);
+  }
+
+  static Future<void> setOrderStatus(DatabaseExecutor db, int id, String status) async {
+    await ensure(db);
+    await db.update('sales_agent_orders', {'status': status}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<int> openOrdersCount(DatabaseExecutor db) async {
+    await ensure(db);
+    final r = await db.rawQuery("SELECT COUNT(*) AS n FROM sales_agent_orders WHERE status = 'new'");
+    return (r.first['n'] as num).toInt();
+  }
+}

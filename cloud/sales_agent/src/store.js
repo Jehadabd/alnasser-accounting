@@ -1,0 +1,349 @@
+// 🗄️ الوصول إلى قاعدة D1 — كل SQL في مكان واحد، وكل استعلام مقيّد بـ shop_id.
+
+import { decryptJson, decryptText, encryptJson, encryptText } from './secrets.js';
+import { ftsQuery, normalizeArabic, nowIso } from './util.js';
+
+const MAX_BATCH = 90; // D1: أقل من 100 عبارة في الدفعة الواحدة
+
+export class Store {
+  /** @param {any} db D1Database  @param {string} encKey */
+  constructor(db, encKey) {
+    this.db = db;
+    this.encKey = encKey;
+  }
+
+  async _batch(stmts) {
+    for (let i = 0; i < stmts.length; i += MAX_BATCH) await this.db.batch(stmts.slice(i, i + MAX_BATCH));
+  }
+
+  // ───────────────────────── المحل ─────────────────────────
+
+  async ensureShop(shopId) {
+    const t = nowIso();
+    await this.db
+      .prepare('INSERT INTO shops (id, created_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING')
+      .bind(shopId, t, t)
+      .run();
+  }
+
+  async getShop(shopId) {
+    const r = await this.db.prepare('SELECT * FROM shops WHERE id = ?').bind(shopId).first();
+    if (!r) return null;
+    return {
+      id: r.id,
+      settings: safeJson(r.settings_json),
+      catalogSyncedAt: r.catalog_synced_at,
+      hasSecrets: !!r.secrets_enc,
+      _secretsEnc: r.secrets_enc,
+    };
+  }
+
+  async shopSecrets(shop) {
+    return shop?._secretsEnc ? decryptJson(shop._secretsEnc, this.encKey) : {};
+  }
+
+  /** يدمج الإعدادات (بلا أسرار) و/أو الأسرار. الأسرار غير المذكورة تبقى كما هي. */
+  async updateShop(shopId, { settings, secrets }) {
+    const shop = await this.getShop(shopId);
+    const s = { ...(shop?.settings ?? {}), ...(settings ?? {}) };
+    let enc = shop?._secretsEnc ?? null;
+    if (secrets) enc = await encryptJson({ ...(await this.shopSecrets(shop)), ...secrets }, this.encKey);
+    await this.db
+      .prepare('UPDATE shops SET settings_json = ?, secrets_enc = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(s), enc, nowIso(), shopId)
+      .run();
+  }
+
+  /** عدّاد يومي لاستدعاءات النموذج. يعيد false إن تجاوز المحل حدّه اليوم. */
+  async takeLlmQuota(shopId, cap) {
+    const day = nowIso().slice(0, 10);
+    const r = await this.db
+      .prepare(
+        `UPDATE shops SET llm_calls = CASE WHEN llm_day = ?1 THEN llm_calls + 1 ELSE 1 END, llm_day = ?1
+         WHERE id = ?2 AND (llm_day IS NOT ?1 OR llm_calls < ?3) RETURNING llm_calls`,
+      )
+      .bind(day, shopId, cap)
+      .first();
+    return !!r;
+  }
+
+  // ───────────────────────── القنوات ─────────────────────────
+
+  async putChannel(shopId, { platform, externalId, token, label }) {
+    const owner = await this.db
+      .prepare('SELECT shop_id FROM channels WHERE platform = ? AND external_id = ?')
+      .bind(platform, externalId)
+      .first();
+    if (owner && owner.shop_id !== shopId) return { ok: false, why: 'هذه القناة مربوطة بمحل آخر' };
+    await this.db
+      .prepare(
+        `INSERT INTO channels (platform, external_id, shop_id, token_enc, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(platform, external_id) DO UPDATE SET token_enc = excluded.token_enc, label = excluded.label`,
+      )
+      .bind(platform, externalId, shopId, await encryptText(token, this.encKey), label ?? null, nowIso())
+      .run();
+    return { ok: true };
+  }
+
+  async deleteChannel(shopId, platform, externalId) {
+    await this.db
+      .prepare('DELETE FROM channels WHERE shop_id = ? AND platform = ? AND external_id = ?')
+      .bind(shopId, platform, externalId)
+      .run();
+  }
+
+  async listChannels(shopId) {
+    const { results } = await this.db
+      .prepare('SELECT platform, external_id, label, created_at FROM channels WHERE shop_id = ? ORDER BY platform')
+      .bind(shopId)
+      .all();
+    return results;
+  }
+
+  /** القناة التي وصلت إليها الرسالة → المحل ورمزها. */
+  async channelFor(platform, externalId) {
+    const r = await this.db
+      .prepare('SELECT * FROM channels WHERE platform = ? AND external_id = ?')
+      .bind(platform, String(externalId))
+      .first();
+    if (!r) return null;
+    return { shopId: r.shop_id, platform, externalId: r.external_id, token: await decryptText(r.token_enc, this.encKey) };
+  }
+
+  // ───────────────────────── الكاتالوج ─────────────────────────
+
+  /**
+   * يحدّث المواد والروابط. [full] = هذه كل المواد: ما ليس فيها يُحذف (مزامنة أولى/إصلاح).
+   * @param {{products?: any[], deleted?: number[], links?: any[], full?: boolean}} p
+   */
+  async syncCatalog(shopId, { products = [], deleted = [], links = [], full = false }) {
+    const t = nowIso();
+    const stmts = [];
+    if (full) {
+      stmts.push(this.db.prepare('DELETE FROM products_fts WHERE shop_id = ?').bind(shopId));
+      stmts.push(this.db.prepare('DELETE FROM products WHERE shop_id = ?').bind(shopId));
+      stmts.push(this.db.prepare('DELETE FROM product_links WHERE shop_id = ?').bind(shopId));
+    }
+    for (const pid of deleted) {
+      stmts.push(
+        this.db
+          .prepare('DELETE FROM products_fts WHERE rowid = (SELECT rowid FROM products WHERE shop_id = ? AND pid = ?)')
+          .bind(shopId, pid),
+      );
+      stmts.push(this.db.prepare('DELETE FROM products WHERE shop_id = ? AND pid = ?').bind(shopId, pid));
+      stmts.push(this.db.prepare('DELETE FROM product_links WHERE shop_id = ? AND pid = ?').bind(shopId, pid));
+    }
+    for (const p of products) {
+      const pid = Number(p.id);
+      if (!Number.isInteger(pid) || !String(p.name ?? '').trim()) continue;
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT INTO products (shop_id, pid, name, unit, retail, wholesale, qty, category, barcode, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(shop_id, pid) DO UPDATE SET name = excluded.name, unit = excluded.unit,
+               retail = excluded.retail, wholesale = excluded.wholesale, qty = excluded.qty,
+               category = excluded.category, barcode = excluded.barcode, updated_at = excluded.updated_at`,
+          )
+          .bind(shopId, pid, String(p.name).trim(), p.unit ?? null, num(p.retail), num(p.wholesale), num(p.qty),
+            p.category ?? null, p.barcode ?? null, t),
+      );
+      stmts.push(
+        this.db
+          .prepare('DELETE FROM products_fts WHERE rowid = (SELECT rowid FROM products WHERE shop_id = ? AND pid = ?)')
+          .bind(shopId, pid),
+      );
+      stmts.push(
+        this.db
+          .prepare(
+            'INSERT INTO products_fts (rowid, norm, shop_id, pid) SELECT rowid, ?, ?, ? FROM products WHERE shop_id = ? AND pid = ?',
+          )
+          .bind(normalizeArabic(`${p.name} ${p.category ?? ''} ${p.barcode ?? ''} ${p.aliases ?? ''}`), shopId, pid, shopId, pid),
+      );
+    }
+    for (const l of links) {
+      if (!l.key || !Number.isInteger(Number(l.pid))) continue;
+      stmts.push(
+        l.remove
+          ? this.db.prepare('DELETE FROM product_links WHERE shop_id = ? AND link_key = ?').bind(shopId, l.key)
+          : this.db
+              .prepare(
+                `INSERT INTO product_links (shop_id, link_key, pid, url) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(shop_id, link_key) DO UPDATE SET pid = excluded.pid, url = excluded.url`,
+              )
+              .bind(shopId, l.key, Number(l.pid), l.url ?? null),
+      );
+    }
+    stmts.push(this.db.prepare('UPDATE shops SET catalog_synced_at = ? WHERE id = ?').bind(t, shopId));
+    await this._batch(stmts);
+  }
+
+  async catalogCounts(shopId) {
+    const a = await this.db.prepare('SELECT COUNT(*) AS n FROM products WHERE shop_id = ?').bind(shopId).first();
+    const b = await this.db.prepare('SELECT COUNT(*) AS n FROM product_links WHERE shop_id = ?').bind(shopId).first();
+    return { products: a?.n ?? 0, links: b?.n ?? 0 };
+  }
+
+  /** بحث بالاسم: كل الكلمات أولاً، ثم أيٌّ منها إن لم يُعثر على شيء. */
+  async searchProducts(shopId, text, limit = 6) {
+    for (const any of [false, true]) {
+      const q = ftsQuery(text, { any });
+      if (!q) return [];
+      const { results } = await this.db
+        .prepare(
+          `SELECT p.* FROM products_fts f JOIN products p ON p.rowid = f.rowid
+           WHERE products_fts MATCH ? AND f.shop_id = ? ORDER BY bm25(products_fts) LIMIT ?`,
+        )
+        .bind(q, shopId, limit)
+        .all();
+      if (results.length) return results;
+    }
+    return [];
+  }
+
+  async getProduct(shopId, pid) {
+    return this.db.prepare('SELECT * FROM products WHERE shop_id = ? AND pid = ?').bind(shopId, Number(pid)).first();
+  }
+
+  async productByLink(shopId, key) {
+    return this.db
+      .prepare('SELECT p.* FROM product_links l JOIN products p ON p.shop_id = l.shop_id AND p.pid = l.pid WHERE l.shop_id = ? AND l.link_key = ?')
+      .bind(shopId, key)
+      .first();
+  }
+
+  // ───────────────────────── المحادثات والذاكرة ─────────────────────────
+
+  /** أول مرة: تُنشأ. يعيد المحادثة بعد تسجيل الرسالة الواردة. */
+  async recordInbound({ shopId, platform, channelId, userId, userName, text }) {
+    const id = `${shopId}|${platform}|${userId}`;
+    const t = nowIso();
+    await this.db
+      .prepare(
+        `INSERT INTO conversations (id, shop_id, platform, channel_id, user_id, user_name, created_at, last_in_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET last_in_at = excluded.last_in_at, channel_id = excluded.channel_id,
+           user_name = COALESCE(excluded.user_name, conversations.user_name)`,
+      )
+      .bind(id, shopId, platform, String(channelId), String(userId), userName ?? null, t, t)
+      .run();
+    const m = await this.db
+      .prepare('INSERT INTO messages (conv_id, role, content, created_at) VALUES (?, ?, ?, ?) RETURNING id')
+      .bind(id, 'user', text, t)
+      .first();
+    await this.db.prepare('UPDATE conversations SET latest_in = ? WHERE id = ?').bind(m.id, id).run();
+    return { convId: id, messageId: m.id };
+  }
+
+  async getConversation(convId) {
+    const r = await this.db.prepare('SELECT * FROM conversations WHERE id = ?').bind(convId).first();
+    if (!r) return null;
+    return { ...r, facts: safeJson(r.facts_json) };
+  }
+
+  async addMessage(convId, role, content) {
+    await this.db
+      .prepare('INSERT INTO messages (conv_id, role, content, created_at) VALUES (?, ?, ?, ?)')
+      .bind(convId, role, content, nowIso())
+      .run();
+    if (role !== 'user') await this.db.prepare('UPDATE conversations SET last_out_at = ? WHERE id = ?').bind(nowIso(), convId).run();
+  }
+
+  /** آخر [n] رسالة بترتيب زمني. */
+  async recentMessages(convId, n) {
+    const { results } = await this.db
+      .prepare('SELECT id, role, content FROM messages WHERE conv_id = ? ORDER BY id DESC LIMIT ?')
+      .bind(convId, n)
+      .all();
+    return results.reverse();
+  }
+
+  async countMessages(convId) {
+    const r = await this.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conv_id = ?').bind(convId).first();
+    return r?.n ?? 0;
+  }
+
+  /** يضع الملخص الجديد ويحذف الرسائل التي دخلت فيه (حتى [uptoId]). */
+  async compact(convId, summary, uptoId) {
+    await this._batch([
+      this.db.prepare('UPDATE conversations SET summary = ? WHERE id = ?').bind(summary, convId),
+      this.db.prepare('DELETE FROM messages WHERE conv_id = ? AND id <= ?').bind(convId, uptoId),
+    ]);
+  }
+
+  async mergeFacts(convId, facts) {
+    const c = await this.getConversation(convId);
+    const merged = { ...(c?.facts ?? {}) };
+    for (const [k, v] of Object.entries(facts ?? {})) if (v != null && String(v).trim()) merged[k] = String(v).trim().slice(0, 200);
+    await this.db.prepare('UPDATE conversations SET facts_json = ? WHERE id = ?').bind(JSON.stringify(merged), convId).run();
+    return merged;
+  }
+
+  async setState(convId, state, untilIso = null) {
+    await this.db.prepare('UPDATE conversations SET state = ?, state_until = ? WHERE id = ?').bind(state, untilIso, convId).run();
+  }
+
+  async listConversations(shopId, { state, limit = 50 } = {}) {
+    const { results } = await this.db
+      .prepare(
+        `SELECT id, platform, user_name, state, state_until, last_in_at, last_out_at, summary FROM conversations
+         WHERE shop_id = ? ${state ? 'AND state = ?' : ''} ORDER BY last_in_at DESC LIMIT ?`,
+      )
+      .bind(...(state ? [shopId, state, limit] : [shopId, limit]))
+      .all();
+    return results;
+  }
+
+  // ───────────────────────── منع التكرار ─────────────────────────
+
+  /** true أول مرة فقط لهذا المفتاح. */
+  async claimMessage(key) {
+    const r = await this.db
+      .prepare('INSERT INTO processed (msg_key, at) VALUES (?, ?) ON CONFLICT(msg_key) DO NOTHING RETURNING msg_key')
+      .bind(key, Date.now())
+      .first();
+    return !!r;
+  }
+
+  async pruneProcessed(olderThanMs) {
+    await this.db.prepare('DELETE FROM processed WHERE at < ?').bind(Date.now() - olderThanMs).run();
+  }
+
+  // ───────────────────────── الطلبات ─────────────────────────
+
+  async createOrder({ shopId, convId, platform, customerName, phone, address, items, note }) {
+    const r = await this.db
+      .prepare(
+        `INSERT INTO orders (shop_id, conv_id, platform, customer_name, phone, address, items_json, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .bind(shopId, convId, platform, customerName ?? null, phone ?? null, address ?? null, JSON.stringify(items), note ?? null, nowIso())
+      .first();
+    return r.id;
+  }
+
+  async listOrders(shopId, afterId = 0, limit = 100) {
+    const { results } = await this.db
+      .prepare('SELECT * FROM orders WHERE shop_id = ? AND id > ? ORDER BY id LIMIT ?')
+      .bind(shopId, afterId, limit)
+      .all();
+    return results.map((o) => ({ ...o, items: safeJson(o.items_json, []), items_json: undefined }));
+  }
+
+  async ackOrders(shopId, ids) {
+    await this._batch(ids.map((id) => this.db.prepare("UPDATE orders SET status = 'pulled' WHERE shop_id = ? AND id = ?").bind(shopId, id)));
+  }
+}
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function safeJson(s, fallback = {}) {
+  try {
+    return s ? JSON.parse(s) : fallback;
+  } catch {
+    return fallback;
+  }
+}

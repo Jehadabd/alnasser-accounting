@@ -1,0 +1,95 @@
+// lib/sales_agent/sales_agent_client.dart
+//
+// ☁️ عميل خادم «الموظف الذكي» (cloud/sales_agent). الهوية = ترخيص البرنامج الموقَّع نفسه
+// (Authorization: License <token>)؛ الخادم يقبل فقط من فُتح له الذكاء أو المزامنة.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+class SalesAgentException implements Exception {
+  SalesAgentException(this.message, [this.status]);
+  final String message;
+  final int? status;
+  @override
+  String toString() => message;
+}
+
+class SalesAgentClient {
+  SalesAgentClient(this.baseUrl, this.licenseToken, {http.Client? client}) : _http = client ?? http.Client();
+
+  final String baseUrl;
+  final String licenseToken;
+  final http.Client _http;
+
+  Uri _u(String path, [Map<String, String>? q]) =>
+      Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/api/v1$path').replace(queryParameters: q);
+
+  Future<Map<String, dynamic>> _send(String method, String path, {Object? body, Map<String, String>? query}) async {
+    final req = http.Request(method, _u(path, query))
+      ..headers['authorization'] = 'License $licenseToken'
+      ..headers['content-type'] = 'application/json';
+    if (body != null) req.body = jsonEncode(body);
+    late http.Response r;
+    try {
+      r = await http.Response.fromStream(await _http.send(req).timeout(const Duration(seconds: 40)));
+    } on TimeoutException {
+      throw SalesAgentException('انتهت مهلة الاتصال بخادم الموظف الذكي');
+    } catch (e) {
+      throw SalesAgentException('تعذّر الاتصال بخادم الموظف الذكي: $e');
+    }
+    Map<String, dynamic> j = const {};
+    try {
+      final d = jsonDecode(utf8.decode(r.bodyBytes));
+      if (d is Map<String, dynamic>) j = d;
+    } catch (_) {}
+    if (r.statusCode >= 400) throw SalesAgentException('${j['message'] ?? 'خطأ ${r.statusCode}'}', r.statusCode);
+    return j;
+  }
+
+  Future<Map<String, dynamic>> status() => _send('GET', '/status');
+
+  Future<void> putSettings({Map<String, Object?>? settings, Map<String, Object?>? ai, Map<String, String>? telegram}) =>
+      _send('PUT', '/settings', body: {
+        if (settings != null) 'settings': settings,
+        if (ai != null) 'ai': ai,
+        if (telegram != null) 'telegram': telegram,
+      });
+
+  Future<void> putChannel({required String platform, required String externalId, required String token, String label = ''}) =>
+      _send('PUT', '/channels', body: {'platform': platform, 'externalId': externalId, 'token': token, 'label': label});
+
+  Future<void> deleteChannel(String platform, String externalId) =>
+      _send('DELETE', '/channels', query: {'platform': platform, 'externalId': externalId});
+
+  Future<Map<String, dynamic>> putCatalog({
+    List<Map<String, Object?>> products = const [],
+    List<int> deleted = const [],
+    List<Map<String, Object?>> links = const [],
+    bool full = false,
+  }) =>
+      _send('PUT', '/catalog', body: {'products': products, 'deleted': deleted, 'links': links, 'full': full});
+
+  Future<List<Map<String, dynamic>>> orders({int after = 0}) async {
+    final j = await _send('GET', '/orders', query: {'after': '$after'});
+    return [for (final o in (j['orders'] as List? ?? const [])) Map<String, dynamic>.from(o as Map)];
+  }
+
+  Future<void> ackOrders(List<int> ids) => _send('POST', '/orders/ack', body: {'ids': ids});
+
+  Future<List<Map<String, dynamic>>> conversations({String? state}) async {
+    final j = await _send('GET', '/conversations', query: {if (state != null) 'state': state});
+    return [for (final c in (j['conversations'] as List? ?? const [])) Map<String, dynamic>.from(c as Map)];
+  }
+
+  Future<void> setConversationState(String id, String state) =>
+      _send('POST', '/conversations/state', body: {'id': id, 'state': state});
+
+  Future<String> testChat(String text, {bool reset = false}) async {
+    final j = await _send('POST', '/test-chat', body: {'text': text, 'reset': reset});
+    return '${j['reply'] ?? ''}';
+  }
+
+  void close() => _http.close();
+}
