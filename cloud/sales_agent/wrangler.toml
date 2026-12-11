@@ -6,11 +6,13 @@
 name = "alnasser-sales-agent"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
 
 [[d1_databases]]
 binding = "DB"
 database_name = "sales_agent"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "5dc9603b-2f3e-4e27-8f75-bce2eda85db1"
 migrations_dir = "migrations"
 
 [vars]

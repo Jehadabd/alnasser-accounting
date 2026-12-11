@@ -6,7 +6,8 @@ import { b64urlToBytes, bytesToB64, hexToBytes } from './util.js';
 
 const cache = new Map();
 
-async function key(hexKey) {
+async function key(rawKey) {
+  const hexKey = String(rawKey ?? '').trim();
   if (!/^[0-9a-f]{64}$/i.test(hexKey || '')) throw new Error('ENC_KEY must be 64 hex chars');
   let k = cache.get(hexKey);
   if (!k) {
