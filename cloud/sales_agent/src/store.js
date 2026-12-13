@@ -719,6 +719,16 @@ export class Store {
     return r.id;
   }
 
+  /** طلبات المحادثة المفتوحة (تحجز كمية) خلال مدة الحجز. */
+  async openOrdersOf(convId, days = RESERVE_DAYS) {
+    const since = new Date(Date.now() - days * 86400e3).toISOString();
+    const r = await this.db
+      .prepare("SELECT COUNT(*) AS n FROM orders WHERE conv_id = ? AND status IN ('new', 'pulled') AND created_at > ?")
+      .bind(convId, since)
+      .first();
+    return Number(r?.n ?? 0);
+  }
+
   /** وقت آخر طلب في المحادثة (لمنع تسجيل الطلب نفسه مرتين). */
   async lastOrderAt(convId) {
     const r = await this.db.prepare('SELECT MAX(created_at) AS t FROM orders WHERE conv_id = ?').bind(convId).first();
@@ -791,7 +801,8 @@ export class Store {
   }
 
   async ackOrders(shopId, ids) {
-    await this._batch(ids.map((id) => this.db.prepare("UPDATE orders SET status = 'pulled' WHERE shop_id = ? AND id = ?").bind(shopId, id)));
+    // تأكيد الاستلام لا يعيد فتح طلب أُغلق (إعادة إرسال متأخرة بعد الفاتورة أو الرفض)
+    await this._batch(ids.map((id) => this.db.prepare("UPDATE orders SET status = 'pulled' WHERE shop_id = ? AND id = ? AND status = 'new'").bind(shopId, id)));
   }
 
   // ───────────────────────── التعليقات ─────────────────────────

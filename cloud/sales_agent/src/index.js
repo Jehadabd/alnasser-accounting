@@ -34,14 +34,14 @@ export function makeHandler({ fetchFn } = {}) {
       const url = new URL(request.url);
       const store = new Store(env.DB, env.ENC_KEY);
       store.onChange = hubNotifier(env);
-      const deps = { store, env, fetchFn: fetchFn ?? fetch };
+      // كل عدّاد استهلاك يُكتب بعد التحقق من صاحب الطلب: الطلبات المزيفة لا تكتب في القاعدة
+      const deps = { store, env, fetchFn: fetchFn ?? fetch, waitUntil: (p) => ctx?.waitUntil?.(p) };
       try {
         if (url.pathname === '/health') return json({ ok: true });
         const legal = legalPage(request, url);
         if (legal) return legal;
 
         if (url.pathname === '/webhooks/meta') {
-          if (request.method === 'POST') ctx.waitUntil(store.bumpUsage('webhook'));
           const app = await metaAppOf(env);
           return await metaWebhook(request, ctx, { ...deps, hookAppId: app?.appId }, await webhookAuthOf(env));
         }
@@ -49,7 +49,6 @@ export function makeHandler({ fetchFn } = {}) {
         if (hook) {
           const app = await store.metaAppByHook(hook[1]);
           if (!app) return new Response('not found', { status: 404 });
-          if (request.method === 'POST') ctx.waitUntil(store.bumpUsage('webhook'));
           return await metaWebhook(request, ctx, { ...deps, hookShopId: app.shopId, hookAppId: app.appId }, {
             secret: app.appSecret,
             verifyToken: app.verifyToken,
@@ -57,11 +56,9 @@ export function makeHandler({ fetchFn } = {}) {
         }
 
         if (url.pathname.startsWith('/oauth/meta/')) {
-          ctx.waitUntil(store.bumpUsage('oauth'));
           return await handleOauth(request, url, deps);
         }
         if (url.pathname.startsWith('/api/v1/')) {
-          ctx.waitUntil(store.bumpUsage('api'));
           return await handleApi(request, url, deps);
         }
         return json({ error: 'not_found' }, 404);
@@ -83,6 +80,7 @@ async function metaWebhook(request, ctx, deps, { secret, verifyToken }) {
   if (!(await verifySignature(raw, request.headers.get('x-hub-signature-256'), secret))) {
     return new Response('bad signature', { status: 401 });
   }
+  ctx.waitUntil(deps.store.bumpUsage('webhook'));
   let events = [];
   let comments = [];
   try {

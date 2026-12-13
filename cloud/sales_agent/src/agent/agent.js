@@ -20,7 +20,9 @@ const MAX_TOOL_ROUNDS = 5;
 export function systemPrompt(settings = {}, learned = {}) {
   const shop = settings.shopName || 'المحل';
   const info = [
+    settings.about && `نشاط المحل: ${settings.about}`,
     settings.address && `العنوان: ${settings.address}`,
+    settings.phones && `هاتف المحل: ${settings.phones}`,
     settings.hours && `أوقات الدوام: ${settings.hours}`,
     settings.delivery && `التوصيل: ${settings.delivery}`,
     settings.payment && `طريقة الدفع: ${settings.payment}`,

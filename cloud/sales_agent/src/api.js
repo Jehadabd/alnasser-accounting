@@ -18,7 +18,7 @@ const MAX_BODY = 2 * 1024 * 1024;
 
 /** الإعدادات المسموح بها (لا يُخزَّن غيرها) وأنواعها. */
 const SETTINGS = {
-  shopName: 'str', address: 'str', hours: 'str', delivery: 'str', payment: 'str', extra: 'str', dialect: 'str',
+  shopName: 'str', about: 'str', address: 'str', phones: 'str', hours: 'str', delivery: 'str', payment: 'str', extra: 'str', dialect: 'str',
   paused: 'bool', showQty: 'bool', lowStock: 'num', stockMode: 'stock', availMonths: 'num', suggestRelated: 'bool', handoffHours: 'num', dailyCap: 'num', debounceMs: 'num',
   comments: 'mode', commentsPerHour: 'num',
 };
@@ -60,6 +60,8 @@ export async function handleApi(request, url, deps) {
   const { store } = deps;
   const who = await authenticateShop(request, deps.env);
   const { shopId } = who;
+  // العدّاد بعد التحقق: طلب بلا ترخيص صالح لا يكتب في القاعدة (لا يُستنزف حد الكتابة اليومي)
+  deps.waitUntil?.(store.bumpUsage('api'));
   await store.ensureShop(shopId);
   // نهاية الترخيص تُحفظ ليتوقف الرد على الزبائن تلقائياً حين تنتهي (الويب هوك لا يحمل ترخيصاً)
   await store.noteLicense(shopId, licenseUntil(who.payload)).catch(() => {});

@@ -26,6 +26,7 @@ import '../services/seat_service.dart';
 import '../services/smart_search/smart_search_db.dart';
 import '../services/sync_perks.dart';
 import '../owner/owner_access.dart';
+import 'company_info.dart';
 import 'order_matcher.dart';
 import 'sales_agent_client.dart';
 import 'sales_agent_store.dart';
@@ -119,6 +120,12 @@ class SalesAgentService {
         await SalesAgentStore.markPushed(db, sent, first ? d.deleted : const [], full: first && full);
         first = false;
       }
+      // 🏢 معلومات الشركة من الإعدادات هي تعريف المحل عند الموظف: تُرسل حين تتغير فقط
+      try {
+        await pushCompanyInfo(c);
+      } catch (e) {
+        debugPrint('🛍️ معلومات الشركة: $e');
+      }
       // فواتير كُتبت يدوياً لطلبات مفتوحة: تُربط بها حين تكون المطابقة مؤكدة (الزبون والمواد)
       var linked = 0;
       try {
@@ -155,6 +162,27 @@ class SalesAgentService {
       }
     }
     return n;
+  }
+
+  /// يرسل معلومات الشركة (الاسم، العنوان، الهواتف، النشاط) إن تغيّرت منذ آخر إرسال، أو دائماً مع [force].
+  static Future<bool> pushCompanyInfo(SalesAgentClient c, {bool force = false}) async {
+    final info = await CompanyInfo.read();
+    if (info.isEmpty) return false;
+    if (!force && !await CompanyInfo.changedSinceLastPush(info)) return false;
+    await c.putSettings(settings: info.toSettings());
+    await CompanyInfo.markPushed(info);
+    return true;
+  }
+
+  /// بعد حفظ أي فاتورة: إن كانت هناك طلبات مفتوحة نزامن بعد ثوانٍ، فتُربط الفاتورة اليدوية بطلبها
+  /// ويُفك حجزه فوراً بدل انتظار الدورة القادمة (5 دقائق). لا يرمي ولا يؤخر الحفظ.
+  static void afterInvoiceSaved() {
+    try {
+      if (!SeatService.isPrimary || openOrders.value <= 0) return;
+      syncSoon();
+    } catch (e) {
+      debugPrint('🛍️ بعد حفظ الفاتورة: $e');
+    }
   }
 
   /// مزامنة قريبة بعد حفظ فاتورة طلب أو رفضه (على الجهاز الرئيسي)، حتى لا يبقى الحجز حتى الدورة القادمة.

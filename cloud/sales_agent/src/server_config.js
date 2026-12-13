@@ -83,10 +83,12 @@ export async function webhookAuthOf(env) {
 
 const isOwnerLicense = (p) => p?.own === 1 || p?.own === true;
 
+const ownerAllowList = (env) => String(env.OWNER_LIC ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+
 /** يرمي 403 ما لم يكن الطالب هو مالك هذا الخادم. */
 export function assertServerOwner({ shopId, payload }, env, cfg) {
   if (!isOwnerLicense(payload)) throw new HttpError(403, 'هذه الشاشة لحساب المالك فقط', 'not_owner');
-  const allow = String(env.OWNER_LIC ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const allow = ownerAllowList(env);
   if (allow.length && !allow.includes(shopId)) throw new HttpError(403, 'هذا الخادم مسجّل لحساب مالك آخر', 'not_owner');
   if (!allow.length && cfg?.ownerShop && cfg.ownerShop !== shopId) throw new HttpError(403, 'هذا الخادم مسجّل لحساب مالك آخر', 'not_owner');
 }
@@ -148,6 +150,13 @@ export async function handleOwner(request, url, route, who, deps) {
   const { store, env } = deps;
   let cfg = (await store.getServerConfig('meta')) ?? {};
   assertServerOwner(who, env, cfg);
+  // أول مالك يفتح أي جزء من الشاشة يُسجَّل صاحباً للخادم فوراً (لا عند الحفظ فقط):
+  // وإلا استطاع مالك آخر قراءة قائمة المحلات أو حذف بياناتها قبل أن يحفظ صاحبه شيئاً.
+  if (!ownerAllowList(env).length && !cfg.ownerShop) {
+    cfg = { ...cfg, ownerShop: who.shopId };
+    await store.putServerConfig('meta', cfg);
+    forget(env);
+  }
 
   switch (route) {
     case 'GET /owner/server': {

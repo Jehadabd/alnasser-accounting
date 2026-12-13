@@ -64,7 +64,7 @@ export async function handleOauth(request, url, deps) {
 
 // ───────────────────────── 1) البداية ─────────────────────────
 
-async function begin(url, { store, env }) {
+async function begin(url, { store, env, waitUntil }) {
   const app = await metaAppOf(env);
   if (!app) return page('الربط غير مفعّل', '<p>لم يضبط صاحب الخادم تطبيق ميتا بعد.</p>', 503);
   const id = url.searchParams.get('s') ?? '';
@@ -73,6 +73,7 @@ async function begin(url, { store, env }) {
   if (!s || !(await store.moveFbLogin(id, 'new', { stage: 'begun', cookieHash: await sha256(nonce) }))) {
     return page('انتهى الرابط', '<p>هذا الرابط استُعمل من قبل أو انتهت مدته. ارجع إلى برنامج الناصر واضغط زر الربط من جديد.</p>', 400);
   }
+  waitUntil?.(store.bumpUsage('oauth'));
   const to = dialogUrl({ appId: app.appId, redirectUri: redirectUriOf(env, url), state: id, configId: app.configId, graph: graphOf(env) });
   return new Response(null, {
     status: 302,

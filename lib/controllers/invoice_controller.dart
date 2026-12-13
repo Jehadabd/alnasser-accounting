@@ -32,6 +32,7 @@ import '../services/fifo_cost.dart'; // 📦 كلفة FIFO عند البيع
 import '../services/edit_cost_keeper.dart'; // ✏️ القلم = المرتجع في الكلفة
 import '../services/invoice_edit_stock_docs.dart'; // 📄 مستندا المرتجع والإضافة بالقلم
 import '../services/unit_cost_math.dart'; // 📐 كلفة الوحدة = كلفة الأساس × المعامل التراكمي
+import '../sales_agent/sales_agent_service.dart' show SalesAgentService; // 🛍️ ربط الفاتورة اليدوية بطلبها فوراً
 
 
 class InvoiceValidationResult {
@@ -1057,6 +1058,8 @@ class InvoiceController {
       }
       
       SmartSearchService.instance.forceNewSession();
+      // 🛍️ طلب زبون مفتوح ربما صار هذه الفاتورة: مزامنة بعد ثوانٍ تفك حجزه (لا تنتظر الحفظ)
+      SalesAgentService.afterInvoiceSaved();
 
       return InvoiceSaveResult(success: true, invoice: savedInvoice, editEventId: editEventId);
 

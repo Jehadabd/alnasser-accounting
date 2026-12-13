@@ -16,7 +16,7 @@ export async function verifySignature(rawBody, header, appSecret) {
 /** طلب التحقق عند تسجيل الرابط في لوحة ميتا. */
 export function verifyChallenge(url, verifyToken) {
   const q = url.searchParams;
-  if (q.get('hub.mode') === 'subscribe' && verifyToken && q.get('hub.verify_token') === verifyToken) {
+  if (q.get('hub.mode') === 'subscribe' && verifyToken && timingSafeEqual(String(q.get('hub.verify_token') ?? ''), String(verifyToken))) {
     return new Response(q.get('hub.challenge') ?? '', { status: 200 });
   }
   return new Response('forbidden', { status: 403 });

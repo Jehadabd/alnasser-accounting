@@ -5,7 +5,7 @@
 // الكامل: الرابط نفسه يأتي بمعاملات مختلفة (?igsh=) أو مختصراً (vm.tiktok.com).
 
 /// المنصة من المفتاح: tiktok | instagram | facebook.
-String linkPlatform(String key) => key.split(':').first.replaceAll('share', '');
+String linkPlatform(String key) => key.split(':').first.replaceAll('share', '').replaceAll('pfbid', '');
 
 /// مفتاح من رابط كامل، أو null إن لم يكن رابط منشور معروفاً.
 String? linkKeyOf(String raw) {
@@ -29,6 +29,9 @@ String? linkKeyOf(String raw) {
       final v = u.queryParameters[k] ?? '';
       if (RegExp(r'^\d{6,}$').hasMatch(v)) return 'facebook:$v';
     }
+    // منشور حديث بلا معرّف رقمي (pfbid...): نفس مفتاح الخادم facebookpfbid
+    final pf = RegExp(r'pfbid[0-9A-Za-z]{10,}').firstMatch(raw);
+    if (pf != null) return 'facebookpfbid:${pf.group(0)}';
     m = RegExp(r'/share/[rvp]/([A-Za-z0-9]+)').firstMatch(path);
     return m == null ? null : 'facebookshare:${m.group(1)}';
   }

@@ -4,6 +4,9 @@
 import { asciiDigits, extractIraqiPhone, normalizeArabic } from '../util.js';
 import { addOpenQuestion, learnFromOrder, noteMiss } from '../learning.js';
 
+/** أقصى عدد طلبات مفتوحة (محجوزة) لمحادثة واحدة. */
+export const MAX_OPEN_ORDERS = 3;
+
 const ITEMS_SCHEMA = {
   type: 'array',
   items: {
@@ -263,6 +266,10 @@ export async function runTool(name, args, ctx) {
       const conv = await store.getConversation(ctx.conv.id);
       const f = conv?.facts ?? {};
       if (!f.name || !f.phone) return { result: { error: 'احفظ اسم الزبون ورقم هاتفه أولاً (save_customer_info)' } };
+      // زبون واحد لا يحجز المخزن كله: حد للطلبات المفتوحة في المحادثة (كل طلب يحجز كميته 3 أيام)
+      if ((await store.openOrdersOf(ctx.conv.id).catch(() => 0)) >= MAX_OPEN_ORDERS) {
+        return { result: { error: `للزبون ${MAX_OPEN_ORDERS} طلبات تنتظر تأكيد المحل. لا تسجّل طلباً جديداً؛ قل له إن المحل سيتواصل معه لتثبيت طلباته، ويمكنه إضافة المواد عند الاتصال.` } };
+      }
       const q = await priceItems(store, shopId, args?.items, settings);
       if (q.error) return { result: { error: q.error }, fault: q.fault };
       const items = q.items.map(({ id, name, qty, unit, price_kind, unit_price }) => ({ id, name, qty, unit, price_kind, unit_price }));

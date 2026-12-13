@@ -104,7 +104,7 @@ test('حفظ تطبيق ميتا: يُفحص عند ميتا، يُحفظ مشف
   assert.equal((await upd.json()).meta.configId, null);
 });
 
-test('الويب هوك العام يتحقق بتوقيع السرّ المحفوظ من الشاشة، ويُعدّ في الاستهلاك اليومي', async () => {
+test('الويب هوك العام يتحقق بتوقيع السرّ المحفوظ من الشاشة، ويُعدّ الموقَّع فقط في الاستهلاك اليومي', async () => {
   const t = await setup();
   await t.call('/api/v1/owner/meta-app', { lic: t.owner, method: 'PUT', body: { appId: '1234567890123', appSecret: SECRET } });
   const body = JSON.stringify({ object: 'page', entry: [] });
@@ -115,7 +115,8 @@ test('الويب هوك العام يتحقق بتوقيع السرّ المحف
   assert.equal(forged.status, 401);
   const v = await (await t.call('/api/v1/owner/server', { lic: t.owner })).json();
   const today = v.usage.days.find((d) => d.day === v.usage.today);
-  assert.equal(today.webhook, 2);
+  // المزيّف لا يكتب في القاعدة (لا يستنزف حد الكتابة اليومي)
+  assert.equal(today.webhook, 1);
   assert.ok(today.api >= 2);
   assert.equal(v.usage.requestsToday, today.total);
 });

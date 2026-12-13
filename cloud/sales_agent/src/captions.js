@@ -3,7 +3,7 @@
 //   • عند وصول رسالة طويلة بلا رابط نقارن كلماتها بنصوص المنشورات، وإن طابقت منشوراً واحداً بوضوح نعرف مادته.
 
 import { makeGraph } from './channels/connect.js';
-import { linkKey } from './links.js';
+import { linkKey, pfbid } from './links.js';
 import { normalizeArabic } from './util.js';
 
 const RETRY_MS = 6 * 3600e3; // منشور لم نجد نصه: نحاول بعد 6 ساعات
@@ -104,11 +104,7 @@ async function fbText(g, ch, id) {
   return null;
 }
 
-/** رمز pfbid في روابط منشورات فيسبوك الحديثة (لا معرّف رقمي فيها). */
-export function pfbid(url) {
-  const m = /pfbid[0-9A-Za-z]{10,}/.exec(String(url ?? ''));
-  return m ? m[0] : null;
-}
+export { pfbid };
 
 /**
  * نص منشور أرسل الزبون رابطه ولم يُربط بمادة: يُجلب من صفحة المحل أو حسابه في إنستغرام ويُحفظ.

@@ -21,12 +21,15 @@ import '../models/app_user.dart' show AppPermissions;
 import '../owner/agent_server/agent_server_screen.dart';
 import '../owner/owner_access.dart';
 import '../screens/create_invoice_screen.dart';
+import '../screens/invoice_design_screen.dart';
 import '../services/ai_models/ai_models_config.dart';
 import '../services/auth_service.dart';
 import '../services/database_service.dart';
 import '../services/settings_manager.dart';
 import '../widgets/settings_kit.dart';
+import 'company_info.dart';
 import 'link_key.dart';
+import 'short_link.dart';
 import 'order_invoice.dart';
 import 'order_matcher.dart';
 import 'sales_agent_client.dart';
@@ -202,8 +205,6 @@ class _SetupTab extends StatefulWidget {
 
 class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin {
   final _url = TextEditingController();
-  final _shop = TextEditingController();
-  final _address = TextEditingController();
   final _hours = TextEditingController();
   final _delivery = TextEditingController();
   final _payment = TextEditingController();
@@ -217,6 +218,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   bool _paused = false;
   String _commentsMode = 'off';
   Map<String, dynamic>? _status;
+  CompanyInfo? _company;
   String _statusError = '';
   bool _busy = false;
 
@@ -231,7 +233,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
 
   @override
   void dispose() {
-    for (final c in [_url, _shop, _address, _hours, _delivery, _payment, _extra, _tgToken, _tgChat, _availMonths]) {
+    for (final c in [_url, _hours, _delivery, _payment, _extra, _tgToken, _tgChat, _availMonths]) {
       c.dispose();
     }
     super.dispose();
@@ -240,6 +242,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   Future<void> _load() async {
     _url.text = await SalesAgentService.serverUrl();
     _enabled = await SalesAgentService.enabled();
+    _company = await CompanyInfo.read();
     if (mounted) setState(() {});
     await _refreshStatus();
   }
@@ -252,8 +255,6 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       final s = await c.status();
       c.close();
       final st = Map<String, dynamic>.from(s['settings'] as Map? ?? const {});
-      _shop.text = '${st['shopName'] ?? _shop.text}';
-      _address.text = '${st['address'] ?? ''}';
       _hours.text = '${st['hours'] ?? ''}';
       _delivery.text = '${st['delivery'] ?? ''}';
       _payment.text = '${st['payment'] ?? ''}';
@@ -283,8 +284,6 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       final keys = await AiModelsStore.keysByProvider();
       await c.putSettings(
         settings: {
-          'shopName': _shop.text.trim(),
-          'address': _address.text.trim(),
           'hours': _hours.text.trim(),
           'delivery': _delivery.text.trim(),
           'payment': _payment.text.trim(),
@@ -306,10 +305,30 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
         telegram: _tgToken.text.trim().isEmpty ? null : {'botToken': _tgToken.text.trim(), 'chatId': _tgChat.text.trim()},
       );
       await SalesAgentService.setSuggestRelated(_suggestRelated);
+      // 🏢 الاسم والعنوان والهواتف والنشاط من معلومات الشركة في الإعدادات (مصدر واحد)
+      await SalesAgentService.pushCompanyInfo(c, force: true);
       if (chain.isEmpty) return 'حُفظ — تنبيه: لا يوجد نموذج ذكاء مفعّل بمفتاح في «نماذج الذكاء الاصطناعي»';
       return 'حُفظ وأُرسل ${chain.length} نموذج';
     } finally {
       c.close();
+    }
+  }
+
+  /// معلومات الشركة تُعدَّل في مكانها (تصميم القائمة)، ثم تُقرأ من جديد وتُرسل إن تغيّرت.
+  Future<void> _editCompany() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const InvoiceDesignScreen()));
+    final info = await CompanyInfo.read();
+    if (!mounted) return;
+    setState(() => _company = info);
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        await SalesAgentService.pushCompanyInfo(c);
+      } finally {
+        c.close();
+      }
+    } catch (_) {
+      // تُرسل مع المزامنة القادمة
     }
   }
 
@@ -373,14 +392,12 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       _section(
         'المحل كما يعرّفه الموظف',
         [
-          TextField(controller: _shop, decoration: _dec('اسم المحل')),
+          _CompanyCard(info: _company, onEdit: _editCompany),
           const SizedBox(height: 10),
           const Text(
-            'الموظف يجاوب الزبون عن العنوان والدوام والتوصيل والدفع من هذه الحقول فقط، وإذا كان الحقل فارغاً يحوّل السؤال لك. اكتبها كما تريد أن يسمعها الزبون.',
+            'الموظف يجاوب الزبون من معلومات الشركة أعلاه ومن هذه الحقول فقط، وإذا كان الحقل فارغاً يحوّل السؤال لك. اكتبها كما تريد أن يسمعها الزبون.',
             style: TextStyle(fontSize: 12, color: kSetMuted),
           ),
-          const SizedBox(height: 10),
-          TextField(controller: _address, decoration: _dec('العنوان', hint: 'بغداد، الكرادة، شارع 62 قرب ...')),
           const SizedBox(height: 10),
           TextField(controller: _hours, decoration: _dec('أوقات الدوام', hint: 'من 9 الصبح لـ 10 بالليل، الجمعة عطلة')),
           const SizedBox(height: 10),
@@ -1158,10 +1175,16 @@ class _LinksTabState extends State<_LinksTab> {
               ? null
               : () async {
                   final db = await DatabaseService().database;
-                  final url = _url.text.trim();
-                  if (isShortLink(url) && context.mounted) {
-                    _toast(context, 'رابط مختصر: افتحه في المتصفح وانسخ الرابط الكامل', error: true);
-                    return;
+                  var url = _url.text.trim();
+                  if (isShortLink(url)) {
+                    // رابط مشاركة أو مختصر: يُفك من هذا الجهاز إلى رابط المنشور الحقيقي
+                    final real = await resolveShortLink(url);
+                    if (!context.mounted) return;
+                    if (real == null) {
+                      _toast(context, 'تعذّر فك الرابط المختصر: افتحه في المتصفح وانسخ الرابط الكامل', error: true);
+                      return;
+                    }
+                    url = real;
                   }
                   final err = await SalesAgentStore.addLink(db, (_product!['id'] as num).toInt(), url);
                   if (!context.mounted) return;
@@ -1338,4 +1361,43 @@ class _Empty extends StatelessWidget {
           Text(text, textAlign: TextAlign.center, style: const TextStyle(color: kSetMuted, fontSize: 13)),
         ]),
       );
+}
+
+
+/// 🏢 معلومات الشركة كما يعرّف بها الموظف المحل (للقراءة؛ تُعدَّل في الإعدادات).
+class _CompanyCard extends StatelessWidget {
+  const _CompanyCard({required this.info, required this.onEdit});
+  final CompanyInfo? info;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final i = info;
+    Widget row(String label, String v) => Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text.rich(TextSpan(children: [
+            TextSpan(text: '$label: ', style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+            TextSpan(text: v.isEmpty ? 'غير مكتوب' : v, style: TextStyle(color: v.isEmpty ? kSetOrange : kSetText)),
+          ])),
+        );
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(border: Border.all(color: kSetNavy.withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(10)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('من معلومات الشركة في الإعدادات', style: TextStyle(fontSize: 12, color: kSetMuted)),
+        const SizedBox(height: 6),
+        if (i == null) const LinearProgressIndicator() else ...[
+          row('اسم المحل', i.shopName),
+          row('النشاط', i.about),
+          row('العنوان', i.address),
+          row('الهاتف', i.phones),
+        ],
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton.icon(onPressed: onEdit, icon: const Icon(Icons.edit_outlined, size: 18), label: const Text('تعديل معلومات الشركة')),
+        ),
+      ]),
+    );
+  }
 }

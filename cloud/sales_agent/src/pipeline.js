@@ -7,7 +7,7 @@ import { makeGraph } from './channels/connect.js';
 import { fetchImage, fetchMedia, sendText } from './channels/meta.js';
 import { VOICE_TAG, transcribe } from './agent/voice.js';
 import { makeNotifier } from './channels/telegram.js';
-import { extractUrls, resolveLinkKey } from './links.js';
+import { extractUrls, resolveLink } from './links.js';
 import { pfbid, postCaption, productByCaption, productsInCaption } from './captions.js';
 import { shopLicenseExpired } from './auth.js';
 import { clip, sleep } from './util.js';
@@ -204,14 +204,18 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
 
   const linkHits = [];
   for (const u of urls) {
-    const key = await resolveLinkKey(u, fetchFn);
+    // رابط المشاركة المختصر يُفك أولاً حتى المنشور نفسه (معرّفه الرقمي أو pfbid)
+    const { key: found, url: real } = await resolveLink(u, fetchFn);
+    // رابط مشاركة لم يُفك قد يكون صاحب المحل ربطه بنفسه بالمفتاح نفسه
+    let key = found;
     const product = key ? await store.productByLink(conv.shop_id, key) : null;
+    if (!product && key?.startsWith('facebookpfbid:')) key = null; // postCaption يعرف pfbid من الرابط
     // منشور غير مربوط بمادة: نقرأ نصه من صفحة المحل ونبحث به في المواد
-    const post = product ? null : await postCaption({ store, shopId: conv.shop_id, url: u, key, graph, fetchFn });
+    const post = product ? null : await postCaption({ store, shopId: conv.shop_id, url: real, key, graph, fetchFn });
     if (post) {
       const candidates = await productsInCaption(store, conv.shop_id, post.caption);
       linkHits.push({ key: post.key, product: null, post: { caption: post.caption, candidates } });
-    } else if (key || pfbid(u)) linkHits.push({ key: key ?? `facebookpfbid:${pfbid(u)}`, product });
+    } else if (found || pfbid(real)) linkHits.push({ key: found ?? `facebookpfbid:${pfbid(real)}`, product });
   }
   // بلا رابط: ربما نسخ الزبون شرح منشور مربوط بمادة
   if (!urls.length && text) {
