@@ -7,6 +7,7 @@ import { makeGraph } from './channels/connect.js';
 import { fetchImage, sendText } from './channels/meta.js';
 import { makeNotifier } from './channels/telegram.js';
 import { extractUrls, resolveLinkKey } from './links.js';
+import { productByCaption } from './captions.js';
 import { clip, sleep } from './util.js';
 
 export const FALLBACK_TEXT = 'أهلاً بك 🌹 سيرد عليك أحد موظفينا قريباً.';
@@ -95,7 +96,7 @@ export async function handleInbound(ev, deps) {
     return { status: ok ? photo.status : 'send_failed', text: photo.text };
   }
 
-  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, token: channel.token, graph });
+  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text: ev.text, token: channel.token, graph });
   const sent = await sendText(to, ev.userId, out.text, { graph, fetchFn });
   if (sent) await store.addMessage(convId, 'assistant', out.text);
   return { status: sent ? out.status : 'send_failed', text: out.text };
@@ -147,7 +148,7 @@ export async function permalinks(ids, { token, graph, fetchFn = fetch }) {
 }
 
 /** قلب الرد (مشترك بين القنوات وتجربة المحادثة من البرنامج). */
-export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], imageRefs = [], token, graph }) {
+export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph }) {
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
   const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
   if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) {
@@ -160,6 +161,11 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
   for (const u of urls) {
     const key = await resolveLinkKey(u, fetchFn);
     if (key) linkHits.push({ key, product: await store.productByLink(conv.shop_id, key) });
+  }
+  // بلا رابط: ربما نسخ الزبون شرح منشور مربوط بمادة
+  if (!urls.length && text) {
+    const hit = await productByCaption(store, conv.shop_id, text).catch(() => null);
+    if (hit) linkHits.push({ ...hit, caption: true });
   }
   const images = []; // الصور لا تصل هنا: answerPhoto يتولاها
   for (const ref of imageRefs.slice(0, 2)) {

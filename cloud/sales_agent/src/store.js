@@ -422,6 +422,48 @@ export class Store {
     return out;
   }
 
+  /** مفاتيح منشورات مربوطة نحتاج نصها: لم نحاول بعد، أو لم نجد نصاً قبل [retryBefore]، أو قديمة قبل [staleBefore]. */
+  async captionsToFetch(shopId, retryBefore, staleBefore, limit = 60) {
+    const { results } = await this.db
+      .prepare(
+        `SELECT l.link_key FROM product_links l
+         LEFT JOIN post_captions c ON c.shop_id = l.shop_id AND c.link_key = l.link_key
+         WHERE l.shop_id = ? AND (l.link_key LIKE 'facebook:%' OR l.link_key LIKE 'instagram:%')
+           AND (c.link_key IS NULL OR (c.caption = '' AND c.fetched_at < ?) OR c.fetched_at < ?)
+         ORDER BY c.fetched_at IS NOT NULL, c.fetched_at LIMIT ?`,
+      )
+      .bind(shopId, retryBefore, staleBefore, limit)
+      .all();
+    return results.map((r) => r.link_key);
+  }
+
+  async putCaptions(shopId, rows, now = Date.now()) {
+    if (!rows.length) return;
+    await this._batch(
+      rows.map((r) =>
+        this.db
+          .prepare(
+            `INSERT INTO post_captions (shop_id, link_key, caption, fetched_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT(shop_id, link_key) DO UPDATE SET caption = excluded.caption, fetched_at = excluded.fetched_at`,
+          )
+          .bind(shopId, r.key, String(r.caption ?? '').slice(0, 2200), now),
+      ),
+    );
+  }
+
+  /** نصوص المنشورات المربوطة بمواد موجودة. */
+  async linkedCaptions(shopId) {
+    const { results } = await this.db
+      .prepare(
+        `SELECT c.link_key, c.caption, l.pid FROM post_captions c
+         JOIN product_links l ON l.shop_id = c.shop_id AND l.link_key = c.link_key
+         WHERE c.shop_id = ? AND c.caption <> '' LIMIT 800`,
+      )
+      .bind(shopId)
+      .all();
+    return results;
+  }
+
   async productByLink(shopId, key) {
     return this.db
       .prepare('SELECT p.* FROM product_links l JOIN products p ON p.shop_id = l.shop_id AND p.pid = l.pid WHERE l.shop_id = ? AND l.link_key = ?')

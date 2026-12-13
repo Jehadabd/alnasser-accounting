@@ -10,6 +10,7 @@ import { handleOwner, metaAppOf } from './server_config.js';
 import { PROVIDERS } from './agent/llm.js';
 import { COMMENT_MODES, approveComment } from './comments.js';
 import { openLive } from './hub.js';
+import { refreshCaptions } from './captions.js';
 
 const PLATFORMS = new Set(['facebook', 'instagram', 'whatsapp', 'tiktok']);
 const MAX_BODY = 2 * 1024 * 1024;
@@ -140,7 +141,9 @@ export async function handleApi(request, url, deps) {
       const deleted = Array.isArray(b.deleted) ? b.deleted.map(Number).filter(Number.isInteger).slice(0, 5000) : [];
       const links = Array.isArray(b.links) ? b.links.slice(0, 2000) : [];
       await store.syncCatalog(shopId, { products, deleted, links, full: b.full === true });
-      return json({ ok: true, counts: await store.catalogCounts(shopId) });
+      // نص المنشورات المربوطة (دفعة صغيرة في كل رفع): ليعرف الموظف المادة إن نسخ الزبون شرح المنشور
+      const captions = await refreshCaptions({ store, shopId, graph: deps.env?.GRAPH_VERSION, fetchFn: deps.fetchFn }).catch(() => 0);
+      return json({ ok: true, counts: await store.catalogCounts(shopId), captions });
     }
     case 'GET /live':
       return openLive(request, deps.env, shopId);
@@ -203,7 +206,7 @@ export async function handleApi(request, url, deps) {
       const conv = await store.getConversation(convId);
       const out = await think({
         store, env: deps.env, conv, settings: shop.settings, secrets,
-        notify: makeNotifier(secrets, deps.fetchFn), fetchFn: deps.fetchFn, urls: [...text.matchAll(/https?:\/\/\S+/g)].map((m) => m[0]),
+        notify: makeNotifier(secrets, deps.fetchFn), fetchFn: deps.fetchFn, urls: [...text.matchAll(/https?:\/\/\S+/g)].map((m) => m[0]), text,
       });
       await store.addMessage(convId, 'assistant', out.text);
       return json({ reply: out.text, status: out.status });

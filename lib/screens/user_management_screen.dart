@@ -58,6 +58,7 @@ const List<(String, IconData, List<String>)> _permissionGroups = [
     AppPermissions.salesDocs,
     AppPermissions.changePrice,
     AppPermissions.delivery,
+    AppPermissions.salesInbox,
     AppPermissions.loyalty,
     AppPermissions.collection,
     AppPermissions.debtReports,

@@ -91,7 +91,7 @@ export const TOOL_SPECS = [
   },
 ];
 
-/** شكل مختصر لمادة كما يراها النموذج. الكمية الدقيقة تُخفى إلا إن سمح المحل. */
+/** شكل مختصر لمادة كما يراها النموذج. الكمية الدقيقة والكلفة لا تصله أبداً (فلا يستطيع ذكرها لأي زبون). */
 export function productView(p, settings = {}) {
   if (!p) return null;
   const low = Number(settings.lowStock ?? 3);
@@ -104,7 +104,6 @@ export function productView(p, settings = {}) {
     wholesale: p.wholesale && p.wholesale > 0 ? p.wholesale : undefined,
     stock: qty <= 0 ? 'غير متوفر' : qty <= low ? 'كمية قليلة: أكّد مع المحل قبل الوعد' : 'متوفر',
   };
-  if (settings.showQty && qty > 0) v.qty = qty;
   if (p.category) v.category = p.category;
   if (p.aliases) v.also_called = String(p.aliases).slice(0, 120);
   return v;

@@ -984,7 +984,7 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
           }
         }),
       // 🛍️ طلبات الزبائن وتعليقاتهم من الموظف الذكي (لمن فُعّل له)، بشارة بعدد ما ينتظر
-      if (!isDebtsOnly && SalesAgentService.visible)
+      if (!isDebtsOnly && SalesAgentService.visible && _can(AppPermissions.salesInbox))
         _HomeItem(
           HomeDests.salesInbox,
           () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SalesInboxScreen())),

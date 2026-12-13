@@ -51,12 +51,14 @@ class _SalesAgentScreenState extends State<SalesAgentScreen> {
         icon: Icons.support_agent_rounded,
         subtitle: 'يرد على زبائنك في فيسبوك وإنستغرام وواتساب حتى والحاسبة مطفأة',
         actions: [
-          TextButton.icon(
-            style: TextButton.styleFrom(foregroundColor: Colors.white),
-            onPressed: () => Navigator.push(context, accRoute(const SalesInboxScreen())),
-            icon: const Icon(Icons.shopping_bag_outlined),
-            label: const Text('الطلبات والتعليقات'),
-          ),
+          // 🔒 زر الطلبات لمن له صلاحية «الطلبات والتعليقات» فقط
+          if (AuthService().hasPermission(AppPermissions.salesInbox))
+            TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              onPressed: () => Navigator.push(context, accRoute(const SalesInboxScreen())),
+              icon: const Icon(Icons.shopping_bag_outlined),
+              label: const Text('الطلبات والتعليقات'),
+            ),
         ],
         tabs: const [
           _TabLabel(Icons.hub_rounded, 'ربط الصفحات'),
@@ -206,7 +208,6 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   final _tgChat = TextEditingController();
   bool _enabled = false;
   bool _paused = false;
-  bool _showQty = false;
   String _commentsMode = 'off';
   Map<String, dynamic>? _status;
   String _statusError = '';
@@ -250,7 +251,6 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       _delivery.text = '${st['delivery'] ?? ''}';
       _extra.text = '${st['extra'] ?? ''}';
       _paused = st['paused'] == true;
-      _showQty = st['showQty'] == true;
       _commentsMode = const ['off', 'approve', 'auto'].contains(st['comments']) ? '${st['comments']}' : 'off';
       _status = s;
       _statusError = '';
@@ -276,7 +276,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
           'delivery': _delivery.text.trim(),
           'extra': _extra.text.trim(),
           'paused': _paused,
-          'showQty': _showQty,
+          'showQty': false, // 🔒 الكمية والكلفة لا تصل للموظف الذكي أبداً
           'comments': _commentsMode,
         },
         ai: {
@@ -365,13 +365,6 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
           const SizedBox(height: 10),
           TextField(controller: _extra, maxLines: 3, decoration: _dec('معلومات إضافية', hint: 'الضمان، طرق الدفع، سياسة الإرجاع...')),
           const SizedBox(height: 6),
-          SetSwitch(
-            title: 'إظهار الكمية الدقيقة للزبون',
-            subtitle: 'مطفأ: يقول «متوفر» أو «كمية قليلة» فقط',
-            icon: Icons.inventory_2_outlined,
-            value: _showQty,
-            onChanged: (v) => setState(() => _showQty = v),
-          ),
           SetSwitch(
             title: 'إيقاف الرد الآلي مؤقتاً',
             icon: Icons.pause_circle_outline_rounded,
