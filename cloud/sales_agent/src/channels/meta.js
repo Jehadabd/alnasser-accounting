@@ -50,14 +50,26 @@ export function parseWebhook(body) {
         const userId = String(echo ? ev.recipient?.id : ev.sender?.id);
         const urls = [];
         const images = [];
+        const mediaIds = []; // ريلز/منشور شاركه الزبون بزر الإرسال: معرّف الوسائط يُحوَّل لاحقاً إلى رابطه الدائم
+        let media = false; // مقطع فيديو أو ملف رفعه الزبون من جهازه: لا رابط له نطابقه
         for (const a of msg.attachments ?? []) {
-          const u = a?.payload?.url;
+          const p = a?.payload ?? {};
+          const id = p.reel_video_id ?? p.ig_post_media_id ?? p.media_id;
+          if (id && /^\d{6,}$/.test(String(id))) {
+            mediaIds.push(String(id)); // رابط payload.url هنا غالباً ملف الفيديو على CDN لا رابط المنشور
+            continue;
+          }
+          const u = p.url;
+          if (a.type === 'video' || a.type === 'audio' || a.type === 'file') {
+            media = true;
+            continue;
+          }
           if (!u) continue;
           if (a.type === 'image') images.push({ url: u });
-          else urls.push(u); // share / ig_reel / reel / fallback: رابط المنشور
+          else urls.push(u); // share / reel / fallback: رابط المنشور
         }
         if (msg.reply_to?.story?.url) urls.push(msg.reply_to.story.url);
-        out.push({ platform, channelId, userId, mid: String(msg.mid), text: String(msg.text ?? ''), urls, images, echo, echoAppId: msg.app_id ? String(msg.app_id) : undefined });
+        out.push({ platform, channelId, userId, mid: String(msg.mid), text: String(msg.text ?? ''), urls, images, mediaIds, media, echo, echoAppId: msg.app_id ? String(msg.app_id) : undefined });
       }
     }
   } else if (body?.object === 'whatsapp_business_account') {

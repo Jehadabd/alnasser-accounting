@@ -20,6 +20,8 @@ export function linkKey(raw) {
   const host = u.hostname.replace(/^(www|m|mobile|web)\./, '').toLowerCase();
   const path = u.pathname;
   let m;
+  // رابط فيسبوك الخارجي (l.facebook.com/l.php?u=...) يلف الرابط الحقيقي
+  if ((host === 'l.facebook.com' || host === 'lm.facebook.com') && u.searchParams.get('u')) return linkKey(u.searchParams.get('u'));
   if (host.endsWith('tiktok.com')) {
     if ((m = /\/(?:video|photo)\/(\d{8,})/.exec(path))) return `tiktok:${m[1]}`;
     if ((m = /^\/v\/(\d{8,})/.exec(path))) return `tiktok:${m[1]}`;
@@ -46,6 +48,10 @@ export async function resolveLinkKey(raw, fetchFn = fetch) {
   const direct = linkKey(raw);
   if (direct && !direct.startsWith('facebookshare:')) return direct;
   let url = raw;
+  try {
+    const w = new URL(raw);
+    if (/^l[m]?\.facebook\.com$/i.test(w.hostname) && w.searchParams.get('u')) url = w.searchParams.get('u');
+  } catch {}
   for (let i = 0; i < 3; i++) {
     let host;
     try {

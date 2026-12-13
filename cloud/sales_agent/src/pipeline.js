@@ -3,6 +3,7 @@
 import { compactMemory, reply } from './agent/agent.js';
 import { matchScreenshot, shotReply } from './agent/screenshot.js';
 import { makeLlm } from './agent/llm.js';
+import { makeGraph } from './channels/connect.js';
 import { fetchImage, sendText } from './channels/meta.js';
 import { makeNotifier } from './channels/telegram.js';
 import { extractUrls, resolveLinkKey } from './links.js';
@@ -42,8 +43,12 @@ export async function handleInbound(ev, deps) {
 
   if (!(await store.claimMessage(`${ev.platform}:${ev.mid}`))) return { status: 'duplicate' };
 
-  const urls = [...new Set([...(ev.urls ?? []), ...extractUrls(ev.text)])].slice(0, 3);
-  const shown = [ev.text, ...(ev.urls ?? [])].filter(Boolean).join('\n') || (ev.images?.length ? '[صورة]' : '');
+  // ريلز أو منشور شاركه الزبون من التطبيق: نسأل Graph عن رابطه الدائم ليطابق الروابط المحفوظة
+  const shared = await permalinks(ev.mediaIds, { token: channel.token, graph, fetchFn });
+  const urls = [...new Set([...shared, ...(ev.urls ?? []), ...extractUrls(ev.text)])].slice(0, 3);
+  const shown =
+    [ev.text, ...shared, ...(ev.urls ?? [])].filter(Boolean).join('\n') ||
+    (ev.images?.length ? '[صورة]' : ev.mediaIds?.length ? '[منشور مُشارَك]' : ev.media ? '[مقطع فيديو]' : '');
   if (!shown.trim()) return { status: 'empty' };
 
   const { convId, messageId } = await store.recordInbound({
@@ -75,6 +80,12 @@ export async function handleInbound(ev, deps) {
   // channelFor يعيد externalId، وsendText ينتظر channelId (كان رابط واتساب يخرج /undefined/messages)
   const to = { ...channel, channelId: channel.externalId };
 
+  // مقطع رفعه الزبون من جهازه، أو منشور مُشارَك تعذّر معرفة رابطه: لا نخمّن المادة، ننتظر رد إنسان
+  if (!urls.length && !ev.images?.length && (ev.media || ev.mediaIds?.length) && !String(ev.text ?? '').trim()) {
+    const why = ev.media ? 'أرسل مقطع فيديو' : 'شارك منشوراً لم أعرف رابطه';
+    return { status: await handToHuman({ store, conv, settings, notify, why }) };
+  }
+
   // صورة بلا رابط: لقطة من منشور للمحل نعرّفها، وغيرها تنتظر رد إنسان (قرار صاحب المحل)
   if (ev.images?.length && !urls.length) {
     const photo = await answerPhoto({ store, env, conv, settings, secrets, notify, fetchFn, ref: ev.images[0], token: channel.token, graph });
@@ -96,12 +107,7 @@ export async function handleInbound(ev, deps) {
  * @returns {Promise<{status: string, text?: string}>}
  */
 export async function answerPhoto({ store, env, conv, settings, secrets, notify, fetchFn = fetch, ref, token, graph }) {
-  const toHuman = async (why) => {
-    const hours = Number(settings.handoffHours ?? 12);
-    await store.setState(conv.id, 'human', new Date(Date.now() + hours * 3600e3).toISOString());
-    await notify(`📷 زبون أرسل صورة على ${conv.platform}: ${conv.user_name ?? ''}\n${why}، رد عليه بنفسك.`);
-    return { status: 'photo_human' };
-  };
+  const toHuman = async (why) => ({ status: await handToHuman({ store, conv, settings, notify, why, icon: '📷', kind: 'صورة', status: 'photo_human' }) });
   const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
   if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) return toHuman('الموظف الذكي متوقف الآن');
@@ -117,6 +123,27 @@ export async function answerPhoto({ store, env, conv, settings, secrets, notify,
     return toHuman(found.screenshot ? `لقطة من منشور لم أجد مادتها (بحثت عن «${found.query}»)` : 'الموظف الذكي لا يرد على الصور');
   }
   return { status: 'photo_match', text: shotReply(found.matches, settings) };
+}
+
+/** يحوّل المحادثة لإنسان مدة handoffHours وينبّه المحل. */
+async function handToHuman({ store, conv, settings, notify, why, icon = '🎬', kind = 'رسالة', status = 'media_human' }) {
+  const hours = Number(settings.handoffHours ?? 12);
+  await store.setState(conv.id, 'human', new Date(Date.now() + hours * 3600e3).toISOString());
+  await notify(`${icon} زبون أرسل ${kind} على ${conv.platform}: ${conv.user_name ?? ''}\n${why}، رد عليه بنفسك.`);
+  return status;
+}
+
+/** معرّفات وسائط (ريلز/منشور مُشارَك) → روابطها الدائمة. الفشل يعيد قائمة أقصر، لا يرمي. */
+export async function permalinks(ids, { token, graph, fetchFn = fetch }) {
+  if (!ids?.length || !token) return [];
+  const g = makeGraph({ graph, fetchFn });
+  const out = [];
+  for (const id of ids.slice(0, 3)) {
+    const r = await g(id, { token, query: { fields: 'permalink' } }).catch(() => null);
+    const link = r?.ok ? r.data?.permalink : null;
+    if (typeof link === 'string' && link.startsWith('https://')) out.push(link);
+  }
+  return out;
 }
 
 /** قلب الرد (مشترك بين القنوات وتجربة المحادثة من البرنامج). */
