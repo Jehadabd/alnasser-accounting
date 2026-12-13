@@ -12,7 +12,7 @@
 import { makeGraph } from './channels/connect.js';
 import { makeNotifier } from './channels/telegram.js';
 import { makeLlm } from './agent/llm.js';
-import { productView } from './agent/tools.js';
+import { fmt, productView } from './agent/tools.js';
 import { linkKey } from './links.js';
 import { clip } from './util.js';
 
@@ -135,7 +135,9 @@ export function commentPrompt(settings, platform, product) {
   const where = platform === 'instagram' ? 'إنستغرام' : 'فيسبوك';
   return [
     `أنت موظف مبيعات في «${shop}». زبون علّق على منشور للمحل في ${where}. اكتب باللهجة ${settings.dialect || 'العراقية'} بلطف واختصار.`,
-    'أعد JSON فقط بهذا الشكل: {"skip": false, "public": "...", "private": "..."}',
+    'أعد JSON فقط بهذا الشكل: {"skip": false, "about": "post", "query": "", "public": "...", "private": "..."}',
+    '• about: "post" إن كان يسأل عن مادة هذا المنشور (أو لم يحدد)، "other" إن كان يسأل عن مادة أخرى غير التي في المنشور، "general" إن لم يكن سؤالاً عن مادة (مدح، شكر، سؤال عن العنوان أو الدوام).',
+    '• query: إن كان about="other" فاكتب اسم المادة التي يسأل عنها بكلماتها فقط (مثل «شاحن ايفون»)، وإلا اتركه فارغاً. لا تذكر سعرها في private: سنرفق له قائمة بالمواد المطابقة وأسعارها.',
     '• skip=true إن كان التعليق إساءة أو سباماً أو إعلاناً لغير المحل أو لا علاقة له بالمحل. عندها اترك النصين فارغين.',
     '• public: جملة واحدة قصيرة تظهر للجميع تحت المنشور. بلا أسعار وبلا أرقام وبلا روابط. إن كتبت رسالة خاصة فقل إنك أرسلت التفاصيل بالخاص.',
     '• private: رسالة خاصة واحدة (جملة إلى ثلاث). لا تذكر سعراً أو توفراً إلا من بيانات المادة أدناه. إن لم تُعرف المادة فاسأله أي مادة يقصد. اختمها بسؤال يدعوه للرد. اتركها فارغة إن كان التعليق مدحاً أو شكراً فقط.',
@@ -156,13 +158,51 @@ export function parseDraft(content) {
   } catch {
     return null;
   }
-  if (j?.skip === true) return { skip: true, public: '', private: '' };
+  if (j?.skip === true) return { skip: true, public: '', private: '', about: 'general', query: '' };
   let pub = clip(String(j?.public ?? '').trim(), 300);
   const priv = clip(String(j?.private ?? '').trim(), 900);
+  const about = ['post', 'other', 'general'].includes(j?.about) ? j.about : 'post';
+  const query = about === 'other' ? clip(String(j?.query ?? '').replace(/https?:\/\/\S+/g, '').trim(), 60) : '';
   // الرد العلني يراه الجميع: لا روابط ولا هواتف ولا أرقام (أسعار) مهما كتب النموذج
-  if (URL_OR_PHONE.test(pub) || /\d{3,}|[٠-٩]{3,}/.test(pub)) pub = priv ? 'أرسلنا لك التفاصيل بالخاص 🌹' : 'شكراً لك 🌹';
-  // الخاصة تصل للمعلّق وحده (رقم المحل فيها مقبول)، لكن بلا روابط
-  return { skip: false, public: pub, private: /https?:\/\/|www\./i.test(priv) ? '' : priv };
+  if (URL_OR_PHONE.test(pub) || /\d{3,}|[٠-٩]{3,}/.test(pub)) pub = priv ? PUBLIC_DM : 'شكراً لك 🌹';
+  // الخاصة تصل للمعلّق وحده (رقم المحل فيها مقبول)، لكن بلا روابط يكتبها النموذج (روابطنا نحن تُضاف بعده)
+  return { skip: false, public: pub, private: /https?:\/\/|www\./i.test(priv) ? '' : priv, about, query };
+}
+
+export const PUBLIC_DM = 'تم الرد عليك على الخاص 🌹';
+
+/**
+ * سؤال عن مادة أخرى غير مادة المنشور: نبحث عنها ونرفق بالرسالة الخاصة حتى 3 مواد بأسعارها ورابط منشورها
+ * حتى يختار الزبون ويطلب. الأسعار والروابط من قاعدة المحل لا من النموذج.
+ */
+export async function suggestFor(store, shopId, query) {
+  if (!query) return '';
+  const rows = await store.searchProducts(shopId, query, 6);
+  if (!rows.length) return '';
+  const urls = await store.postLinks(shopId, rows.map((p) => p.pid));
+  // المتوفر أولاً، ثم ما له منشور
+  const score = (p) => (Number(p.qty ?? 0) > 0 ? 2 : 0) + (urls.has(Number(p.pid)) ? 1 : 0);
+  const pick = [...rows].sort((a, b) => score(b) - score(a)).slice(0, 3);
+  const line = (p, i) => {
+    const out = Number(p.qty ?? 0) <= 0 ? ' (غير متوفرة حالياً)' : p.retail > 0 ? ` بـ ${fmt(p.retail)} دينار` : '';
+    return [`${i + 1}) «${p.name}»${out}`, urls.get(Number(p.pid))].filter(Boolean).join('\n');
+  };
+  const lines = pick.map(line);
+  return `${pick.length === 1 ? 'هاي المادة الي عدنا:' : 'هاي المواد الي عدنا:'}\n${lines.join('\n')}\n${pick.length === 1 ? 'تريد اسجلها الك؟' : 'يا وحدة تريد؟'}`;
+}
+
+/** يكمل المسودة: قائمة المواد المقترحة، وعبارة «تم الرد على الخاص» في العلني متى وُجدت رسالة خاصة. */
+export async function finishDraft(draft, { store, shopId }) {
+  if (!draft || draft.skip) return draft;
+  let priv = draft.private;
+  if (draft.about === 'other') {
+    const list = await suggestFor(store, shopId, draft.query);
+    if (list) priv = priv ? `${priv}\n${list}` : list;
+    else if (!priv) priv = `هلا بيك 🌹 ${draft.query ? `«${draft.query}» ` : ''}ما لكيته هسه. وضحلي شنو تقصد او دزلي رابط منشورها.`;
+  }
+  let pub = draft.public;
+  if (priv && !/خاص/.test(pub)) pub = PUBLIC_DM;
+  return { ...draft, public: pub, private: clip(priv, 1500) };
 }
 
 /** يرسل الرد العلني و/أو الرسالة الخاصة. لا يرمي. */
@@ -247,7 +287,7 @@ export async function handleComment(ev, deps) {
         maxTokens: 350,
         temperature: 0.4,
       });
-      draft = parseDraft(r.message?.content);
+      draft = await finishDraft(parseDraft(r.message?.content), { store, shopId: channel.shopId });
     } catch {}
   }
   if (!draft) return pending(null, 'تعذّر على الموظف الذكي كتابة رد: اكتبه بنفسك');

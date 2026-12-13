@@ -1,6 +1,7 @@
 // 🔁 مسار الرسالة الواردة: قناة → منع التكرار → تسجيل → تجميع الرسائل المتتالية → الموظف الذكي → إرسال.
 
 import { compactMemory, reply } from './agent/agent.js';
+import { matchScreenshot, shotReply } from './agent/screenshot.js';
 import { makeLlm } from './agent/llm.js';
 import { fetchImage, sendText } from './channels/meta.js';
 import { makeNotifier } from './channels/telegram.js';
@@ -71,12 +72,51 @@ export async function handleInbound(ev, deps) {
 
   const secrets = await store.shopSecrets(shop);
   const notify = makeNotifier(secrets, fetchFn);
-  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, imageRefs: ev.images ?? [], token: channel.token, graph });
-
   // channelFor يعيد externalId، وsendText ينتظر channelId (كان رابط واتساب يخرج /undefined/messages)
-  const sent = await sendText({ ...channel, channelId: channel.externalId }, ev.userId, out.text, { graph, fetchFn });
+  const to = { ...channel, channelId: channel.externalId };
+
+  // صورة بلا رابط: لقطة من منشور للمحل نعرّفها، وغيرها تنتظر رد إنسان (قرار صاحب المحل)
+  if (ev.images?.length && !urls.length) {
+    const photo = await answerPhoto({ store, env, conv, settings, secrets, notify, fetchFn, ref: ev.images[0], token: channel.token, graph });
+    if (!photo.text) return { status: photo.status };
+    const ok = await sendText(to, ev.userId, photo.text, { graph, fetchFn });
+    if (ok) await store.addMessage(convId, 'assistant', photo.text);
+    return { status: ok ? photo.status : 'send_failed', text: photo.text };
+  }
+
+  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, token: channel.token, graph });
+  const sent = await sendText(to, ev.userId, out.text, { graph, fetchFn });
   if (sent) await store.addMessage(convId, 'assistant', out.text);
   return { status: sent ? out.status : 'send_failed', text: out.text };
+}
+
+/**
+ * صورة من الزبون: إن كانت لقطة من منشور أو ريلز لمادة نعرفها نرسل رابط المنشور ونسأل «هل هذه هي المادة؟»،
+ * وإلا لا نرد ونحوّل المحادثة لإنسان بصمت (مع تنبيه للمحل).
+ * @returns {Promise<{status: string, text?: string}>}
+ */
+export async function answerPhoto({ store, env, conv, settings, secrets, notify, fetchFn = fetch, ref, token, graph }) {
+  const toHuman = async (why) => {
+    const hours = Number(settings.handoffHours ?? 12);
+    await store.setState(conv.id, 'human', new Date(Date.now() + hours * 3600e3).toISOString());
+    await notify(`📷 زبون أرسل صورة على ${conv.platform}: ${conv.user_name ?? ''}\n${why}، رد عليه بنفسك.`);
+    return { status: 'photo_human' };
+  };
+  const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
+  const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
+  if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) return toHuman('الموظف الذكي متوقف الآن');
+  const image = await fetchImage(ref, { token, graph, fetchFn });
+  if (!image) return toHuman('تعذّر فتح الصورة');
+  let found;
+  try {
+    found = await matchScreenshot({ store, llm, shopId: conv.shop_id, image });
+  } catch {
+    return toHuman('تعذّر تحليل الصورة');
+  }
+  if (!found.matches.length) {
+    return toHuman(found.screenshot ? `لقطة من منشور لم أجد مادتها (بحثت عن «${found.query}»)` : 'الموظف الذكي لا يرد على الصور');
+  }
+  return { status: 'photo_match', text: shotReply(found.matches, settings) };
 }
 
 /** قلب الرد (مشترك بين القنوات وتجربة المحادثة من البرنامج). */
@@ -94,7 +134,7 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
     const key = await resolveLinkKey(u, fetchFn);
     if (key) linkHits.push({ key, product: await store.productByLink(conv.shop_id, key) });
   }
-  const images = [];
+  const images = []; // الصور لا تصل هنا: answerPhoto يتولاها
   for (const ref of imageRefs.slice(0, 2)) {
     const d = await fetchImage(ref, { token, graph, fetchFn });
     if (d) images.push(d);

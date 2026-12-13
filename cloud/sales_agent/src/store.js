@@ -409,6 +409,19 @@ export class Store {
     return this.db.prepare('SELECT * FROM products WHERE shop_id = ? AND pid = ?').bind(shopId, Number(pid)).first();
   }
 
+  /** رابط منشور واحد (https) لكل مادة لها منشور مسجّل: Map pid → url. */
+  async postLinks(shopId, pids) {
+    const out = new Map();
+    const list = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 90);
+    if (!list.length) return out;
+    const { results } = await this.db
+      .prepare(`SELECT pid, url FROM product_links WHERE shop_id = ? AND pid IN (${list.map(() => '?').join(',')}) AND url LIKE 'https://%' ORDER BY link_key`)
+      .bind(shopId, ...list)
+      .all();
+    for (const r of results) if (!out.has(Number(r.pid))) out.set(Number(r.pid), r.url);
+    return out;
+  }
+
   async productByLink(shopId, key) {
     return this.db
       .prepare('SELECT p.* FROM product_links l JOIN products p ON p.shop_id = l.shop_id AND p.pid = l.pid WHERE l.shop_id = ? AND l.link_key = ?')

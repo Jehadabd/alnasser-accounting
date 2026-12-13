@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { handleComment, isEmptyish, parseComments, parseDraft, skipReason } from '../src/comments.js';
+import { finishDraft, handleComment, isEmptyish, parseComments, parseDraft, skipReason } from '../src/comments.js';
 import { makeHandler } from '../src/index.js';
 import { linkPage } from '../src/channels/fblogin.js';
 import { ENC_KEY, fakeFetch, freshStore, licenseKit, llmScript } from './helpers.js';
@@ -62,8 +62,8 @@ test('الفلاتر: تعليقنا، رد داخل نقاش، إيموجي، �
 });
 
 test('المسودة: الرد العلني بلا أرقام ولا روابط، والخاصة بلا روابط', () => {
-  assert.deepEqual(parseDraft('```json\n{"public":"تدلل","private":"سعرها 15,000 دينار، تريدها؟"}\n```'), { skip: false, public: 'تدلل', private: 'سعرها 15,000 دينار، تريدها؟' });
-  assert.equal(parseDraft('{"public":"سعرها 15000","private":"تفاصيل"}').public, 'أرسلنا لك التفاصيل بالخاص 🌹');
+  assert.deepEqual(parseDraft('```json\n{"public":"تدلل","private":"سعرها 15,000 دينار، تريدها؟"}\n```'), { skip: false, public: 'تدلل', private: 'سعرها 15,000 دينار، تريدها؟', about: 'post', query: '' });
+  assert.equal(parseDraft('{"public":"سعرها 15000","private":"تفاصيل"}').public, 'تم الرد عليك على الخاص 🌹');
   assert.equal(parseDraft('{"public":"زورونا www.x.com","private":""}').public, 'شكراً لك 🌹');
   assert.equal(parseDraft('{"public":"تدلل","private":"اضغط https://evil.x"}').private, '');
   assert.equal(parseDraft('{"skip":true}').skip, true);
@@ -204,4 +204,36 @@ test('ربط فيسبوك: feed يُضاف فقط إن مُنحت صلاحيات
     assert.deepEqual(r.comments, { facebook: feed, instagram: feed });
     assert.equal(r.steps.some((s) => s.warn), !feed);
   }
+});
+
+test('تعليق يسأل عن مادة أخرى: علني «تم الرد على الخاص» وخاص بقائمة مطابقة بأسعارها وروابطها', async () => {
+  const { store } = await setup();
+  await store.syncCatalog('S1', {
+    products: [
+      { id: 7, name: 'شاحن ايفون 20 واط', retail: 18000, qty: 4 },
+      { id: 8, name: 'شاحن ايفون سلك', retail: 6000, qty: 0 },
+    ],
+    links: [{ key: 'instagram:Ch7', pid: 7, url: 'https://www.instagram.com/reel/Ch7/' }],
+  });
+  const llm = llmScript([draft({ about: 'other', query: 'شاحن ايفون', public: 'هلا بيك', private: 'هلا بيك عيوني 🌹' })]);
+  const f = graph(llm);
+  const [ev] = parseComments(fbBody({ message: 'عدكم شاحن ايفون؟' }));
+  const r = await handleComment(ev, { store, env, fetchFn: f, now: NOW });
+  assert.equal(r.status, 'sent');
+  const pub = f.calls.find((c) => c.url.includes('/C1/comments'));
+  assert.equal(new URL(pub.url).searchParams.get('message'), 'تم الرد عليك على الخاص 🌹');
+  const text = f.calls.find((c) => c.url.includes('/P1/messages')).body.message.text;
+  assert.match(text, /^هلا بيك عيوني 🌹\n/);
+  assert.match(text, /1\) «شاحن ايفون 20 واط» بـ 18,000 دينار\nhttps:\/\/www\.instagram\.com\/reel\/Ch7\//, 'المتوفر وذو المنشور أولاً، والرابط من قاعدة المحل');
+  assert.match(text, /2\) «شاحن ايفون سلك» \(غير متوفرة حالياً\)/);
+  assert.match(text, /يا وحدة تريد؟/);
+});
+
+test('مادة أخرى غير موجودة: سؤال بالخاص بلا سعر', async () => {
+  const { store } = await setup();
+  const d = await finishDraft(parseDraft('{"about":"other","query":"مكنسة","public":"","private":""}'), { store, shopId: 'S1' });
+  assert.match(d.private, /«مكنسة» ما لكيته/);
+  assert.equal(d.public, 'تم الرد عليك على الخاص 🌹');
+  const g = await finishDraft(parseDraft('{"about":"general","public":"شكراً الك 🌹","private":""}'), { store, shopId: 'S1' });
+  assert.equal(g.public, 'شكراً الك 🌹', 'مدح بلا خاص: الرد العلني كما هو');
 });
