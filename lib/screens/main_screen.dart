@@ -880,8 +880,8 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
     );
   }
 
-  /// شبكة الأزرار: الأعمدة تُحسب من العرض بحيث تمتلئ الصفوف (لا زر يتيم في
-  /// صف وحده)، والأقسام في الشاشات العريضة صف واحد ببطاقات عمودية.
+  /// شبكة الأزرار: الأعمدة تُحسب من العرض، والصف الأخير الناقص تتمدد بطاقاته
+  /// لتملأ العرض، والأقسام في الشاشات العريضة صف واحد ببطاقات عمودية.
   Widget _grid(List<_HomeItem> items, {required bool big, required int startIndex}) {
     if (items.isEmpty) return const SizedBox.shrink();
     return LayoutBuilder(builder: (context, c) {
@@ -892,15 +892,19 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
       } else {
         cols = w >= 1050 ? items.length.clamp(1, 6).toInt() : (w >= 640 ? 3 : 2);
       }
-      // توازن الصفوف: 4 عناصر في 3 أعمدة ← عمودان (2+2) بدل (3+1).
-      if (items.length > cols && items.length % cols == 1 && cols > 2) cols--;
+      // توازن الصفوف: 4 عناصر في 3 أعمدة ← عمودان (2+2) بدل (3+1). مع صفوف أكثر
+      // تبقى الأعمدة كما هي، والصف الأخير الناقص تتمدد بطاقاته لتملأ العرض.
+      if (cols > 2 && (big ? items.length == cols + 1 : items.length > cols && items.length % cols == 1)) cols--;
       const gap = 14.0;
       final cardW = (w - gap * (cols - 1)) / cols;
+      final full = items.length - items.length % cols; // عدد بطاقات الصفوف الكاملة
+      final tail = items.length - full; // بطاقات الصف الأخير الناقص
+      final tailW = !big || tail == 0 ? cardW : (w - gap * (tail - 1)) / tail;
       final vertical = !big && cardW < 250;
       return Wrap(spacing: gap, runSpacing: gap, children: [
         for (var i = 0; i < items.length; i++)
           SizedBox(
-            width: cardW,
+            width: i < full ? cardW : tailW,
             height: big ? 108 : (vertical ? 132 : 94),
             child: _HomeFadeIn(
               index: startIndex + i,
