@@ -206,3 +206,19 @@ test('ما في الصورة الرابعة: «ومواد اوليه» وعند�
   assert.match(replyProblem({ text: ASK, history: [{ role: 'user', content: 'شكرا' }], ground: null, used: new Set(), facts }), /محفوظة/);
   assert.equal(replyProblem({ text: ASK, history: [{ role: 'user', content: 'شكرا' }], ground: null, used: new Set(), facts: {} }), null);
 });
+
+test('ما في الصورة الخامسة: النموذج بحث بنفسه وقال «ماكو مواد أولية» وعندنا مادتان ← إعادة، ومع الإصرار قائمة الأسماء', async () => {
+  const opts = [{ name: 'مادة أولية أ', retail: 1000 }, { name: 'مادة أولية ب', retail: 2000 }];
+  const history = [{ role: 'user', content: 'عدكم مواد اولية' }];
+  const NO = 'ماكو «مواد أولية» عندنا هسه.\n\nتقدر تكتبلي اسم المادة أو ترسل لي رابط المنشور؟';
+  assert.match(replyProblem({ text: NO, history, ground: { anyOk: true, options: opts }, used: new Set(['search_products']) }), /غير موجودة/);
+  assert.match(replyProblem({ text: NO, history, ground: { anyOk: true, options: opts.slice(0, 1) }, used: new Set(['search_products']) }), /غير موجودة/, 'مادة واحدة تكفي');
+  assert.equal(replyProblem({ text: 'ماكو مادة أولية أ هسه، بس اكو مادة أولية ب', history, ground: { anyOk: true, options: opts }, used: new Set(['search_products']) }), null, 'ذكر المواد بأسمائها');
+  assert.equal(replyProblem({ text: 'اكو مادة أولية أ بـ 1000 ومادة أولية ب بـ 2000، أي وحدة؟', history, ground: { anyOk: true, options: opts }, used: new Set(['search_products']) }), null);
+});
+
+test('النموذج استدعى browse_products بنفسه ثم اخترع أقساماً ← يُرفض، والرد الآمن يعرض مواد بأسعارها', async () => {
+  const ground = { anyOk: true, cats: [], examples: [{ name: 'مادة البيع 1', retail: 500 }, { name: 'مادة البيع 2', retail: 750 }] };
+  const BAD = 'هلا بيك 🌹 عدنا أقسام: إكسسوارات، أدوات منزلية، أدوات مكتبية.\n\nشنو تحتاج بالضبط؟';
+  assert.match(replyProblem({ text: BAD, history: [{ role: 'user', content: 'شنو المواد الي عدكم' }], ground, used: new Set(['browse_products']) }), /لم يقسّم/);
+});
