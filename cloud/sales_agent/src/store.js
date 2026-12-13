@@ -49,6 +49,7 @@ export class Store {
       id: r.id,
       settings: safeJson(r.settings_json),
       catalogSyncedAt: r.catalog_synced_at,
+      licenseUntil: r.license_until ?? null,
       hasSecrets: !!r.secrets_enc,
       _secretsEnc: r.secrets_enc,
     };
@@ -81,6 +82,94 @@ export class Store {
       .bind(day, shopId, cap)
       .first();
     return !!r;
+  }
+
+  /**
+   * يحفظ نهاية ترخيص المحل وآخر ظهور له (مرة في الساعة على الأكثر، أو فوراً إن تغيّر الترخيص).
+   * until = 0 ترخيص بلا انتهاء.
+   */
+  async noteLicense(shopId, until, now = Date.now()) {
+    await this.db
+      .prepare(
+        `UPDATE shops SET license_until = ?1, seen_at = ?2
+         WHERE id = ?3 AND (license_until IS NOT ?1 OR seen_at IS NULL OR seen_at < ?2 - 3600000)`,
+      )
+      .bind(until, now, shopId)
+      .run();
+  }
+
+  // ───────────────────────── المشتركون (شاشة المالك) ─────────────────────────
+
+  /** كل المحلات مع حالة الترخيص وتقدير حجم بياناتها بالبايت. */
+  async ownerShops() {
+    const shops = (await this.db
+      .prepare('SELECT id, settings_json, license_until, seen_at, created_at FROM shops ORDER BY seen_at DESC')
+      .all()).results ?? [];
+    const per = async (sql) => {
+      const m = new Map();
+      for (const r of (await this.db.prepare(sql).all()).results ?? []) m.set(r.shop_id, r);
+      return m;
+    };
+    const B = (x) => `IFNULL(LENGTH(CAST(${x} AS BLOB)), 0)`;
+    const products = await per(
+      `SELECT shop_id, COUNT(*) n, SUM(${B('name')} + ${B('aliases')} + ${B('category')} + ${B('barcode')} + ${B('unit')}) b
+       FROM products GROUP BY shop_id`,
+    );
+    const convs = await per(
+      `SELECT shop_id, COUNT(*) n, SUM(${B('summary')} + ${B('facts_json')}) b, MAX(last_in_at) last FROM conversations GROUP BY shop_id`,
+    );
+    const msgs = await per(
+      `SELECT c.shop_id, COUNT(*) n, SUM(${B('m.content')}) b FROM messages m JOIN conversations c ON c.id = m.conv_id GROUP BY c.shop_id`,
+    );
+    const orders = await per(`SELECT shop_id, COUNT(*) n, SUM(${B('items_json')} + ${B('address')} + ${B('note')}) b FROM orders GROUP BY shop_id`);
+    const comments = await per(
+      `SELECT shop_id, COUNT(*) n, SUM(${B('text')} + ${B('reply_public')} + ${B('reply_private')}) b FROM comment_replies GROUP BY shop_id`,
+    );
+    const links = await per(`SELECT shop_id, COUNT(*) n, SUM(${B('url')} + ${B('link_key')}) b FROM product_links GROUP BY shop_id`);
+    const caps = await per(`SELECT shop_id, COUNT(*) n, SUM(${B('caption')}) b FROM post_captions GROUP BY shop_id`);
+    // تقريب: كل صف يكلّف ~100 بايت فوق نصوصه، والمواد تُفهرس مرة ثانية للبحث
+    const est = (r, row, mult = 1) => (r ? Math.round((Number(r.b ?? 0) + Number(r.n ?? 0) * row) * mult) : 0);
+    return shops.map((s) => {
+      const p = products.get(s.id), c = convs.get(s.id), m = msgs.get(s.id), o = orders.get(s.id), k = comments.get(s.id);
+      return {
+        id: s.id,
+        name: safeJson(s.settings_json).shopName || '',
+        licenseUntil: s.license_until ?? null,
+        seenAt: s.seen_at ?? null,
+        createdAt: s.created_at,
+        lastMessageAt: c?.last ?? null,
+        counts: { products: p?.n ?? 0, conversations: c?.n ?? 0, messages: m?.n ?? 0, orders: o?.n ?? 0, comments: k?.n ?? 0 },
+        bytes: est(p, 100, 2) + est(c, 150) + est(m, 80) + est(o, 120) + est(k, 150) + est(links.get(s.id), 60) + est(caps.get(s.id), 60),
+      };
+    });
+  }
+
+  /** حجم القاعدة كلها كما تعيده D1 (إن توفر). */
+  async dbSize() {
+    const r = await this.db.prepare('SELECT 1').run();
+    const n = Number(r?.meta?.size_after);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  /** يحذف كل بيانات المحل من الخادم. يعيد عدد الأوامر المنفّذة. */
+  async purgeShop(shopId) {
+    const q = (sql) => this.db.prepare(sql).bind(shopId);
+    const stmts = [
+      q('DELETE FROM messages WHERE conv_id IN (SELECT id FROM conversations WHERE shop_id = ?)'),
+      q('DELETE FROM conversations WHERE shop_id = ?'),
+      q('DELETE FROM products_fts WHERE shop_id = ?'),
+      q('DELETE FROM products WHERE shop_id = ?'),
+      q('DELETE FROM product_links WHERE shop_id = ?'),
+      q('DELETE FROM post_captions WHERE shop_id = ?'),
+      q('DELETE FROM orders WHERE shop_id = ?'),
+      q('DELETE FROM comment_replies WHERE shop_id = ?'),
+      q('DELETE FROM channels WHERE shop_id = ?'),
+      q('DELETE FROM meta_apps WHERE shop_id = ?'),
+      q('DELETE FROM fb_logins WHERE shop_id = ?'),
+      q('DELETE FROM shops WHERE id = ?'),
+    ];
+    await this._batch(stmts);
+    return stmts.length;
   }
 
   // ───────────────────────── القنوات ─────────────────────────
@@ -314,15 +403,16 @@ export class Store {
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO products (shop_id, pid, name, unit, retail, wholesale, qty, category, barcode, aliases, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO products (shop_id, pid, name, unit, retail, wholesale, qty, category, barcode, aliases, added_at, avail_until, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(shop_id, pid) DO UPDATE SET name = excluded.name, unit = excluded.unit,
                retail = excluded.retail, wholesale = excluded.wholesale, qty = excluded.qty,
                category = excluded.category, barcode = excluded.barcode, aliases = excluded.aliases,
+               added_at = excluded.added_at, avail_until = excluded.avail_until,
                updated_at = excluded.updated_at`,
           )
           .bind(shopId, pid, String(p.name).trim(), p.unit ?? null, num(p.retail), num(p.wholesale), num(p.qty),
-            p.category ?? null, p.barcode ?? null, aliases, t),
+            p.category ?? null, p.barcode ?? null, aliases, msTime(p.addedAt), msTime(p.availUntil), t),
       );
       stmts.push(
         this.db
@@ -694,6 +784,13 @@ export function cleanAliases(v) {
     .filter(Boolean);
   const out = [...new Set(list)].slice(0, 15).join('، ');
   return out ? out.slice(0, 600) : null;
+}
+
+/** وقت بالميلي ثانية من رقم أو نص تاريخ، أو null. */
+export function msTime(v) {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : /^\d+$/.test(String(v)) ? Number(v) : Date.parse(String(v));
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
 }
 
 function num(v) {

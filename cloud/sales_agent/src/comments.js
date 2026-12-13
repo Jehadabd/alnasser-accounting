@@ -14,6 +14,7 @@ import { makeNotifier } from './channels/telegram.js';
 import { makeLlm } from './agent/llm.js';
 import { fmt, productView } from './agent/tools.js';
 import { linkKey } from './links.js';
+import { shopLicenseExpired } from './auth.js';
 import { clip } from './util.js';
 
 export const COMMENT_MODES = ['off', 'approve', 'auto'];
@@ -253,6 +254,7 @@ export async function handleComment(ev, deps) {
 
   const shop = await store.getShop(channel.shopId);
   const settings = shop?.settings ?? {};
+  if (shopLicenseExpired(shop)) return { status: 'license_expired' };
   const mode = COMMENT_MODES.includes(settings.comments) ? settings.comments : 'off';
   if (mode === 'off') return { status: 'comments_off' };
   if (settings.paused) return { status: 'paused' };

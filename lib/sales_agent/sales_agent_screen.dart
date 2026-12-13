@@ -206,6 +206,8 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   final _extra = TextEditingController();
   final _tgToken = TextEditingController();
   final _tgChat = TextEditingController();
+  final _availMonths = TextEditingController(text: '6');
+  String _stockMode = 'qty';
   bool _enabled = false;
   bool _paused = false;
   String _commentsMode = 'off';
@@ -224,7 +226,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
 
   @override
   void dispose() {
-    for (final c in [_url, _shop, _address, _hours, _delivery, _extra, _tgToken, _tgChat]) {
+    for (final c in [_url, _shop, _address, _hours, _delivery, _extra, _tgToken, _tgChat, _availMonths]) {
       c.dispose();
     }
     super.dispose();
@@ -252,6 +254,9 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       _extra.text = '${st['extra'] ?? ''}';
       _paused = st['paused'] == true;
       _commentsMode = const ['off', 'approve', 'auto'].contains(st['comments']) ? '${st['comments']}' : 'off';
+      _stockMode = st['stockMode'] == 'period' ? 'period' : 'qty';
+      final months = (st['availMonths'] as num?)?.toInt();
+      if (months != null && months > 0) _availMonths.text = '$months';
       _status = s;
       _statusError = '';
     } catch (e) {
@@ -278,6 +283,8 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
           'paused': _paused,
           'showQty': false, // 🔒 الكمية والكلفة لا تصل للموظف الذكي أبداً
           'comments': _commentsMode,
+          'stockMode': _stockMode,
+          'availMonths': int.tryParse(_availMonths.text.trim()) ?? 0,
         },
         ai: {
           'models': [for (final m in chain) {'provider': m.provider.name, 'model': m.model}],
@@ -383,6 +390,31 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
             ],
             onChanged: (v) => setState(() => _commentsMode = v ?? 'off'),
           ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            initialValue: _stockMode,
+            decoration: _dec('كيف يعرف الموظف أن المادة متوفرة'),
+            items: const [
+              DropdownMenuItem(value: 'qty', child: Text('من الكمية في المخزن (الرقم لا يُقال للزبون)')),
+              DropdownMenuItem(value: 'period', child: Text('من مدة التوفر (لمن لا يتابع الكميات)')),
+            ],
+            onChanged: (v) => setState(() => _stockMode = v ?? 'qty'),
+          ),
+          if (_stockMode == 'period') ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _availMonths,
+              keyboardType: TextInputType.number,
+              decoration: _dec('كل مادة أضفتها خلال آخر كم شهر تُعتبر متوفرة', hint: '6 أو 12'),
+            ),
+            const SizedBox(height: 4),
+            const Text('وتستطيع جعل مادة معيّنة متاحة لمدة تختارها من تبويب «المواد». 0 = لا شيء متوفر إلا ما تعلّمه يدوياً.',
+                style: TextStyle(fontSize: 12, color: kSetMuted)),
+          ] else ...[
+            const SizedBox(height: 4),
+            const Text('إن طلب الزبون أكثر من الموجود يقول له الموظف «هذه الكمية غير متوفرة حالياً» دون ذكر الرقم.',
+                style: TextStyle(fontSize: 12, color: kSetMuted)),
+          ],
         ],
         icon: Icons.storefront_rounded,
         hint: 'الأسعار والتوفر تُقرأ من المواد مباشرة؛ هنا ما لا يوجد في المواد.',
@@ -946,6 +978,9 @@ class _LinksTabState extends State<_LinksTab> {
   Map<String, Object?>? _product;
   List<Map<String, Object?>> _links = const [];
   List<Map<String, Object?>> _aliasRows = const [];
+  List<Map<String, Object?>> _availRows = const [];
+  int? _availUntil;
+  int _availPick = 6;
 
   @override
   void initState() {
@@ -965,6 +1000,7 @@ class _LinksTabState extends State<_LinksTab> {
     final db = await DatabaseService().database;
     _links = await SalesAgentStore.links(db);
     _aliasRows = await SalesAgentStore.allAliases(db);
+    _availRows = await SalesAgentStore.allAvailability(db);
     if (mounted) setState(() {});
   }
 
@@ -983,9 +1019,11 @@ class _LinksTabState extends State<_LinksTab> {
   Future<void> _pick(Map<String, Object?> m) async {
     final db = await DatabaseService().database;
     final a = await SalesAgentStore.aliasesOf(db, (m['id'] as num).toInt());
+    final until = await SalesAgentStore.availableUntil(db, (m['id'] as num).toInt());
     if (!mounted) return;
     setState(() {
       _product = m;
+      _availUntil = until;
       _search.text = '${m['name']}';
       _aliases.text = a;
       _matches = const [];
@@ -1000,6 +1038,21 @@ class _LinksTabState extends State<_LinksTab> {
     if (!mounted) return;
     _toast(context, 'حُفظت — تُرفع مع المزامنة القادمة');
     await _reload();
+  }
+
+  Future<void> _saveAvailability(int months) async {
+    final db = await DatabaseService().database;
+    final id = (_product!['id'] as num).toInt();
+    await SalesAgentStore.setAvailableFor(db, id, months);
+    _availUntil = await SalesAgentStore.availableUntil(db, id);
+    if (!mounted) return;
+    _toast(context, months > 0 ? 'صارت متاحة — تُرفع مع المزامنة القادمة' : 'أُلغيت — تُرفع مع المزامنة القادمة');
+    await _reload();
+  }
+
+  static String _day(Object? ms) {
+    final d = DateTime.fromMillisecondsSinceEpoch((ms as num).toInt());
+    return '${d.year}/${d.month}/${d.day}';
   }
 
   @override
@@ -1033,6 +1086,43 @@ class _LinksTabState extends State<_LinksTab> {
       ],
           icon: Icons.translate_rounded,
           hint: 'افصل بين الأسماء بفاصلة. اكتب الاسم الشعبي والإنكليزي والأخطاء الشائعة، فيفهم الموظف الزبون مهما كتب.'),
+      _section('مدة توفر المادة', [
+        Text(
+          _product == null
+              ? 'اختر مادة أولاً'
+              : _availUntil == null
+                  ? 'غير معلَّمة'
+                  : 'متاحة حتى ${_day(_availUntil)}',
+          style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText),
+        ),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: DropdownButtonFormField<int>(
+              initialValue: _availPick,
+              decoration: _dec('متاحة لمدة'),
+              items: const [
+                DropdownMenuItem(value: 1, child: Text('شهر')),
+                DropdownMenuItem(value: 3, child: Text('3 أشهر')),
+                DropdownMenuItem(value: 6, child: Text('6 أشهر')),
+                DropdownMenuItem(value: 12, child: Text('سنة')),
+                DropdownMenuItem(value: 24, child: Text('سنتان')),
+              ],
+              onChanged: (v) => setState(() => _availPick = v ?? 6),
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            onPressed: _product == null ? null : () => _saveAvailability(_availPick),
+            style: FilledButton.styleFrom(backgroundColor: kSetNavy, minimumSize: const Size(0, 46)),
+            child: const Text('اجعلها متاحة'),
+          ),
+          if (_availUntil != null)
+            TextButton(onPressed: () => _saveAvailability(0), child: const Text('إلغاء')),
+        ]),
+      ],
+          icon: Icons.event_available_rounded,
+          hint: 'يُستعمل حين تختار في تبويب «المحل» أن التوفر من مدة التوفر لا من الكمية.'),
       _section('ربط فيديو أو منشور بالمادة', [
         TextField(controller: _url, textDirection: TextDirection.ltr, decoration: _dec('رابط الفيديو/المنشور', hint: 'https://www.tiktok.com/@shop/video/...')),
         const SizedBox(height: 10),
@@ -1087,6 +1177,21 @@ class _LinksTabState extends State<_LinksTab> {
             onTap: () => _pick({'id': a['product_id'], 'name': a['product_name']}),
           ),
       ], icon: Icons.translate_rounded, color: kSetGreen),
+      _section('مواد معلَّمة متاحة (${_availRows.length})', [
+        if (_availRows.isEmpty) const Text('لا توجد بعد', style: TextStyle(color: kSetMuted)),
+        for (final a in _availRows)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('${a['product_name']}', style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+            subtitle: Text(
+              (a['until_ms'] as num).toInt() < DateTime.now().millisecondsSinceEpoch
+                  ? 'انتهت في ${_day(a['until_ms'])}'
+                  : 'متاحة حتى ${_day(a['until_ms'])}',
+            ),
+            trailing: const Icon(Icons.edit_outlined, size: 20, color: kSetMuted),
+            onTap: () => _pick({'id': a['product_id'], 'name': a['product_name']}),
+          ),
+      ], icon: Icons.event_available_rounded, color: kSetGreen),
     ]);
   }
 }

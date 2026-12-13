@@ -8,6 +8,7 @@ import { fetchImage, sendText } from './channels/meta.js';
 import { makeNotifier } from './channels/telegram.js';
 import { extractUrls, resolveLinkKey } from './links.js';
 import { productByCaption } from './captions.js';
+import { shopLicenseExpired } from './auth.js';
 import { clip, sleep } from './util.js';
 
 export const FALLBACK_TEXT = 'أهلاً بك 🌹 سيرد عليك أحد موظفينا قريباً.';
@@ -43,6 +44,9 @@ export async function handleInbound(ev, deps) {
   }
 
   if (!(await store.claimMessage(`${ev.platform}:${ev.mid}`))) return { status: 'duplicate' };
+
+  // اشتراك المحل انتهى: لا رد ولا استدعاء للنموذج ولا تخزين للرسالة
+  if (shopLicenseExpired(await store.getShop(channel.shopId))) return { status: 'license_expired' };
 
   // ريلز أو منشور شاركه الزبون من التطبيق: نسأل Graph عن رابطه الدائم ليطابق الروابط المحفوظة
   const shared = await permalinks(ev.mediaIds, { token: channel.token, graph, fetchFn });

@@ -6,6 +6,7 @@
 //   • sales_agent_orders   — طلبات الزبائن من السحابة. «موافقة» تفتح فاتورة جاهزة، وبعد حفظها يُغلق الطلب
 //                            ويُربط برقم الفاتورة (invoice_id).
 //   • sales_agent_aliases  — أسماء أخرى للمادة يستعملها الزبائن (شعبية، بالإنكليزي، بأخطاء شائعة).
+//   • sales_agent_availability — «متاحة حتى» لكل مادة، لطريقة «مدة التوفر» بدل الكمية.
 
 import 'dart:convert';
 
@@ -17,6 +18,7 @@ class SalesAgentStore {
   SalesAgentStore._();
 
   static bool _orderCols = false;
+  static bool? _productCreatedAt;
 
   static Future<void> ensure(DatabaseExecutor db) async {
     await db.execute('''
@@ -61,6 +63,44 @@ class SalesAgentStore {
         aliases TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sales_agent_availability (
+        product_id INTEGER PRIMARY KEY,
+        until_ms INTEGER NOT NULL,
+        months INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+      )''');
+  }
+
+  // ───────────────────────── مدة التوفر ─────────────────────────
+
+  /// «متاحة حتى» لمادة بالميلي ثانية، أو null.
+  static Future<int?> availableUntil(DatabaseExecutor db, int productId) async {
+    await ensure(db);
+    final r = await db.query('sales_agent_availability', where: 'product_id = ?', whereArgs: [productId], limit: 1);
+    return r.isEmpty ? null : (r.first['until_ms'] as num).toInt();
+  }
+
+  /// يجعل المادة متاحة لعدد أشهر من اليوم (0 = إلغاء). تُرفع مع المزامنة القادمة.
+  static Future<void> setAvailableFor(DatabaseExecutor db, int productId, int months) async {
+    await ensure(db);
+    if (months <= 0) {
+      await db.delete('sales_agent_availability', where: 'product_id = ?', whereArgs: [productId]);
+      return;
+    }
+    final now = DateTime.now();
+    final until = DateTime(now.year, now.month + months, now.day, 23, 59);
+    await db.rawInsert(
+        'INSERT OR REPLACE INTO sales_agent_availability (product_id, until_ms, months, updated_at) VALUES (?, ?, ?, ?)',
+        [productId, until.millisecondsSinceEpoch, months, now.toIso8601String()]);
+  }
+
+  static Future<List<Map<String, Object?>>> allAvailability(DatabaseExecutor db) async {
+    await ensure(db);
+    return db.rawQuery('''
+      SELECT v.product_id, v.until_ms, v.months, p.name AS product_name FROM sales_agent_availability v
+      JOIN products p ON p.id = v.product_id AND COALESCE(p.is_deleted, 0) = 0
+      ORDER BY v.until_ms DESC''');
   }
 
   // ───────────────────────── الأسماء الأخرى ─────────────────────────
@@ -133,23 +173,37 @@ class SalesAgentStore {
   // ───────────────────────── الكاتالوج ─────────────────────────
 
   /// المواد كما تُرفع: الاسم، الوحدة، سعر المفرد (سعر 1)، سعر الجملة (سعر 2)، الكمية، القسم، الباركود،
-  /// والأسماء الأخرى.
+  /// والأسماء الأخرى، ووقت إضافة المادة و«متاحة حتى» (لطريقة مدة التوفر). سعر الكلفة لا يُرفع أبداً.
   static Future<List<Map<String, Object?>>> currentCatalog(DatabaseExecutor db) async {
     await ensure(db);
+    _productCreatedAt ??= (await db.rawQuery('PRAGMA table_info(products)')).any((c) => c['name'] == 'created_at');
+    final created = _productCreatedAt! ? 'p.created_at' : 'NULL';
     final rows = await db.rawQuery('''
       SELECT p.id, p.name, p.unit,
              CASE WHEN COALESCE(p.price1, 0) > 0 THEN p.price1 ELSE p.unit_price END AS retail,
-             p.price2 AS wholesale, p.stock_quantity AS qty, c.name AS category, p.barcode, a.aliases
+             p.price2 AS wholesale, p.stock_quantity AS qty, c.name AS category, p.barcode, a.aliases,
+             $created AS created_at, v.until_ms AS avail_until
       FROM products p LEFT JOIN categories c ON c.id = p.category_id
       LEFT JOIN sales_agent_aliases a ON a.product_id = p.id
+      LEFT JOIN sales_agent_availability v ON v.product_id = p.id
       WHERE COALESCE(p.is_deleted, 0) = 0 AND TRIM(COALESCE(p.name, '')) <> ''
       ORDER BY p.id''');
-    return [for (final r in rows) Map<String, Object?>.from(r)];
+    return [
+      for (final r in rows)
+        {
+          for (final e in r.entries)
+            if (e.key != 'created_at' && e.key != 'avail_until') e.key: e.value,
+          'addedAt': DateTime.tryParse('${r['created_at'] ?? ''}')?.millisecondsSinceEpoch,
+          'availUntil': r['avail_until'],
+        },
+    ];
   }
 
   /// بصمة مادة: تتغير بتغيّر أي حقل يُرفع.
-  static String fingerprint(Map<String, Object?> p) =>
-      jsonEncode([p['name'], p['unit'], p['retail'], p['wholesale'], p['qty'], p['category'], p['barcode'], p['aliases']]);
+  static String fingerprint(Map<String, Object?> p) => jsonEncode([
+        p['name'], p['unit'], p['retail'], p['wholesale'], p['qty'], p['category'], p['barcode'], p['aliases'],
+        p['addedAt'], p['availUntil'],
+      ]);
 
   /// ما تغيّر منذ آخر رفع: مواد جديدة/معدّلة، ومعرّفات حُذفت.
   static ({List<Map<String, Object?>> changed, List<int> deleted, Map<int, String> fps}) diff(

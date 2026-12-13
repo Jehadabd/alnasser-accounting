@@ -20,7 +20,7 @@ const cacheByDb = new WeakMap(); // env.DB → {at, cfg}
 export const FREE_LIMITS = {
   checkedAt: '2026-12-13',
   workers: { requestsPerDay: 100_000, cpuMsPerRequest: 10, memoryMb: 128, subrequestsPerRequest: 50, resetsAt: '00:00 UTC' },
-  d1: { rowsReadPerDay: 5_000_000, rowsWrittenPerDay: 100_000, storageGb: 5, resetsAt: '00:00 UTC' },
+  d1: { rowsReadPerDay: 5_000_000, rowsWrittenPerDay: 100_000, storageGb: 5, perDatabaseMb: 500, resetsAt: '00:00 UTC' },
   sources: [
     'https://developers.cloudflare.com/workers/platform/limits/',
     'https://developers.cloudflare.com/d1/platform/pricing/',
@@ -193,9 +193,53 @@ export async function handleOwner(request, url, route, who, deps) {
       forget(env);
       return json({ ok: true, verifyToken: next.verifyToken });
     }
+    case 'GET /owner/shops': {
+      const now = Date.now();
+      const shops = (await store.ownerShops()).map((x) => ({ ...x, ...licenseView(x.licenseUntil, now), self: x.id === who.shopId }));
+      return json({
+        shops,
+        graceDays: PURGE_GRACE_DAYS,
+        dbBytes: await store.dbSize().catch(() => null),
+        dbLimitBytes: FREE_LIMITS.d1.perDatabaseMb * 1e6,
+      });
+    }
+    case 'POST /owner/shops/purge': {
+      let b;
+      try {
+        b = await request.json();
+      } catch {
+        throw new HttpError(400, 'JSON غير صالح');
+      }
+      const shopId = String(b.shopId ?? '');
+      if (!shopId || String(b.confirm ?? '') !== shopId) throw new HttpError(400, 'أكّد رقم الحساب قبل الحذف');
+      if (shopId === who.shopId) throw new HttpError(400, 'لا يمكن حذف بيانات حساب المالك');
+      const row = (await store.ownerShops()).find((x) => x.id === shopId);
+      if (!row) throw new HttpError(404, 'لا توجد بيانات لهذا الحساب على الخادم');
+      const v = licenseView(row.licenseUntil, Date.now());
+      if (!v.purgeable) throw new HttpError(409, v.why, 'not_purgeable');
+      await store.purgeShop(shopId);
+      return json({ ok: true, freedBytes: row.bytes });
+    }
     default:
       throw new HttpError(404, 'مسار غير معروف');
   }
+}
+
+/** بعد كم يوم من انتهاء الاشتراك يُسمح بحذف بيانات المحل. */
+export const PURGE_GRACE_DAYS = 30;
+
+/** حالة ترخيص محل كما يراها المالك، ومتى يجوز حذف بياناته. */
+export function licenseView(until, now = Date.now()) {
+  const u = Number(until ?? 0);
+  if (until == null) return { license: 'unknown', purgeable: false, why: 'لم يفتح برنامج هذا المحل الخادم منذ التحديث، فلا يُعرف موعد انتهاء اشتراكه' };
+  if (u === 0) return { license: 'forever', purgeable: false, why: 'اشتراك بلا انتهاء' };
+  if (now <= u) return { license: 'active', purgeable: false, why: 'الاشتراك فعّال' };
+  const purgeAt = u + PURGE_GRACE_DAYS * 86400e3;
+  if (now < purgeAt) {
+    const days = Math.ceil((purgeAt - now) / 86400e3);
+    return { license: 'expired', purgeable: false, purgeAt, why: `انتهى الاشتراك، ويُسمح بالحذف بعد ${days} يوم` };
+  }
+  return { license: 'expired', purgeable: true, purgeAt, why: '' };
 }
 
 /** للاختبارات فقط. */

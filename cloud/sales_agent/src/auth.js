@@ -34,6 +34,18 @@ export async function verifyLicense(token, publicKeyHex) {
   }
 }
 
+/** نهاية الترخيص مع المهلة بالميلي ثانية، أو 0 إن كان بلا انتهاء. */
+export function licenseUntil(p) {
+  const n = Number(p?.grc ?? p?.exp ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** هل انتهى ترخيص المحل المحفوظ على الخادم؟ null = لم يُعرف بعد (لم يفتح البرنامج منذ التحديث). */
+export function shopLicenseExpired(shop, now = Date.now()) {
+  const u = Number(shop?.licenseUntil ?? 0);
+  return u > 0 && now > u;
+}
+
 /** هل يحق لهذا الترخيص استعمال الموظف الذكي؟ */
 export function licenseAllows(p, now = Date.now()) {
   if (!p || typeof p !== 'object') return { ok: false, why: 'ترخيص غير صالح' };

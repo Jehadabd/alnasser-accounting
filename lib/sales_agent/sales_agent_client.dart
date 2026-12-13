@@ -155,5 +155,12 @@ class SalesAgentClient {
     return '${j['verifyToken'] ?? ''}';
   }
 
+  /// المحلات المشتركة: حالة الترخيص وحجم البيانات التقريبي، وحجم القاعدة كلها.
+  Future<Map<String, dynamic>> ownerShops() => _send('GET', '/owner/shops');
+
+  /// يحذف كل بيانات محل انتهى اشتراكه منذ 30 يوماً أو أكثر (الخادم يرفض غير ذلك).
+  Future<Map<String, dynamic>> ownerPurgeShop(String shopId) =>
+      _send('POST', '/owner/shops/purge', body: {'shopId': shopId, 'confirm': shopId});
+
   void close() => _http.close();
 }

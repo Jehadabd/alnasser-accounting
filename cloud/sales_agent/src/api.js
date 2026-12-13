@@ -1,6 +1,6 @@
 // 🖥️ واجهة برنامج الحاسوب (Authorization: License <ترخيص البرنامج>).
 
-import { authenticateShop } from './auth.js';
+import { authenticateShop, licenseUntil } from './auth.js';
 import { think } from './pipeline.js';
 import { makeNotifier } from './channels/telegram.js';
 import { checkMetaApp, connectChannel } from './channels/connect.js';
@@ -18,7 +18,7 @@ const MAX_BODY = 2 * 1024 * 1024;
 /** الإعدادات المسموح بها (لا يُخزَّن غيرها) وأنواعها. */
 const SETTINGS = {
   shopName: 'str', address: 'str', hours: 'str', delivery: 'str', extra: 'str', dialect: 'str',
-  paused: 'bool', showQty: 'bool', lowStock: 'num', handoffHours: 'num', dailyCap: 'num', debounceMs: 'num',
+  paused: 'bool', showQty: 'bool', lowStock: 'num', stockMode: 'stock', availMonths: 'num', handoffHours: 'num', dailyCap: 'num', debounceMs: 'num',
   comments: 'mode', commentsPerHour: 'num',
 };
 
@@ -28,6 +28,7 @@ export function cleanSettings(input) {
     if (!(k in (input ?? {}))) continue;
     const v = input[k];
     if (t === 'mode') out[k] = COMMENT_MODES.includes(v) ? v : 'off';
+    else if (t === 'stock') out[k] = v === 'period' ? 'period' : 'qty';
     else if (t === 'str') out[k] = clip(String(v ?? ''), k === 'extra' ? 1200 : 200);
     else if (t === 'bool') out[k] = v === true;
     else if (Number.isFinite(Number(v))) out[k] = Math.max(0, Math.min(Number(v), k === 'dailyCap' ? 100000 : 100000));
@@ -59,6 +60,8 @@ export async function handleApi(request, url, deps) {
   const who = await authenticateShop(request, deps.env);
   const { shopId } = who;
   await store.ensureShop(shopId);
+  // نهاية الترخيص تُحفظ ليتوقف الرد على الزبائن تلقائياً حين تنتهي (الويب هوك لا يحمل ترخيصاً)
+  await store.noteLicense(shopId, licenseUntil(who.payload)).catch(() => {});
   const route = `${request.method} ${url.pathname.replace(/^\/api\/v1/, '')}`;
   // 👑 شاشة «الخادم»: للمالك فقط، والتحقق هنا على الخادم لا في البرنامج
   if (route.split(' ')[1].startsWith('/owner/')) return handleOwner(request, url, route, who, deps);

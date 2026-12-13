@@ -92,17 +92,35 @@ export const TOOL_SPECS = [
 ];
 
 /** شكل مختصر لمادة كما يراها النموذج. الكمية الدقيقة والكلفة لا تصله أبداً (فلا يستطيع ذكرها لأي زبون). */
+const MONTH = 30.44 * 86400e3;
+
+/**
+ * توفر المادة حسب طريقة المحل:
+ * - qty (الافتراضي): من الكمية المرفوعة، والرقم نفسه لا يخرج للنموذج أبداً.
+ * - period: لا كميات؛ المادة متوفرة إن أضيفت خلال آخر availMonths شهراً، أو جعلها صاحب المحل «متاحة حتى» تاريخ لم يمرّ.
+ */
+export function stockOf(p, settings = {}, now = Date.now()) {
+  if (settings.stockMode === 'period') {
+    const months = Number(settings.availMonths ?? 0);
+    const marked = Number(p?.avail_until ?? 0) > now;
+    const recent = months > 0 && Number(p?.added_at ?? 0) > now - months * MONTH;
+    return marked || recent ? { ok: true, label: 'متوفر' } : { ok: false, label: 'غير متوفر' };
+  }
+  const low = Number(settings.lowStock ?? 3);
+  const qty = Number(p?.qty ?? 0);
+  if (!(qty > 0)) return { ok: false, label: 'غير متوفر' };
+  return { ok: true, label: qty <= low ? 'كمية قليلة: أكّد مع المحل قبل الوعد' : 'متوفر', qty };
+}
+
 export function productView(p, settings = {}) {
   if (!p) return null;
-  const low = Number(settings.lowStock ?? 3);
-  const qty = Number(p.qty ?? 0);
   const v = {
     id: p.pid,
     name: p.name,
     unit: p.unit || undefined,
     retail: p.retail ?? undefined,
     wholesale: p.wholesale && p.wholesale > 0 ? p.wholesale : undefined,
-    stock: qty <= 0 ? 'غير متوفر' : qty <= low ? 'كمية قليلة: أكّد مع المحل قبل الوعد' : 'متوفر',
+    stock: stockOf(p, settings).label,
   };
   if (p.category) v.category = p.category;
   if (p.aliases) v.also_called = String(p.aliases).slice(0, 120);
@@ -139,7 +157,7 @@ export async function runTool(name, args, ctx) {
       return { result: { saved: facts } };
     }
     case 'quote_order': {
-      const q = await priceItems(store, shopId, args?.items);
+      const q = await priceItems(store, shopId, args?.items, settings);
       if (q.error) return { result: { error: q.error } };
       // السلة تُحفظ في الخادم: إن أرسل الزبون بياناته بعدها ونسي النموذج create_order، يسجّله الخادم منها.
       const cart = q.items.map(({ id, qty, price_kind }) => ({ id, qty, price: price_kind }));
@@ -150,7 +168,7 @@ export async function runTool(name, args, ctx) {
       const conv = await store.getConversation(ctx.conv.id);
       const f = conv?.facts ?? {};
       if (!f.name || !f.phone) return { result: { error: 'احفظ اسم الزبون ورقم هاتفه أولاً (save_customer_info)' } };
-      const q = await priceItems(store, shopId, args?.items);
+      const q = await priceItems(store, shopId, args?.items, settings);
       if (q.error) return { result: { error: q.error } };
       const items = q.items.map(({ id, name, qty, unit, price_kind, unit_price }) => ({ id, name, qty, unit, price_kind, unit_price }));
       const orderId = await store.createOrder({
@@ -217,9 +235,10 @@ async function productByName(store, shopId, name) {
  * يدمج البنود المكررة لنفس المادة ونفس نوع السعر.
  * @returns {Promise<{error?: string, items?: any[], total?: number, summary?: string}>}
  */
-export async function priceItems(store, shopId, rawItems) {
+export async function priceItems(store, shopId, rawItems, settings = {}) {
   const list = Array.isArray(rawItems) ? rawItems.slice(0, 30) : [];
   const byKey = new Map();
+  const wanted = new Map();
   for (const it of list) {
     const qty = Number(it?.qty);
     if (!(qty > 0) || qty > 1e6) return { error: `كمية غير صحيحة للمادة ${it?.id}` };
@@ -228,10 +247,23 @@ export async function priceItems(store, shopId, rawItems) {
     const kind = it.price === 'wholesale' && p.wholesale > 0 ? 'wholesale' : 'retail';
     const unitPrice = Number(kind === 'wholesale' ? p.wholesale : p.retail) || 0;
     if (!(unitPrice > 0)) return { error: `لا يوجد سعر للمادة «${p.name}»: حوّل الزبون لموظف (handoff_to_human)` };
+    const want = (wanted.get(p.pid)?.qty ?? 0) + qty;
+    wanted.set(p.pid, { p, qty: want });
     const key = `${p.pid}:${kind}`;
     const prev = byKey.get(key);
     if (prev) prev.qty += qty;
     else byKey.set(key, { id: p.pid, name: p.name, qty, unit: p.unit || undefined, price_kind: kind, unit_price: unitPrice });
+  }
+  // الكمية تُفحص في الخادم: النموذج لا يعرف الرقم، فيقول فقط إنها غير متوفرة
+  for (const { p, qty } of wanted.values()) {
+    const st = stockOf(p, settings);
+    if (!st.ok) return { error: `«${p.name}» غير متوفرة حالياً. قل للزبون إنها غير متوفرة حالياً، ولا تسجّل طلبها.`, unavailable: true };
+    if (st.qty != null && qty > st.qty) {
+      return {
+        error: `الكمية المطلوبة من «${p.name}» غير متوفرة حالياً. قل للزبون: «هذه الكمية غير متوفرة حالياً» واسأله إن كان يريد كمية أقل. لا تذكر ولا تخمّن الكمية الموجودة.`,
+        unavailable: true,
+      };
+    }
   }
   const items = [...byKey.values()].map((x) => ({ ...x, line_total: Math.round(x.qty * x.unit_price * 100) / 100 }));
   if (!items.length) return { error: 'الطلب بلا مواد' };

@@ -5,6 +5,7 @@
 //   ٢) الصق في ميتا: رابط الويب هوك ورمز التحقق وروابط تسجيل الدخول (نسخ بضغطة).
 //   ٣) مفاتيح تطبيق ميتا: App ID و App Secret و Configuration ID — تتحقق منها ميتا ثم تُحفظ مشفّرة على الخادم.
 //   ٤) الاستهلاك: طلبات اليوم من الحد المجاني، واستدعاءات الذكاء، وآخر 7 أيام.
+//   ٥) المشتركون: كل محل وحالة اشتراكه وحجم بياناته، وحذف بيانات من انتهى اشتراكه منذ 30 يوماً لتفريغ المساحة.
 //
 // الأمان: الخادم نفسه يرفض هذه المسارات لأي ترخيص ليس فيه own=1 (ولا يكفي إخفاء الزر هنا).
 // App Secret يُرسل مرة واحدة عند الحفظ ولا يعود من الخادم أبداً، ولا يُحفظ في هذا الجهاز.
@@ -42,6 +43,8 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
   final _appSecret = TextEditingController();
   final _configId = TextEditingController();
   Map<String, dynamic>? _s; // رد GET /owner/server
+  Map<String, dynamic>? _shops; // رد GET /owner/shops
+  String? _shopsError;
   String? _error;
   bool _loading = true;
   bool _saving = false;
@@ -74,6 +77,12 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
       final c = await SalesAgentService.client();
       try {
         _apply(await c.ownerServer());
+        try {
+          _shops = await c.ownerShops();
+          _shopsError = null;
+        } catch (e) {
+          _shopsError = '$e';
+        }
       } finally {
         c.close();
       }
@@ -82,6 +91,55 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
       _error = '$e';
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _purge(Map<String, dynamic> shop) async {
+    final name = '${shop['name'] ?? ''}'.trim().isEmpty ? 'الحساب ${shop['id']}' : '${shop['name']}';
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('حذف بيانات «$name»؟'),
+        content: Text(
+          'تُحذف من الخادم نهائياً: المواد، المحادثات، الطلبات، التعليقات، وربط الصفحات (${_size(shop['bytes'])} تقريباً).\n'
+          'بيانات برنامجه على حاسوبه لا تتأثر. إن جدّد اشتراكه لاحقاً يعيد ربط صفحاته وتُرفع مواده من جديد.',
+          style: const TextStyle(height: 1.6),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kSetRed),
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('حذف نهائي'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        await c.ownerPurgeShop('${shop['id']}');
+      } finally {
+        c.close();
+      }
+      await _load();
+      if (mounted) setToast(context, 'حُذفت بيانات «$name» من الخادم');
+    } catch (e) {
+      if (mounted) setToast(context, '$e', error: true);
+    }
+  }
+
+  static String _size(Object? bytes) {
+    final b = (bytes as num?)?.toDouble() ?? 0;
+    if (b >= 1e9) return '${(b / 1e9).toStringAsFixed(2)} غيغابايت';
+    if (b >= 1e6) return '${(b / 1e6).toStringAsFixed(1)} ميغابايت';
+    return '${(b / 1e3).toStringAsFixed(0)} كيلوبايت';
+  }
+
+  static String _date(Object? ms) {
+    if (ms is! num || ms <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms.toInt());
+    return '${d.year}/${d.month}/${d.day}';
   }
 
   void _apply(Map<String, dynamic> j) {
@@ -176,6 +234,7 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
           _pasteCard(s),
           _keysCard(s),
           _usageCard(s),
+          _shopsCard(),
           const SetBanner(
             'قبل أن يستعمل زر الربط محلٌّ ليس له دور في تطبيقك: ميتا تطلب مراجعة الصلاحيات (App Review) '
             'وتوثيق النشاط التجاري (Business Verification)، ويجب أن يكون التطبيق «منشوراً» (Live) لتصل رسائل إنستغرام. '
@@ -267,7 +326,7 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
         _fact(Icons.timer_outlined, '${w['cpuMsPerRequest'] ?? 10} ملّي ثانية معالجة لكل طلب',
             'انتظار ميتا والذكاء الاصطناعي لا يُحسب منها، فهي تكفي ردودنا.'),
         _fact(Icons.storage_rounded, 'قاعدة البيانات: ${_n((d1['rowsReadPerDay'] as num?) ?? 5000000)} قراءة و${_n((d1['rowsWrittenPerDay'] as num?) ?? 100000)} كتابة يومياً',
-            'ومساحة ${d1['storageGb'] ?? 5} غيغابايت. كل رسالة تكتب عدة صفوف، فالسقف الفعلي تقديراً 10 إلى 20 ألف رسالة زبون يومياً، وهو أقل من حد الطلبات.'),
+            'ومساحة ${d1['perDatabaseMb'] ?? 500} ميغابايت لقاعدتنا (الـ${d1['storageGb'] ?? 5} غيغابايت مجموع 10 قواعد). كل رسالة تكتب عدة صفوف، فالسقف الفعلي تقديراً 10 إلى 20 ألف رسالة زبون يومياً، وهو أقل من حد الطلبات.'),
         _fact(Icons.restart_alt_rounded, 'العدّاد يبدأ من الصفر يومياً الساعة 3 فجراً بتوقيت بغداد',
             'عند تجاوز الحد تتوقف الطلبات حتى ذلك الوقت، ولا تُدفع أي أموال.'),
         if (s['dailyLlmCap'] != null)
@@ -451,6 +510,84 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
         const SizedBox(height: 6),
         const Text('العدّاد يشمل طلبات ميتا والبرنامج وصفحات الربط فقط، فالرقم الحقيقي عند Cloudflare قد يزيد قليلاً.',
             style: TextStyle(fontSize: 12, color: kSetMuted)),
+      ]),
+    );
+  }
+
+  // ٥) المشتركون
+  Widget _shopsCard() {
+    final j = _shops;
+    final list = [for (final x in (j?['shops'] as List? ?? const [])) _map(x)];
+    final db = (j?['dbBytes'] as num?)?.toDouble();
+    final cap = (j?['dbLimitBytes'] as num?)?.toDouble() ?? 500e6;
+    final ratio = db == null ? null : (db / cap).clamp(0.0, 1.0).toDouble();
+    final color = (ratio ?? 0) > 0.8 ? kSetRed : (ratio ?? 0) > 0.5 ? kSetOrange : kSetGreen;
+    return SetCard(
+      title: '٥) المشتركون',
+      subtitle: 'من انتهى اشتراكه يتوقف موظفه عن الرد فوراً، وتُحذف بياناته بعد ${j?['graceDays'] ?? 30} يوماً',
+      icon: Icons.groups_rounded,
+      color: kSetNavy,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 10),
+        if (_shopsError != null)
+          Text(_shopsError!, style: const TextStyle(color: kSetRed))
+        else ...[
+          if (ratio != null) ...[
+            Text('حجم القاعدة: ${_size(db)} من ${_size(cap)} المجانية', style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: LinearProgressIndicator(value: ratio, minHeight: 10, color: color, backgroundColor: color.withValues(alpha: 0.12)),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (list.isEmpty) const Text('لا يوجد مشتركون بعد', style: TextStyle(color: kSetMuted)),
+          for (final x in list) _shopRow(x),
+          const SizedBox(height: 6),
+          const Text('الحجم لكل محل تقديري (النصوص + تقدير لكل صف). أغلب المساحة تأخذها المحادثات لا المواد.',
+              style: TextStyle(fontSize: 12, color: kSetMuted)),
+        ],
+      ]),
+    );
+  }
+
+  Widget _shopRow(Map<String, dynamic> x) {
+    final name = '${x['name'] ?? ''}'.trim().isEmpty ? 'بلا اسم' : '${x['name']}';
+    final counts = _map(x['counts']);
+    final lic = '${x['license']}';
+    final (String label, Color c) = switch (lic) {
+      'active' => ('فعّال حتى ${_date(x['licenseUntil'])}', kSetGreen),
+      'forever' => ('اشتراك دائم', kSetGreen),
+      'expired' => ('انتهى في ${_date(x['licenseUntil'])}', kSetRed),
+      _ => ('غير معروف بعد', kSetMuted),
+    };
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: kSetBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: kSetBorder)),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(x['self'] == true ? '$name (حسابك)' : name, style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+            const SizedBox(height: 2),
+            Text('الحساب ${x['id']}', textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12, color: kSetMuted)),
+            const SizedBox(height: 4),
+            Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: c)),
+            const SizedBox(height: 2),
+            Text(
+              '${_size(x['bytes'])} • ${_n((counts['products'] as num?) ?? 0)} مادة • ${_n((counts['messages'] as num?) ?? 0)} رسالة • ${_n((counts['orders'] as num?) ?? 0)} طلب',
+              style: const TextStyle(fontSize: 12.5, color: kSetText),
+            ),
+            if (x['purgeable'] != true && lic == 'expired' && '${x['why'] ?? ''}'.isNotEmpty)
+              Text('${x['why']}', style: const TextStyle(fontSize: 12, color: kSetMuted)),
+          ]),
+        ),
+        if (x['purgeable'] == true)
+          TextButton.icon(
+            onPressed: () => _purge(x),
+            icon: const Icon(Icons.delete_forever_rounded, color: kSetRed),
+            label: const Text('حذف بياناته', style: TextStyle(color: kSetRed)),
+          ),
       ]),
     );
   }
