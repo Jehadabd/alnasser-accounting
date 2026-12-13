@@ -1,7 +1,7 @@
 // 🗄️ الوصول إلى قاعدة D1 — كل SQL في مكان واحد، وكل استعلام مقيّد بـ shop_id.
 
 import { decryptJson, decryptText, encryptJson, encryptText } from './secrets.js';
-import { ftsQuery, normalizeArabic, nowIso } from './util.js';
+import { indexText, nowIso, searchQueries } from './util.js';
 
 /** معرّف عشوائي آمن (base64url). */
 export function randomId(bytes) {
@@ -10,6 +10,8 @@ export function randomId(bytes) {
 }
 
 const MAX_BATCH = 90; // D1: أقل من 100 عبارة في الدفعة الواحدة
+/** نسخة طريقة الفهرسة: ارفعها عند تغيير indexText فيُعاد فهرسة كل محل عند أول بحث. */
+export const FTS_V = 2;
 
 export class Store {
   /** @param {any} db D1Database  @param {string} encKey */
@@ -300,17 +302,19 @@ export class Store {
     for (const p of products) {
       const pid = Number(p.id);
       if (!Number.isInteger(pid) || !String(p.name ?? '').trim()) continue;
+      const aliases = cleanAliases(p.aliases);
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO products (shop_id, pid, name, unit, retail, wholesale, qty, category, barcode, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO products (shop_id, pid, name, unit, retail, wholesale, qty, category, barcode, aliases, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(shop_id, pid) DO UPDATE SET name = excluded.name, unit = excluded.unit,
                retail = excluded.retail, wholesale = excluded.wholesale, qty = excluded.qty,
-               category = excluded.category, barcode = excluded.barcode, updated_at = excluded.updated_at`,
+               category = excluded.category, barcode = excluded.barcode, aliases = excluded.aliases,
+               updated_at = excluded.updated_at`,
           )
           .bind(shopId, pid, String(p.name).trim(), p.unit ?? null, num(p.retail), num(p.wholesale), num(p.qty),
-            p.category ?? null, p.barcode ?? null, t),
+            p.category ?? null, p.barcode ?? null, aliases, t),
       );
       stmts.push(
         this.db
@@ -322,7 +326,7 @@ export class Store {
           .prepare(
             'INSERT INTO products_fts (rowid, norm, shop_id, pid) SELECT rowid, ?, ?, ? FROM products WHERE shop_id = ? AND pid = ?',
           )
-          .bind(normalizeArabic(`${p.name} ${p.category ?? ''} ${p.barcode ?? ''} ${p.aliases ?? ''}`), shopId, pid, shopId, pid),
+          .bind(indexText(p.name, p.category, p.barcode, aliases), shopId, pid, shopId, pid),
       );
     }
     for (const l of links) {
@@ -338,7 +342,11 @@ export class Store {
               .bind(shopId, l.key, Number(l.pid), l.url ?? null),
       );
     }
-    stmts.push(this.db.prepare('UPDATE shops SET catalog_synced_at = ? WHERE id = ?').bind(t, shopId));
+    stmts.push(
+      full
+        ? this.db.prepare('UPDATE shops SET catalog_synced_at = ?, fts_v = ? WHERE id = ?').bind(t, FTS_V, shopId)
+        : this.db.prepare('UPDATE shops SET catalog_synced_at = ? WHERE id = ?').bind(t, shopId),
+    );
     await this._batch(stmts);
   }
 
@@ -348,11 +356,35 @@ export class Store {
     return { products: a?.n ?? 0, links: b?.n ?? 0 };
   }
 
-  /** بحث بالاسم: كل الكلمات أولاً، ثم أيٌّ منها إن لم يُعثر على شيء. */
+  /** يعيد فهرسة مواد المحل إن كانت مفهرسة بطريقة أقدم (مرة واحدة بعد كل تحديث للتطبيع). */
+  async ensureIndex(shopId) {
+    const s = await this.db.prepare('SELECT fts_v FROM shops WHERE id = ?').bind(shopId).first();
+    if (!s || Number(s.fts_v) >= FTS_V) return;
+    const { results } = await this.db
+      .prepare('SELECT rowid, pid, name, category, barcode, aliases FROM products WHERE shop_id = ?')
+      .bind(shopId)
+      .all();
+    const stmts = [this.db.prepare('DELETE FROM products_fts WHERE shop_id = ?').bind(shopId)];
+    for (const p of results) {
+      stmts.push(
+        this.db
+          .prepare('INSERT INTO products_fts (rowid, norm, shop_id, pid) VALUES (?, ?, ?, ?)')
+          .bind(p.rowid, indexText(p.name, p.category, p.barcode, p.aliases), shopId, p.pid),
+      );
+    }
+    stmts.push(this.db.prepare('UPDATE shops SET fts_v = ? WHERE id = ?').bind(FTS_V, shopId));
+    await this._batch(stmts);
+  }
+
+  /**
+   * بحث يفهم اللهجة والأخطاء: كل الكلمات (بصيغها البديلة) أولاً، ثم أيٌّ منها، ثم بدايات الكلمات.
+   * كلمات السؤال («بيش، شكد، اكو، عندكم...») لا تدخل البحث.
+   */
   async searchProducts(shopId, text, limit = 6) {
-    for (const any of [false, true]) {
-      const q = ftsQuery(text, { any });
-      if (!q) return [];
+    const queries = searchQueries(text);
+    if (!queries.length) return [];
+    await this.ensureIndex(shopId);
+    for (const q of queries) {
       const { results } = await this.db
         .prepare(
           `SELECT p.* FROM products_fts f JOIN products p ON p.rowid = f.rowid
@@ -556,6 +588,15 @@ export class Store {
   async pruneComments(olderThanMs) {
     await this.db.prepare('DELETE FROM comment_replies WHERE created_at < ?').bind(Date.now() - olderThanMs).run();
   }
+}
+
+/** أسماء المادة الأخرى: مصفوفة أو نص مفصول بفواصل/أسطر ← نص مرتب قصير، أو null. */
+export function cleanAliases(v) {
+  const list = (Array.isArray(v) ? v : String(v ?? '').split(/[\n,،;؛|]+/))
+    .map((a) => String(a ?? '').replace(/\s+/g, ' ').trim().slice(0, 60))
+    .filter(Boolean);
+  const out = [...new Set(list)].slice(0, 15).join('، ');
+  return out ? out.slice(0, 600) : null;
 }
 
 function num(v) {

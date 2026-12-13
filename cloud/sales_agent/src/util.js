@@ -19,17 +19,22 @@ export class HttpError extends Error {
 
 export const nowIso = () => new Date().toISOString();
 
-/** تطبيع عربي للبحث: يوحّد الألف والياء والتاء المربوطة ويحذف التشكيل والتطويل. */
+/** تطبيع عربي للبحث: يوحّد الألف والياء والتاء المربوطة والحروف العراقية/الفارسية (گ چ پ ڤ ک ی)، ويحذف التشكيل والتطويل. */
 export function normalizeArabic(s) {
   return String(s ?? '')
     .toLowerCase()
-    .replace(/[ً-ٰٟـ]/g, '') // تشكيل وتطويل
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '') // تشكيل وتطويل
     .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
+    .replace(/[ىی]/g, 'ي')
     .replace(/ؤ/g, 'و')
     .replace(/ئ/g, 'ي')
     .replace(/ة/g, 'ه')
+    .replace(/[گکڪ]/g, 'ك')
+    .replace(/چ/g, 'ج')
+    .replace(/پ/g, 'ب')
+    .replace(/ڤ/g, 'ف')
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 }
@@ -42,6 +47,86 @@ export function ftsQuery(text, { any = false } = {}) {
     .slice(0, 8);
   if (!words.length) return '';
   return words.map((w) => `"${w.replace(/"/g, '')}"*`).join(any ? ' OR ' : ' ');
+}
+
+// ───────────── بحث ذكي باللهجة العراقية ─────────────
+
+const AL = /^(?:وال|بال|فال|كال|لل|ال)(?=..)/;
+
+/** نص الفهرسة: الكلمات المطبّعة + كل كلمة بلا «ال» (فيطابق «بيع» «البيع»). */
+export function indexText(...parts) {
+  const words = normalizeArabic(parts.filter(Boolean).join(' ')).split(' ').filter(Boolean);
+  const extra = [];
+  for (const w of words) {
+    const bare = w.replace(AL, '');
+    if (bare !== w) extra.push(bare);
+  }
+  return [...words, ...extra].join(' ');
+}
+
+const NUMBER_WORDS = {
+  واحد: '1', وحده: '1', وحد: '1', اثنين: '2', ثنين: '2', اثنان: '2', اثنتين: '2', ثنتين: '2',
+  ثلاث: '3', ثلاثه: '3', تلاث: '3', تلاثه: '3', ثلث: '3', اربع: '4', اربعه: '4', خمس: '5', خمسه: '5',
+  ست: '6', سته: '6', سبع: '7', سبعه: '7', ثمان: '8', ثمانيه: '8', ثمن: '8', تمن: '8', تسع: '9', تسعه: '9',
+  عشر: '10', عشره: '10', عشرين: '20', ثلاثين: '30', خمسين: '50', ميه: '100', مايه: '100', مئه: '100',
+};
+
+/** كلمات سؤال ومجاملة عراقية لا تصف المادة: تُحذف من البحث (لا من الفهرس). */
+const STOP = new Set(
+  `بيش بيشه بيشها بشكد بكم بجم شكد شكثر كم سعر سعره سعرها اسعار الاسعار السعر اكو ماكو عندكم عدكم عندك عدك عندي
+   موجود موجوده متوفر متوفره يتوفر تتوفر توفر هذا هذه هاي هذي هاذا هذاك ذاك اريد اريده اريدها ابي ابغي ابا اطلب
+   شنو شني شلون هل من في على عن لو او يا اخي اخوي عيني حبيبي حجي مرحبا هلا هلو السلام سلام عليكم ممكن رجاء لطفا
+   شكو جم اشتري اخذ نريد تريد عدنا وياكم منكم الكم لكم بس يعني زين`.split(/\s+/).map((w) => normalizeArabic(w)),
+);
+
+/** كلمات البحث وصيغها البديلة: [[صيغ كلمة1], [صيغ كلمة2] ...]. */
+export function searchTerms(text) {
+  const words = normalizeArabic(text).split(' ').filter(Boolean);
+  const useful = words.filter((w) => !STOP.has(w) && !STOP.has(w.replace(AL, '')));
+  const out = [];
+  for (const w of useful.slice(0, 8)) {
+    if (/^\d+$/.test(w)) {
+      out.push([{ t: w, exact: true }]);
+      continue;
+    }
+    if (w.length < 2) continue;
+    const forms = new Map();
+    const add = (t, exact = false) => t.length >= 2 || exact ? forms.set(t, exact || forms.get(t) || false) : null;
+    add(w);
+    const bare = w.replace(AL, '');
+    if (bare !== w) add(bare);
+    for (const x of [w, bare]) {
+      if (x.length >= 5 && x.endsWith('ات')) {
+        add(x.slice(0, -2) + 'ه'); // «سماعات» ← «سماعه»
+        add(x.slice(0, -2));
+      } else if (x.length >= 3 && x.endsWith('ت')) add(x.slice(0, -1) + 'ه'); // «مادت» = «ماده»
+      else if (x.length >= 3 && x.endsWith('ه')) add(x.slice(0, -1) + 'ت');
+    }
+    const n = NUMBER_WORDS[bare] ?? NUMBER_WORDS[w];
+    if (n) forms.set(n, true);
+    out.push([...forms].map(([t, exact]) => ({ t, exact })));
+  }
+  return out;
+}
+
+const q1 = ({ t, exact }) => `"${t.replace(/"/g, '')}"${exact ? '' : '*'}`;
+const group = (forms) => (forms.length === 1 ? q1(forms[0]) : `(${forms.map(q1).join(' OR ')})`);
+
+/** استعلامات البحث بالترتيب: كل الكلمات، ثم أيٌّ منها، ثم بدايات الكلمات (للأخطاء الإملائية). */
+export function searchQueries(text) {
+  const terms = searchTerms(text);
+  if (!terms.length) return [];
+  const all = terms.map(group).join(' AND ');
+  const flat = terms.flat();
+  const any = flat.map(q1).join(' OR ');
+  const stems = new Set();
+  for (const f of flat) {
+    if (f.exact) continue;
+    const b = f.t.replace(AL, '');
+    if (b.length >= 4) stems.add(b.slice(0, b.length >= 6 ? b.length - 2 : b.length - 1));
+  }
+  const fuzzy = [...stems].map((t) => `"${t}"*`).join(' OR ');
+  return [...new Set([all, any, fuzzy].filter(Boolean))];
 }
 
 export function hex(bytes) {

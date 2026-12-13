@@ -2,7 +2,7 @@
 //
 // 🛍️ الموظف الذكي للمبيعات: يرد على زبائن فيسبوك وإنستغرام وواتساب من السحابة حتى والحاسبة مطفأة.
 // بشكل شاشات الإعدادات الموحّد (settings_kit): رأس كحلي، بطاقات SetCard، وتبويبات بشكل أقراص.
-// تبويبات: ربط الصفحات • المحل • روابط المواد • الطلبات • التعليقات • تجربة.
+// تبويبات: ربط الصفحات • المحل • المواد (أسماء أخرى وروابط) • الطلبات • التعليقات • تجربة.
 // الربط اليدوي (واتساب أو تطبيق ميتا خاص بالمحل) في شاشة منفصلة، لا يظهر لمن لا يحتاجه.
 
 import 'dart:async';
@@ -76,7 +76,7 @@ class _SalesAgentScreenState extends State<SalesAgentScreen> {
                       tabs: const [
                         _TabLabel(Icons.hub_rounded, 'ربط الصفحات'),
                         _TabLabel(Icons.storefront_rounded, 'المحل'),
-                        _TabLabel(Icons.link_rounded, 'روابط المواد'),
+                        _TabLabel(Icons.inventory_2_outlined, 'المواد'),
                         _TabLabel(Icons.shopping_bag_outlined, 'الطلبات'),
                         _TabLabel(Icons.forum_outlined, 'التعليقات'),
                         _TabLabel(Icons.chat_bubble_outline_rounded, 'تجربة'),
@@ -910,7 +910,7 @@ class _ManualLinkScreenState extends State<_ManualLinkScreen> {
   }
 }
 
-// ═══════════════════════════ روابط المواد ═══════════════════════════
+// ═══════════════════════════ المواد: أسماء أخرى وروابط ═══════════════════════════
 
 class _LinksTab extends StatefulWidget {
   const _LinksTab();
@@ -921,9 +921,11 @@ class _LinksTab extends StatefulWidget {
 class _LinksTabState extends State<_LinksTab> {
   final _search = TextEditingController();
   final _url = TextEditingController();
+  final _aliases = TextEditingController();
   List<Map<String, Object?>> _matches = const [];
   Map<String, Object?>? _product;
   List<Map<String, Object?>> _links = const [];
+  List<Map<String, Object?>> _aliasRows = const [];
 
   @override
   void initState() {
@@ -935,40 +937,83 @@ class _LinksTabState extends State<_LinksTab> {
   void dispose() {
     _search.dispose();
     _url.dispose();
+    _aliases.dispose();
     super.dispose();
   }
 
   Future<void> _reload() async {
     final db = await DatabaseService().database;
     _links = await SalesAgentStore.links(db);
+    _aliasRows = await SalesAgentStore.allAliases(db);
     if (mounted) setState(() {});
   }
 
   Future<void> _find(String q) async {
     if (q.trim().length < 2) return setState(() => _matches = const []);
     final db = await DatabaseService().database;
-    _matches = await db.rawQuery(
-        "SELECT id, name FROM products WHERE COALESCE(is_deleted, 0) = 0 AND name LIKE ? ORDER BY name LIMIT 8", ['%${q.trim()}%']);
+    await SalesAgentStore.ensure(db);
+    final like = '%${q.trim()}%';
+    _matches = await db.rawQuery('''
+      SELECT id, name FROM products WHERE COALESCE(is_deleted, 0) = 0
+        AND (name LIKE ? OR id IN (SELECT product_id FROM sales_agent_aliases WHERE aliases LIKE ?))
+      ORDER BY name LIMIT 8''', [like, like]);
     if (mounted) setState(() {});
+  }
+
+  Future<void> _pick(Map<String, Object?> m) async {
+    final db = await DatabaseService().database;
+    final a = await SalesAgentStore.aliasesOf(db, (m['id'] as num).toInt());
+    if (!mounted) return;
+    setState(() {
+      _product = m;
+      _search.text = '${m['name']}';
+      _aliases.text = a;
+      _matches = const [];
+    });
+  }
+
+  Future<void> _saveAliases() async {
+    final db = await DatabaseService().database;
+    await SalesAgentStore.setAliases(db, (_product!['id'] as num).toInt(), _aliases.text);
+    if (!mounted) return;
+    _aliases.text = await SalesAgentStore.aliasesOf(db, (_product!['id'] as num).toInt());
+    if (!mounted) return;
+    _toast(context, 'حُفظت — تُرفع مع المزامنة القادمة');
+    await _reload();
   }
 
   @override
   Widget build(BuildContext context) {
     return _page([
-      _section('ربط فيديو أو منشور بمادة', [
-        TextField(controller: _search, onChanged: _find, decoration: _dec('ابحث عن المادة', hint: 'اسم المادة')),
+      _section('اختر المادة', [
+        TextField(controller: _search, onChanged: _find, decoration: _dec('ابحث عن المادة', hint: 'اسم المادة أو اسمها الآخر')),
         for (final m in _matches)
           ListTile(
             dense: true,
             selected: _product?['id'] == m['id'],
             title: Text('${m['name']}'),
-            onTap: () => setState(() {
-              _product = m;
-              _search.text = '${m['name']}';
-              _matches = const [];
-            }),
+            onTap: () => _pick(m),
           ),
-        const SizedBox(height: 8),
+      ], icon: Icons.search_rounded),
+      _section('أسماء أخرى للمادة', [
+        TextField(
+          controller: _aliases,
+          enabled: _product != null,
+          minLines: 1,
+          maxLines: 3,
+          decoration: _dec('الأسماء التي يستعملها الزبائن', hint: 'مثلاً: وايه شحن، سلك تايب سي، type c'),
+        ),
+        const SizedBox(height: 10),
+        FilledButton.icon(
+          onPressed: _product == null ? null : _saveAliases,
+          icon: const Icon(Icons.save_outlined),
+          label: const Text('حفظ الأسماء'),
+          style: FilledButton.styleFrom(backgroundColor: kSetNavy, minimumSize: const Size(0, 46)),
+        ),
+      ],
+          icon: Icons.translate_rounded,
+          hint: 'افصل بين الأسماء بفاصلة. اكتب الاسم الشعبي والإنكليزي والأخطاء الشائعة، فيفهم الموظف الزبون مهما كتب.'),
+      _section('ربط فيديو أو منشور بالمادة', [
         TextField(controller: _url, textDirection: TextDirection.ltr, decoration: _dec('رابط الفيديو/المنشور', hint: 'https://www.tiktok.com/@shop/video/...')),
         const SizedBox(height: 10),
         FilledButton.icon(
@@ -1011,6 +1056,17 @@ class _LinksTabState extends State<_LinksTab> {
             ),
           ),
       ], icon: Icons.link_rounded, color: kSetGreen),
+      _section('مواد لها أسماء أخرى (${_aliasRows.length})', [
+        if (_aliasRows.isEmpty) const Text('لا توجد بعد', style: TextStyle(color: kSetMuted)),
+        for (final a in _aliasRows)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('${a['product_name']}', style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+            subtitle: Text('${a['aliases']}', maxLines: 2, overflow: TextOverflow.ellipsis),
+            trailing: const Icon(Icons.edit_outlined, size: 20, color: kSetMuted),
+            onTap: () => _pick({'id': a['product_id'], 'name': a['product_name']}),
+          ),
+      ], icon: Icons.translate_rounded, color: kSetGreen),
     ]);
   }
 }

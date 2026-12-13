@@ -6,10 +6,13 @@ export const TOOL_SPECS = [
     type: 'function',
     function: {
       name: 'search_products',
-      description: 'ابحث في مواد المحل بالاسم أو الوصف أو الماركة. استعمله قبل ذكر أي سعر أو توفر.',
+      description:
+        'ابحث في مواد المحل بالاسم أو الاسم الآخر أو الماركة. استعمله قبل ذكر أي سعر أو توفر. ' +
+        'اكتب كلمات المادة فقط (بلا «بيش، شكد، اكو، عندكم»). إن لم تجد شيئاً فأعد البحث بصيغة أخرى: المفرد، ' +
+        'كلمة واحدة أساسية، الماركة بالعربي أو الإنكليزي، أو اسم شائع آخر للمادة.',
       parameters: {
         type: 'object',
-        properties: { query: { type: 'string', description: 'كلمات البحث، مثل: شاحن سامسونج 25 واط' } },
+        properties: { query: { type: 'string', description: 'كلمات المادة، مثل: شاحن سامسونج 25 واط' } },
         required: ['query'],
       },
     },
@@ -84,6 +87,7 @@ export function productView(p, settings = {}) {
   };
   if (settings.showQty && qty > 0) v.qty = qty;
   if (p.category) v.category = p.category;
+  if (p.aliases) v.also_called = String(p.aliases).slice(0, 120);
   return v;
 }
 
@@ -96,7 +100,13 @@ export async function runTool(name, args, ctx) {
   switch (name) {
     case 'search_products': {
       const rows = await store.searchProducts(shopId, String(args?.query ?? ''), 6);
-      return { result: rows.length ? rows.map((p) => productView(p, settings)) : { found: 0, hint: 'لا توجد مادة مطابقة' } };
+      if (rows.length) return { result: rows.map((p) => productView(p, settings)) };
+      return {
+        result: {
+          found: 0,
+          hint: 'لا نتيجة بهذه الكلمات. جرّب صيغة أخرى (المفرد، كلمة أساسية واحدة، الماركة بلغة أخرى، اسم شائع آخر) قبل أن تقول للزبون إنها غير موجودة.',
+        },
+      };
     }
     case 'get_product': {
       const p = await store.getProduct(shopId, args?.id);

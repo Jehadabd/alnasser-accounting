@@ -4,6 +4,7 @@
 //   • product_social_links — روابط منشورات المادة (تيك توك، إنستغرام، فيسبوك).
 //   • sales_agent_pushed   — بصمة آخر نسخة رُفعت من كل مادة، لرفع ما تغيّر فقط.
 //   • sales_agent_orders   — طلبات الزبائن من السحابة: «مسودات» لا فواتير، ولا تخصم مخزوناً.
+//   • sales_agent_aliases  — أسماء أخرى للمادة يستعملها الزبائن (شعبية، بالإنكليزي، بأخطاء شائعة).
 
 import 'dart:convert';
 
@@ -41,6 +42,52 @@ class SalesAgentStore {
         created_at TEXT,
         status TEXT NOT NULL DEFAULT 'new'
       )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sales_agent_aliases (
+        product_id INTEGER PRIMARY KEY,
+        aliases TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )''');
+  }
+
+  // ───────────────────────── الأسماء الأخرى ─────────────────────────
+
+  /// ينظف نصاً مفصولاً بفواصل أو أسطر إلى قائمة أسماء (15 كحد أعلى، كل اسم 60 حرفاً).
+  static List<String> splitAliases(String text) {
+    final out = <String>[];
+    for (final a in text.split(RegExp(r'[\n,،;؛|]+'))) {
+      var t = a.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (t.length > 60) t = t.substring(0, 60);
+      if (t.isNotEmpty && !out.contains(t)) out.add(t);
+      if (out.length == 15) break;
+    }
+    return out;
+  }
+
+  static Future<String> aliasesOf(DatabaseExecutor db, int productId) async {
+    await ensure(db);
+    final r = await db.query('sales_agent_aliases', where: 'product_id = ?', whereArgs: [productId], limit: 1);
+    return r.isEmpty ? '' : '${r.first['aliases']}';
+  }
+
+  /// يحفظ أسماء المادة الأخرى (فارغ = حذف). تُرفع مع المزامنة القادمة.
+  static Future<void> setAliases(DatabaseExecutor db, int productId, String text) async {
+    await ensure(db);
+    final list = splitAliases(text);
+    if (list.isEmpty) {
+      await db.delete('sales_agent_aliases', where: 'product_id = ?', whereArgs: [productId]);
+      return;
+    }
+    await db.rawInsert('INSERT OR REPLACE INTO sales_agent_aliases (product_id, aliases, updated_at) VALUES (?, ?, ?)',
+        [productId, list.join('، '), DateTime.now().toIso8601String()]);
+  }
+
+  static Future<List<Map<String, Object?>>> allAliases(DatabaseExecutor db) async {
+    await ensure(db);
+    return db.rawQuery('''
+      SELECT a.product_id, a.aliases, p.name AS product_name FROM sales_agent_aliases a
+      JOIN products p ON p.id = a.product_id AND COALESCE(p.is_deleted, 0) = 0
+      ORDER BY a.updated_at DESC''');
   }
 
   // ───────────────────────── الروابط ─────────────────────────
@@ -72,13 +119,16 @@ class SalesAgentStore {
 
   // ───────────────────────── الكاتالوج ─────────────────────────
 
-  /// المواد كما تُرفع: الاسم، الوحدة، سعر المفرد (سعر 1)، سعر الجملة (سعر 2)، الكمية، القسم، الباركود.
+  /// المواد كما تُرفع: الاسم، الوحدة، سعر المفرد (سعر 1)، سعر الجملة (سعر 2)، الكمية، القسم، الباركود،
+  /// والأسماء الأخرى.
   static Future<List<Map<String, Object?>>> currentCatalog(DatabaseExecutor db) async {
+    await ensure(db);
     final rows = await db.rawQuery('''
       SELECT p.id, p.name, p.unit,
              CASE WHEN COALESCE(p.price1, 0) > 0 THEN p.price1 ELSE p.unit_price END AS retail,
-             p.price2 AS wholesale, p.stock_quantity AS qty, c.name AS category, p.barcode
+             p.price2 AS wholesale, p.stock_quantity AS qty, c.name AS category, p.barcode, a.aliases
       FROM products p LEFT JOIN categories c ON c.id = p.category_id
+      LEFT JOIN sales_agent_aliases a ON a.product_id = p.id
       WHERE COALESCE(p.is_deleted, 0) = 0 AND TRIM(COALESCE(p.name, '')) <> ''
       ORDER BY p.id''');
     return [for (final r in rows) Map<String, Object?>.from(r)];
@@ -86,7 +136,7 @@ class SalesAgentStore {
 
   /// بصمة مادة: تتغير بتغيّر أي حقل يُرفع.
   static String fingerprint(Map<String, Object?> p) =>
-      jsonEncode([p['name'], p['unit'], p['retail'], p['wholesale'], p['qty'], p['category'], p['barcode']]);
+      jsonEncode([p['name'], p['unit'], p['retail'], p['wholesale'], p['qty'], p['category'], p['barcode'], p['aliases']]);
 
   /// ما تغيّر منذ آخر رفع: مواد جديدة/معدّلة، ومعرّفات حُذفت.
   static ({List<Map<String, Object?>> changed, List<int> deleted, Map<int, String> fps}) diff(

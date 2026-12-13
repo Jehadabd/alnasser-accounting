@@ -60,6 +60,17 @@ void main() {
     await SalesAgentStore.markPushed(db, d.fps, d.deleted);
     expect(SalesAgentStore.diff(cat, await SalesAgentStore.pushedFingerprints(db)).changed, isEmpty);
 
+    // الأسماء الأخرى: تُنظف، تُرفع مع المادة، وتغيّرها يعيد رفع المادة فقط
+    expect(SalesAgentStore.splitAliases(' هدفون ,سماعه، سماعه\n  Headphones '), ['هدفون', 'سماعه', 'Headphones']);
+    await SalesAgentStore.setAliases(db, 1, 'هدفون، سماعة اذن');
+    expect(await SalesAgentStore.aliasesOf(db, 1), 'هدفون، سماعة اذن');
+    final cat2 = await SalesAgentStore.currentCatalog(db);
+    expect(cat2[0]['aliases'], 'هدفون، سماعة اذن');
+    expect(SalesAgentStore.diff(cat2, await SalesAgentStore.pushedFingerprints(db)).changed.map((p) => p['id']), [1]);
+    expect((await SalesAgentStore.allAliases(db)).single['product_name'], 'سماعة X9');
+    await SalesAgentStore.setAliases(db, 1, '  ');
+    expect(await SalesAgentStore.aliasesOf(db, 1), '');
+
     await SalesAgentStore.saveOrders(db, [
       {'id': 5, 'platform': 'facebook', 'customer_name': 'علي', 'phone': '0770', 'items': [{'id': 1, 'qty': 2, 'unit_price': 15000}]},
     ]);
