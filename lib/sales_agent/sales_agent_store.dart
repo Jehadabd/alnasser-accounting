@@ -46,7 +46,10 @@ class SalesAgentStore {
         note TEXT,
         created_at TEXT,
         status TEXT NOT NULL DEFAULT 'new',
-        invoice_id INTEGER
+        invoice_id INTEGER,
+        reported TEXT,
+        link_source TEXT,
+        suggested_invoice_id INTEGER
       )''');
     if (!_orderCols) {
       final cols = await db.rawQuery('PRAGMA table_info(sales_agent_orders)');
@@ -60,6 +63,14 @@ class SalesAgentStore {
         try {
           await db.execute('ALTER TABLE sales_agent_orders ADD COLUMN reported TEXT');
         } catch (_) {}
+      }
+      // كيف رُبط بفاتورته (approve / auto / manual)، وفاتورة مقترحة تغطي مواده لزبون غير مؤكد
+      for (final c in const [('link_source', 'TEXT'), ('suggested_invoice_id', 'INTEGER')]) {
+        if (!cols.any((x) => x['name'] == c.$1)) {
+          try {
+            await db.execute('ALTER TABLE sales_agent_orders ADD COLUMN ${c.$1} ${c.$2}');
+          } catch (_) {}
+        }
       }
       _orderCols = true;
     }
@@ -278,10 +289,20 @@ class SalesAgentStore {
     return db.query('sales_agent_orders', where: openOnly ? "status = 'new'" : null, orderBy: 'id DESC', limit: 200);
   }
 
-  static Future<void> setOrderStatus(DatabaseExecutor db, int id, String status, {int? invoiceId}) async {
+  /// [linkSource]: approve (زر الموافقة) / manual (اختيار يدوي). إغلاق بلا فاتورة يمسح الرقم.
+  static Future<void> setOrderStatus(DatabaseExecutor db, int id, String status, {int? invoiceId, String? linkSource}) async {
     await ensure(db);
-    await db.update('sales_agent_orders', {'status': status, if (invoiceId != null) 'invoice_id': invoiceId},
-        where: 'id = ?', whereArgs: [id]);
+    final reopen = status == 'new';
+    final values = <String, Object?>{'status': status};
+    if (reopen) {
+      values['invoice_id'] = null;
+      values['link_source'] = null;
+    } else {
+      values['suggested_invoice_id'] = null;
+      if (invoiceId != null) values['invoice_id'] = invoiceId;
+      if (linkSource != null) values['link_source'] = linkSource;
+    }
+    await db.update('sales_agent_orders', values, where: 'id = ?', whereArgs: [id]);
   }
 
   /// الطلبات التي تغيّرت حالتها عما أُبلغ به الخادم: الحالة المطلوبة ← أرقامها.

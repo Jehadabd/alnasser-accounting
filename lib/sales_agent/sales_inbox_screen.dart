@@ -133,7 +133,7 @@ class _OrdersTabState extends State<_OrdersTab> {
             draftSlot: slot!,
             prefill: built.draft,
             onSaved: (inv) async {
-              await SalesAgentStore.setOrderStatus(db, id, 'done', invoiceId: inv.id);
+              await SalesAgentStore.setOrderStatus(db, id, 'done', invoiceId: inv.id, linkSource: 'approve');
               SalesAgentService.bump();
               SalesAgentService.syncSoon();
             },
@@ -151,6 +151,68 @@ class _OrdersTabState extends State<_OrdersTab> {
     }
   }
 
+  /// ربط الطلب بفاتورة كتبها صاحب المحل بنفسه (أو إغلاقه بلا رقم): يُفك حجز كميته في الخادم.
+  Future<void> _link(int id, int? invoiceId) async {
+    final db = await DatabaseService().database;
+    await SalesAgentStore.setOrderStatus(db, id, 'done', invoiceId: invoiceId, linkSource: 'manual');
+    SalesAgentService.bump();
+    SalesAgentService.syncSoon();
+    if (mounted) _toast(context, invoiceId == null ? 'أُغلق الطلب وفُك حجز كميته' : 'رُبط الطلب بالفاتورة رقم $invoiceId');
+  }
+
+  /// «كتبت فاتورته يدوياً»: قائمة الفواتير بعد وقت الطلب التي فيها مواده، والتي تغطيه كله أولاً.
+  Future<void> _manualLink(Map<String, Object?> o) async {
+    final id = (o['id'] as num).toInt();
+    final db = await DatabaseService().database;
+    final list = await OrderMatcher.candidates(db, o);
+    list.sort((a, b) => a.covers == b.covers ? b.id.compareTo(a.id) : (a.covers ? -1 : 1));
+    if (!mounted) return;
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text('فاتورة الطلب #$id'),
+          content: SizedBox(
+            width: 520,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(
+                list.isEmpty
+                    ? 'لا توجد فاتورة بعد وقت الطلب فيها مواده. يمكنك إغلاق الطلب بلا رقم فاتورة.'
+                    : 'اختر الفاتورة التي كتبتها لهذا الطلب، فيُغلق ويُفك حجز كميته.',
+                style: const TextStyle(color: kSetMuted),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView(shrinkWrap: true, children: [
+                  for (final c in list.take(30))
+                    ListTile(
+                      dense: true,
+                      leading: Icon(c.covers ? Icons.check_circle_rounded : Icons.remove_circle_outline_rounded,
+                          color: c.covers ? kSetGreen : kSetMuted),
+                      title: Text('فاتورة #${c.id} • ${c.customerName.isEmpty ? 'بلا اسم' : c.customerName}'),
+                      subtitle: Text([
+                        if (c.at != null) _when(c.at!.toIso8601String()),
+                        c.covers ? 'فيها كل مواد الطلب' : 'فيها بعض مواده فقط',
+                        if (c.sameCustomer) 'نفس الزبون',
+                      ].join(' • ')),
+                      onTap: () => Navigator.pop(ctx, c.id),
+                    ),
+                ]),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            OutlinedButton(onPressed: () => Navigator.pop(ctx, 0), child: const Text('إغلاق بلا رقم فاتورة')),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    await _link(id, picked == 0 ? null : picked);
+  }
+
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
@@ -160,7 +222,8 @@ class _OrdersTabState extends State<_OrdersTab> {
       },
       child: _page([
         const SetBanner('اضغط «موافقة» تُفتح فاتورة جاهزة بالزبون والمواد وبالأسعار التي قيلت له. '
-            'راجعها واحفظها، فيُغلق الطلب ويُخصم المخزون مع الفاتورة كالعادة.'),
+            'راجعها واحفظها، فيُغلق الطلب ويُخصم المخزون مع الفاتورة كالعادة. '
+            'وإن كتبت الفاتورة بنفسك لنفس الزبون والمواد يُربط الطلب بها وحده عند المزامنة، أو اربطه بزر «كتبت فاتورته يدوياً».'),
         const SizedBox(height: 8),
         SetSwitch(
           title: 'عرض المنتهية أيضاً',
@@ -200,6 +263,7 @@ class _OrdersTabState extends State<_OrdersTab> {
       if ('${o['note'] ?? ''}'.isNotEmpty) 'ملاحظة: ${o['note']}',
     ].join('\n');
     final done = status == 'done';
+    final suggested = (o['suggested_invoice_id'] as num?)?.toInt();
     final color = status == 'new' ? kSetGreen : (done ? kSetNavy : kSetMuted);
     return _section(
       'طلب #$id • ${o['customer_name'] ?? ''}',
@@ -208,9 +272,14 @@ class _OrdersTabState extends State<_OrdersTab> {
       hint: '$platform • ${_when(o['created_at'])}',
       [
         SelectableText(text),
-        if (done && o['invoice_id'] != null) ...[
+        if (done) ...[
           const SizedBox(height: 6),
-          Text('✓ حُفظت له الفاتورة رقم ${o['invoice_id']}', style: const TextStyle(color: kSetGreen, fontWeight: FontWeight.w700)),
+          Text(_doneLabel(o), style: const TextStyle(color: kSetGreen, fontWeight: FontWeight.w700)),
+        ],
+        if (status == 'new' && suggested != null) ...[
+          const SizedBox(height: 6),
+          Text('قد تكون الفاتورة رقم $suggested لهذا الطلب: فيها كل مواده، لكن الزبون فيها غير مطابق أو غير مكتوب.',
+              style: const TextStyle(color: kSetNavy, fontWeight: FontWeight.w600)),
         ],
         if (status == 'dismissed') ...[
           const SizedBox(height: 6),
@@ -232,6 +301,18 @@ class _OrdersTabState extends State<_OrdersTab> {
             icon: const Icon(Icons.copy_rounded),
             label: const Text('نسخ'),
           ),
+          if (status == 'new' && suggested != null)
+            OutlinedButton.icon(
+              onPressed: () => _link(id, suggested),
+              icon: const Icon(Icons.link_rounded),
+              label: Text('نعم، الفاتورة $suggested له'),
+            ),
+          if (status == 'new')
+            OutlinedButton.icon(
+              onPressed: () => _manualLink(o),
+              icon: const Icon(Icons.edit_note_rounded),
+              label: const Text('كتبت فاتورته يدوياً'),
+            ),
           if (status == 'new')
             TextButton(
               onPressed: () => _setStatus(id, 'dismissed'),
@@ -246,6 +327,17 @@ class _OrdersTabState extends State<_OrdersTab> {
       ],
     );
   }
+}
+
+/// سطر حالة الطلب المغلق: كيف رُبط بفاتورته.
+String _doneLabel(Map<String, Object?> o) {
+  final inv = o['invoice_id'];
+  if (inv == null) return '✓ أُغلق: كُتبت فاتورته يدوياً';
+  return switch ('${o['link_source'] ?? ''}') {
+    'auto' => '✓ رُبط وحده بالفاتورة رقم $inv (كتبتها لنفس الزبون وفيها كل مواده)',
+    'manual' => '✓ ربطته بالفاتورة رقم $inv',
+    _ => '✓ حُفظت له الفاتورة رقم $inv',
+  };
 }
 
 // ═══════════════════════════ التعليقات ═══════════════════════════

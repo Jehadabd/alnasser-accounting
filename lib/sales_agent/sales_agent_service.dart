@@ -26,6 +26,7 @@ import '../services/seat_service.dart';
 import '../services/smart_search/smart_search_db.dart';
 import '../services/sync_perks.dart';
 import '../owner/owner_access.dart';
+import 'order_matcher.dart';
 import 'sales_agent_client.dart';
 import 'sales_agent_store.dart';
 
@@ -118,11 +119,23 @@ class SalesAgentService {
         await SalesAgentStore.markPushed(db, sent, first ? d.deleted : const [], full: first && full);
         first = false;
       }
+      // فواتير كُتبت يدوياً لطلبات مفتوحة: تُربط بها حين تكون المطابقة مؤكدة (الزبون والمواد)
+      var linked = 0;
+      try {
+        linked = await OrderMatcher.reconcile(db);
+        if (linked > 0) {
+          await refreshCounts(db);
+          bump();
+        }
+      } catch (e) {
+        debugPrint('🛍️ ربط الفواتير بالطلبات: $e');
+      }
       // بعد رفع الكميات الجديدة فقط: الطلبات التي صارت فاتورة أو رُفضت يُفك حجزها في الخادم
       final closed = await _reportClosed(c, db);
       final got = await _pullOrders(c, db);
       await (await SharedPreferences.getInstance()).setString(_kLastSync, DateTime.now().toIso8601String());
-      return 'رُفعت ${d.changed.length} مادة، حُذفت ${d.deleted.length}، روابط ${links.length}، طلبات جديدة $got${closed > 0 ? '، أُغلقت $closed' : ''}';
+      return 'رُفعت ${d.changed.length} مادة، حُذفت ${d.deleted.length}، روابط ${links.length}، طلبات جديدة $got'
+          '${linked > 0 ? '، رُبط $linked بفواتير يدوية' : ''}${closed > 0 ? '، أُغلقت $closed' : ''}';
     } finally {
       c.close();
       _running = false;

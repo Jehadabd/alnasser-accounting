@@ -28,6 +28,7 @@ import '../services/settings_manager.dart';
 import '../widgets/settings_kit.dart';
 import 'link_key.dart';
 import 'order_invoice.dart';
+import 'order_matcher.dart';
 import 'sales_agent_client.dart';
 import 'sales_agent_service.dart';
 import 'sales_agent_store.dart';
