@@ -1,6 +1,7 @@
 // 🛍️ الموظف الذكي للمبيعات — نقطة الدخول (Cloudflare Worker).
 //
 //   GET  /health                 فحص
+//   GET  /privacy, /terms        سياسة الخصوصية وشروط الخدمة (تطلبهما ميتا للنشر) — انظر legal.js
 //   GET  /webhooks/meta          تحقق ميتا عند تسجيل الرابط
 //   POST /webhooks/meta          رسائل فيسبوك/إنستغرام/واتساب + تعليقات المنشورات (يُرد 200 فوراً، والمعالجة بعدها)
 //   GET|POST /webhooks/meta/s/<hookId>   نفسه لتطبيق ميتا الخاص بمحل (سرّه ورمز تحققه من meta_apps)
@@ -16,6 +17,7 @@ import { parseWebhook, verifyChallenge, verifySignature } from './channels/meta.
 import { handleInbound } from './pipeline.js';
 import { handleComment, parseComments } from './comments.js';
 import { handleOauth } from './oauth.js';
+import { legalPage } from './legal.js';
 import { Store } from './store.js';
 import { HttpError, json } from './util.js';
 import { metaAppOf, webhookAuthOf } from './server_config.js';
@@ -28,6 +30,8 @@ export function makeHandler({ fetchFn } = {}) {
       const deps = { store, env, fetchFn: fetchFn ?? fetch };
       try {
         if (url.pathname === '/health') return json({ ok: true });
+        const legal = legalPage(request, url);
+        if (legal) return legal;
 
         if (url.pathname === '/webhooks/meta') {
           if (request.method === 'POST') ctx.waitUntil(store.bumpUsage('webhook'));
