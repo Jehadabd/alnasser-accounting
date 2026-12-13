@@ -11,6 +11,8 @@ import { extractUrls, resolveLinkKey } from './links.js';
 import { pfbid, postCaption, productByCaption, productsInCaption } from './captions.js';
 import { shopLicenseExpired } from './auth.js';
 import { clip, sleep } from './util.js';
+import { addReplyExample } from './learning.js';
+import { logError } from './agent_errors.js';
 
 export const FALLBACK_TEXT = 'أهلاً بك 🌹 سيرد عليك أحد موظفينا قريباً.';
 
@@ -37,7 +39,12 @@ export async function handleInbound(ev, deps) {
     const convId = `${channel.shopId}|${ev.platform}|${ev.userId}`;
     const conv = await store.getConversation(convId);
     if (!conv) return { status: 'echo_no_conv' };
-    if (ev.text) await store.addMessage(convId, 'human', clip(ev.text, 2000));
+    if (ev.text) {
+      // رد صاحب المحل على سؤال الزبون: يُقترح مثالاً على أسلوبه (لا يستعمله الموظف قبل موافقته)
+      const question = await pendingQuestion(store, convId);
+      if (question) await addReplyExample(store, { shopId: channel.shopId, convId, question, answer: ev.text }).catch(() => false);
+      await store.addMessage(convId, 'human', clip(ev.text, 2000));
+    }
     const shop = await store.getShop(channel.shopId);
     const hours = Number(shop?.settings?.handoffHours ?? 12);
     await store.setState(convId, 'human', new Date(Date.now() + hours * 3600e3).toISOString());
@@ -85,6 +92,7 @@ export async function handleInbound(ev, deps) {
   if (voice) {
     const heard = await hearVoice({ store, env, conv, settings, secrets, ref: voice, token: channel.token, graph, fetchFn });
     if (!heard.text) {
+      await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'voice_failed', detail: heard.error });
       return { status: await handToHuman({ store, conv, settings, notify, why: `بصمة صوتية لم أستطع سماعها (${heard.error})`, icon: '🎤', kind: 'بصمة صوتية', status: 'voice_human' }) };
     }
     text = [ev.text, heard.text].filter(Boolean).join('\n');
@@ -110,12 +118,14 @@ export async function handleInbound(ev, deps) {
     if (!photo.text) return { status: photo.status };
     const ok = await sendText(to, ev.userId, photo.text, { graph, fetchFn });
     if (ok) await store.addMessage(convId, 'assistant', photo.text);
+    else await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: 'رد صورة' });
     return { status: ok ? photo.status : 'send_failed', text: photo.text };
   }
 
   const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token: channel.token, graph });
   const sent = await sendText(to, ev.userId, out.text, { graph, fetchFn });
   if (sent) await store.addMessage(convId, 'assistant', out.text);
+  else await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: `حالة الرد ${out.status}` });
   return { status: sent ? out.status : 'send_failed', text: out.text };
 }
 
@@ -125,16 +135,20 @@ export async function handleInbound(ev, deps) {
  * @returns {Promise<{status: string, text?: string}>}
  */
 export async function answerPhoto({ store, env, conv, settings, secrets, notify, fetchFn = fetch, ref, token, graph }) {
-  const toHuman = async (why) => ({ status: await handToHuman({ store, conv, settings, notify, why, icon: '📷', kind: 'صورة', status: 'photo_human' }) });
+  const toHuman = async (why, broken = false) => {
+    if (broken) await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'photo_failed', detail: why });
+    return { status: await handToHuman({ store, conv, settings, notify, why, icon: '📷', kind: 'صورة', status: 'photo_human' }) };
+  };
   const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
   if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) return toHuman('الموظف الذكي متوقف الآن');
   const image = await fetchImage(ref, { token, graph, fetchFn });
-  if (!image) return toHuman('تعذّر فتح الصورة');
+  if (!image) return toHuman('تعذّر فتح الصورة', true);
   let found;
   try {
     found = await matchScreenshot({ store, llm, shopId: conv.shop_id, image });
-  } catch {
+  } catch (e) {
+    await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'photo_failed', detail: clip(e?.message, 200) });
     return toHuman('تعذّر تحليل الصورة');
   }
   if (!found.matches.length) {
@@ -181,8 +195,10 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
   const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
   if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) {
+    const why = llm.available ? 'تجاوز الحد اليومي' : 'لا يوجد نموذج بمفتاح';
+    await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_off', detail: why });
     await store.setState(conv.id, 'human', new Date(Date.now() + 3600e3).toISOString());
-    await notify(`⚠️ الموظف الذكي متوقف (${llm.available ? 'تجاوز الحد اليومي' : 'لا يوجد نموذج بمفتاح'}). زبون ينتظر على ${conv.platform}: ${conv.user_name ?? ''}`);
+    await notify(`⚠️ الموظف الذكي متوقف (${why}). زبون ينتظر على ${conv.platform}: ${conv.user_name ?? ''}`);
     return { text: FALLBACK_TEXT, status: 'fallback' };
   }
 
@@ -215,8 +231,25 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
     } catch {}
     return { text: r.text, status: r.orderId ? 'order' : r.handoff ? 'handoff' : 'replied' };
   } catch (e) {
+    // التفاصيل التقنية لشاشة المالك فقط؛ المحل يعرف فقط أن زبوناً ينتظر
+    await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_failed', detail: clip(e?.message, 300) });
     await store.setState(conv.id, 'human', new Date(Date.now() + 3600e3).toISOString());
-    await notify(`⚠️ تعذّر رد الموظف الذكي على ${conv.platform} (${clip(e?.message, 150)}). زبون ينتظر: ${conv.user_name ?? ''}`);
+    await notify(`⚠️ الموظف الذكي لم يستطع الرد الآن. زبون ينتظر على ${conv.platform}: ${conv.user_name ?? ''}، رد عليه بنفسك.`);
     return { text: FALLBACK_TEXT, status: 'fallback' };
   }
+}
+
+/**
+ * سؤال الزبون الذي يجيب عنه صاحب المحل الآن: آخر رسائل الزبون المتتالية (ولو رد الموظف بعدها).
+ * رد صاحب المحل الثاني على التوالي لا يُعد جواباً جديداً.
+ */
+export async function pendingQuestion(store, convId) {
+  const recent = await store.recentMessages(convId, 8).catch(() => []);
+  let j = recent.length;
+  if (!j || recent[j - 1].role === 'human') return null;
+  while (j > 0 && recent[j - 1].role === 'assistant') j--;
+  let i = j;
+  while (i > 0 && recent[i - 1].role === 'user') i--;
+  const turn = recent.slice(i, j).map((m) => String(m.content ?? '').replace(VOICE_TAG, '').trim()).filter(Boolean).join('\n');
+  return turn ? clip(turn, 500) : null;
 }

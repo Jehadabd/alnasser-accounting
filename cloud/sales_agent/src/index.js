@@ -23,6 +23,8 @@ import { Store } from './store.js';
 import { HttpError, json } from './util.js';
 import { metaAppOf, webhookAuthOf } from './server_config.js';
 import { hubNotifier } from './hub.js';
+import { pruneLearning } from './learning.js';
+import { pruneErrors } from './agent_errors.js';
 
 export { InboxHub } from './hub.js';
 
@@ -91,7 +93,12 @@ async function metaWebhook(request, ctx, deps, { secret, verifyToken }) {
   ctx.waitUntil(
     Promise.allSettled([...events.map((e) => handleInbound(e, deps)), ...comments.map((c) => handleComment(c, deps))]).then(() =>
       Math.random() < 0.02
-        ? Promise.all([deps.store.pruneProcessed(7 * 24 * 3600e3), deps.store.pruneComments(30 * 24 * 3600e3)])
+        ? Promise.all([
+            deps.store.pruneProcessed(7 * 24 * 3600e3),
+            deps.store.pruneComments(30 * 24 * 3600e3),
+            pruneLearning(deps.store).catch(() => {}),
+            pruneErrors(deps.store).catch(() => {}),
+          ])
         : null,
     ),
   );

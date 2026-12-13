@@ -2,6 +2,7 @@
 
 import { decryptJson, decryptText, encryptJson, encryptText } from './secrets.js';
 import { indexText, nowIso, searchQueries } from './util.js';
+import { LEARNING_TABLES, aliasPids } from './learning.js';
 
 /** معرّف عشوائي آمن (base64url). */
 export function randomId(bytes) {
@@ -127,6 +128,14 @@ export class Store {
     );
     const links = await per(`SELECT shop_id, COUNT(*) n, SUM(${B('url')} + ${B('link_key')}) b FROM product_links GROUP BY shop_id`);
     const caps = await per(`SELECT shop_id, COUNT(*) n, SUM(${B('caption')}) b FROM post_captions GROUP BY shop_id`);
+    const learned = await per(
+      `SELECT shop_id, SUM(n) n, SUM(b) b FROM (
+         SELECT shop_id, COUNT(*) n, SUM(${B('alias')} + ${B('candidates')}) b FROM learned_aliases GROUP BY shop_id
+         UNION ALL SELECT shop_id, COUNT(*), SUM(${B('question')} + ${B('answer')}) FROM shop_faq GROUP BY shop_id
+         UNION ALL SELECT shop_id, COUNT(*), SUM(${B('question')} + ${B('answer')}) FROM reply_examples GROUP BY shop_id
+         UNION ALL SELECT shop_id, COUNT(*), SUM(${B('query')}) FROM search_misses GROUP BY shop_id
+       ) GROUP BY shop_id`,
+    );
     // تقريب: كل صف يكلّف ~100 بايت فوق نصوصه، والمواد تُفهرس مرة ثانية للبحث
     const est = (r, row, mult = 1) => (r ? Math.round((Number(r.b ?? 0) + Number(r.n ?? 0) * row) * mult) : 0);
     return shops.map((s) => {
@@ -139,7 +148,7 @@ export class Store {
         createdAt: s.created_at,
         lastMessageAt: c?.last ?? null,
         counts: { products: p?.n ?? 0, conversations: c?.n ?? 0, messages: m?.n ?? 0, orders: o?.n ?? 0, comments: k?.n ?? 0 },
-        bytes: est(p, 100, 2) + est(c, 150) + est(m, 80) + est(o, 120) + est(k, 150) + est(links.get(s.id), 60) + est(caps.get(s.id), 60),
+        bytes: est(p, 100, 2) + est(c, 150) + est(m, 80) + est(o, 120) + est(k, 150) + est(links.get(s.id), 60) + est(caps.get(s.id), 60) + est(learned.get(s.id), 80),
       };
     });
   }
@@ -166,6 +175,7 @@ export class Store {
       q('DELETE FROM channels WHERE shop_id = ?'),
       q('DELETE FROM meta_apps WHERE shop_id = ?'),
       q('DELETE FROM fb_logins WHERE shop_id = ?'),
+      ...[...LEARNING_TABLES, 'agent_errors'].map((t) => q(`DELETE FROM ${t} WHERE shop_id = ?`)),
       q('DELETE FROM shops WHERE id = ?'),
     ];
     await this._batch(stmts);
@@ -479,8 +489,12 @@ export class Store {
    * كلمات السؤال («بيش، شكد، اكو، عندكم...») لا تدخل البحث.
    */
   async searchProducts(shopId, text, limit = 6) {
+    // مرادفات تعلّمها الموظف من طلبات الزبائن أو كتبها صاحب المحل: موادها أولاً
+    const learned = await aliasPids(this.db, shopId, text, limit).catch(() => []);
+    const first = learned.length ? await this.getProducts(shopId, learned) : [];
+    first.sort((a, b) => learned.indexOf(Number(a.pid)) - learned.indexOf(Number(b.pid)));
     const queries = searchQueries(text);
-    if (!queries.length) return [];
+    if (!queries.length) return first;
     await this.ensureIndex(shopId);
     for (const q of queries) {
       const { results } = await this.db
@@ -490,9 +504,12 @@ export class Store {
         )
         .bind(q, shopId, limit)
         .all();
-      if (results.length) return results;
+      if (results.length) {
+        const seen = new Set(first.map((p) => Number(p.pid)));
+        return [...first, ...results.filter((p) => !seen.has(Number(p.pid)))].slice(0, limit);
+      }
     }
-    return [];
+    return first;
   }
 
   /** عينة من المواد (الأحدث تعديلاً أولاً) لنظرة عامة على ما يبيعه المحل. */

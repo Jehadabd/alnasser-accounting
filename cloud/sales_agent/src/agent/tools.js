@@ -2,6 +2,7 @@
 // وأسعار حيّة). كل أداة تعيد JSON مختصراً، وكل ما يمس المال يبقى «طلباً» ينتظر موافقة المحل.
 
 import { asciiDigits, extractIraqiPhone, normalizeArabic } from '../util.js';
+import { addOpenQuestion, learnFromOrder, noteMiss } from '../learning.js';
 
 const ITEMS_SCHEMA = {
   type: 'array',
@@ -96,7 +97,17 @@ export const TOOL_SPECS = [
     function: {
       name: 'handoff_to_human',
       description: 'حوّل المحادثة لموظف حقيقي: إذا طلب الزبون ذلك، أو اشتكى، أو سأل عما لا تعرف جوابه.',
-      parameters: { type: 'object', properties: { reason: { type: 'string' } }, required: ['reason'] },
+      parameters: {
+        type: 'object',
+        properties: {
+          reason: { type: 'string' },
+          question: {
+            type: 'string',
+            description: 'إن كان السبب أنك لا تعرف جواب سؤال عن المحل (توصيل، دفع، ضمان، عنوان...): اكتب السؤال باختصار كما سأله الزبون، ليجيب عنه صاحب المحل مرة واحدة',
+          },
+        },
+        required: ['reason'],
+      },
     },
   },
 ];
@@ -210,8 +221,11 @@ export async function runTool(name, args, ctx) {
   const { store, shopId, settings } = ctx;
   switch (name) {
     case 'search_products': {
-      const rows = await withReserved(store, shopId, settings, await store.searchProducts(shopId, String(args?.query ?? ''), 6));
+      const query = String(args?.query ?? '');
+      const rows = await withReserved(store, shopId, settings, await store.searchProducts(shopId, query, 6));
       if (rows.length) return { result: await attachRelated(store, shopId, settings, rows, rows.map((p) => productView(p, settings))) };
+      // كلمة لم تجد شيئاً: إن سجّل الزبون طلباً بعدها، تصير اسماً آخر لمادته (learning.js)
+      if (learns(ctx)) await noteMiss(store, { shopId, convId: ctx.conv.id, query });
       return {
         result: {
           found: 0,
@@ -224,7 +238,7 @@ export async function runTool(name, args, ctx) {
     }
     case 'get_product': {
       const p = await store.getProduct(shopId, args?.id);
-      if (!p) return { result: { error: 'رقم مادة غير موجود' } };
+      if (!p) return { result: { error: 'رقم مادة غير موجود' }, fault: `get_product ${clipId(args?.id)}` };
       const [row] = await withReserved(store, shopId, settings, [p]);
       const [view] = await attachRelated(store, shopId, settings, [row], [productView(row, settings)]);
       return { result: view };
@@ -239,7 +253,7 @@ export async function runTool(name, args, ctx) {
     }
     case 'quote_order': {
       const q = await priceItems(store, shopId, args?.items, settings);
-      if (q.error) return { result: { error: q.error } };
+      if (q.error) return { result: { error: q.error }, fault: q.fault };
       // السلة تُحفظ في الخادم: إن أرسل الزبون بياناته بعدها ونسي النموذج create_order، يسجّله الخادم منها.
       const cart = q.items.map(({ id, qty, price_kind }) => ({ id, qty, price: price_kind }));
       ctx.conv.facts = await store.setCart(ctx.conv.id, { items: cart, at: Date.now() });
@@ -250,7 +264,7 @@ export async function runTool(name, args, ctx) {
       const f = conv?.facts ?? {};
       if (!f.name || !f.phone) return { result: { error: 'احفظ اسم الزبون ورقم هاتفه أولاً (save_customer_info)' } };
       const q = await priceItems(store, shopId, args?.items, settings);
-      if (q.error) return { result: { error: q.error } };
+      if (q.error) return { result: { error: q.error }, fault: q.fault };
       const items = q.items.map(({ id, name, qty, unit, price_kind, unit_price }) => ({ id, name, qty, unit, price_kind, unit_price }));
       const orderId = await store.createOrder({
         shopId,
@@ -263,6 +277,7 @@ export async function runTool(name, args, ctx) {
         note: args?.note ? String(args.note).slice(0, 500) : null,
       });
       ctx.conv.facts = await store.setCart(ctx.conv.id, null);
+      if (learns(ctx)) await learnFromOrder(store, { shopId, convId: ctx.conv.id, pids: items.map((i) => i.id) }).catch(() => null);
       await ctx.notify?.(`🛒 طلب جديد #${orderId} (${ctx.platform})\n${f.name} — ${f.phone}\n` +
         q.items.map((i) => `• ${i.name} × ${fmt(i.qty)} = ${fmt(i.line_total)}`).join('\n') + `\nالمجموع: ${fmt(q.total)} دينار (بدون التوصيل)`);
       return {
@@ -275,11 +290,28 @@ export async function runTool(name, args, ctx) {
       const hours = Number(settings.handoffHours ?? 12);
       await store.setState(ctx.conv.id, 'human', new Date(Date.now() + hours * 3600e3).toISOString());
       await ctx.notify?.(`🙋 زبون يحتاج موظفاً (${ctx.platform}): ${ctx.conv.user_name ?? ''}\nالسبب: ${String(args?.reason ?? '').slice(0, 300)}`);
+      // سؤال لم يعرف جوابه ← قائمة «أسئلة تنتظر جوابك» في برنامج المحل
+      const question = unknownQuestion(args, ctx.lastTurn);
+      if (question && learns(ctx)) await addOpenQuestion(store, { shopId, convId: ctx.conv.id, question }).catch(() => false);
       return { result: { ok: true, note: 'أخبر الزبون بلطف أن موظفاً سيرد عليه قريباً' }, handoff: true };
     }
     default:
-      return { result: { error: `أداة غير معروفة: ${name}` } };
+      return { result: { error: `أداة غير معروفة: ${name}` }, fault: `unknown tool ${clipId(name)}` };
   }
+}
+
+/** التعلّم من محادثات الزبائن فقط؛ تجربة صاحب المحل من البرنامج لا تُعلّم الموظف. */
+const learns = (ctx) => !!ctx.conv?.id && ctx.conv.platform !== 'test' && ctx.platform !== 'test';
+const clipId = (v) => String(v ?? '').slice(0, 40);
+
+const UNKNOWN = /اتاكد|أتأكد|اتأكد|لا اعرف|لا أعرف|ما اعرف|ما أعرف|ما اعرفه|غير مكتوب|غير معروف|لا توجد معلوم|لا تتوفر معلوم|ليس لدي|معلومات المحل|لا اعلم|لا أعلم/;
+
+/** السؤال الذي لم يعرف الموظف جوابه: من النموذج، أو آخر رسالة للزبون إن قال السبب إنه لا يعرف. */
+export function unknownQuestion(args, lastTurn) {
+  const q = String(args?.question ?? '').trim();
+  if (q.length >= 3) return q;
+  if (UNKNOWN.test(String(args?.reason ?? '')) && lastTurn) return String(lastTurn).replace(/^\[بصمة صوتية\]\s*/, '').trim();
+  return null;
 }
 
 /** يجمع ألف الأرقام بفواصل: 10000 → 10,000 (والكسور حتى منزلتين). */
@@ -324,10 +356,10 @@ export async function priceItems(store, shopId, rawItems, settings = {}) {
     const qty = Number(it?.qty);
     if (!(qty > 0) || qty > 1e6) return { error: `كمية غير صحيحة للمادة ${it?.id}` };
     const p = (it?.id != null && (await store.getProduct(shopId, it.id))) || (await productByName(store, shopId, it?.name));
-    if (!p) return { error: `المادة ${it?.name ?? it?.id ?? ''} غير موجودة أو غير محددة. ابحث عنها أولاً بـ search_products` };
+    if (!p) return { error: `المادة ${it?.name ?? it?.id ?? ''} غير موجودة أو غير محددة. ابحث عنها أولاً بـ search_products`, fault: `item not found ${clipId(it?.id ?? 'by name')}` };
     const kind = it.price === 'wholesale' && p.wholesale > 0 ? 'wholesale' : 'retail';
     const unitPrice = Number(kind === 'wholesale' ? p.wholesale : p.retail) || 0;
-    if (!(unitPrice > 0)) return { error: `لا يوجد سعر للمادة «${p.name}»: حوّل الزبون لموظف (handoff_to_human)` };
+    if (!(unitPrice > 0)) return { error: `لا يوجد سعر للمادة «${p.name}»: حوّل الزبون لموظف (handoff_to_human)`, fault: `no price pid=${p.pid}` };
     const want = (wanted.get(p.pid)?.qty ?? 0) + qty;
     wanted.set(p.pid, { p, qty: want });
     const key = `${p.pid}:${kind}`;

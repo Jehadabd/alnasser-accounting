@@ -2,7 +2,7 @@
 //
 // 🛍️ الموظف الذكي للمبيعات: يرد على زبائن فيسبوك وإنستغرام وواتساب من السحابة حتى والحاسبة مطفأة.
 // بشكل شاشات الإعدادات الموحّد (settings_kit): رأس كحلي، بطاقات SetCard، وتبويبات بشكل أقراص.
-// تبويبات: ربط الصفحات • المحل • المواد (أسماء أخرى وروابط) • تجربة.
+// تبويبات: ربط الصفحات • المحل • المواد (أسماء أخرى وروابط) • التعلّم • تجربة.
 // الطلبات والتعليقات في شاشة مستقلة لها زر في الصفحة الرئيسية (sales_inbox_screen.dart).
 // الربط اليدوي (واتساب أو تطبيق ميتا خاص بالمحل) في شاشة منفصلة، لا يظهر لمن لا يحتاجه.
 
@@ -33,6 +33,7 @@ import 'sales_agent_service.dart';
 import 'sales_agent_store.dart';
 
 part 'sales_inbox_screen.dart';
+part 'sales_learning_tab.dart';
 
 const _fbBlue = Color(0xFF1877F2);
 
@@ -64,9 +65,10 @@ class _SalesAgentScreenState extends State<SalesAgentScreen> {
           _TabLabel(Icons.hub_rounded, 'ربط الصفحات'),
           _TabLabel(Icons.storefront_rounded, 'المحل'),
           _TabLabel(Icons.inventory_2_outlined, 'المواد'),
+          _TabLabel(Icons.psychology_alt_outlined, 'التعلّم'),
           _TabLabel(Icons.chat_bubble_outline_rounded, 'تجربة'),
         ],
-        views: const [_ChannelsTab(), _SetupTab(), _LinksTab(), _TestTab()],
+        views: const [_ChannelsTab(), _SetupTab(), _LinksTab(), _LearningTab(), _TestTab()],
       );
 }
 

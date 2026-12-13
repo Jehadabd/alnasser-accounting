@@ -11,6 +11,7 @@ import { PROVIDERS } from './agent/llm.js';
 import { COMMENT_MODES, approveComment } from './comments.js';
 import { openLive } from './hub.js';
 import { refreshCaptions } from './captions.js';
+import { LearnError, addByOwner, decide, listLearning } from './learning.js';
 
 const PLATFORMS = new Set(['facebook', 'instagram', 'whatsapp', 'tiktok']);
 const MAX_BODY = 2 * 1024 * 1024;
@@ -201,6 +202,13 @@ export async function handleApi(request, url, deps) {
       await store.setState(id, b.state, null);
       return json({ ok: true });
     }
+    case 'GET /learning':
+      // 🧠 ما تعلّمه الموظف وما ينتظر موافقة صاحب المحل (learning.js)
+      return json(await listLearning(store, shopId));
+    case 'POST /learning/add':
+      return json(await learnStep(async () => addByOwner(store, shopId, await body(request))));
+    case 'POST /learning/decide':
+      return json(await learnStep(async () => decide(store, shopId, await body(request))));
     case 'POST /test-chat': {
       // 🧪 تجربة الموظف من داخل البرنامج بلا فيسبوك ولا واتساب
       const b = await body(request);
@@ -222,6 +230,16 @@ export async function handleApi(request, url, deps) {
     }
     default:
       throw new HttpError(404, 'مسار غير معروف');
+  }
+}
+
+/** أخطاء الإدخال في شاشة التعلّم تصل لصاحب المحل كما هي. */
+async function learnStep(fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof LearnError) throw new HttpError(e.status, e.message);
+    throw e;
   }
 }
 

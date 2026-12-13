@@ -9,12 +9,15 @@
 import { TOOL_SPECS, attachRelated, browse, productView, runTool, stockOf, withReserved } from './tools.js';
 import { clip, normalizeArabic, parseContact, searchTerms } from '../util.js';
 import { VOICE_TAG } from './voice.js';
+import { approvedFaq, examplesFor } from '../learning.js';
+import { logError } from '../agent_errors.js';
 
 export const KEEP = 8;
 export const COMPACT_AT = 16;
 const MAX_TOOL_ROUNDS = 5;
 
-export function systemPrompt(settings = {}) {
+/** @param {{faq?: {question: string, answer: string}[]}} [learned] أجوبة صاحب المحل المعتمدة (learning.js) */
+export function systemPrompt(settings = {}, learned = {}) {
   const shop = settings.shopName || 'المحل';
   const info = [
     settings.address && `العنوان: ${settings.address}`,
@@ -22,6 +25,7 @@ export function systemPrompt(settings = {}) {
     settings.delivery && `التوصيل: ${settings.delivery}`,
     settings.payment && `طريقة الدفع: ${settings.payment}`,
     settings.extra && clip(settings.extra, 600),
+    learned.faq?.length && `أسئلة أجاب عنها صاحب المحل:\n${learned.faq.map((f) => `س: ${f.question}\nج: ${f.answer}`).join('\n')}`,
   ].filter(Boolean).join('\n');
   const dialect = settings.dialect || 'العراقية';
   const iraqi = /عراق/.test(dialect);
@@ -102,7 +106,8 @@ function memoryNote(conv) {
 export async function reply({ store, llm, conv, settings, linkHits = [], images = [], notify }) {
   const history = await store.recentMessages(conv.id, KEEP);
   const contact = await catchContact({ store, conv, history });
-  const messages = [{ role: 'system', content: systemPrompt(settings) }];
+  const faq = await approvedFaq(store, conv.shop_id).catch(() => []);
+  const messages = [{ role: 'system', content: systemPrompt(settings, { faq }) }];
   const mem = memoryNote(conv);
   if (mem) messages.push({ role: 'system', content: mem });
   for (const m of history) messages.push({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content });
@@ -138,6 +143,12 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
       ground = grounded;
     }
     if (images.length) notes.push('[أرسل الزبون صورة: صف ما فيها لنفسك ثم ابحث بـ search_products. إن لم تتأكد فاسأل]');
+    // ردود صاحب المحل المعتمدة على أسئلة تشبه سؤال الزبون: لأسلوبه وطريقته
+    const examples = contact ? [] : await examplesFor(store, conv.shop_id, lastTurn(history).turn.replace(VOICE_TAG, ' ')).catch(() => []);
+    if (examples.length) {
+      notes.push(`[ردود كتبها صاحب المحل بنفسه لأسئلة تشبه سؤال الزبون (قلّد أسلوبه وطريقته فقط؛ الأسعار والتوفر من الأدوات دائماً، و[رقم] رقم محذوف): ` +
+        `${examples.map((e) => `زبون: «${clip(e.question, 200)}» ← المحل: «${clip(e.answer, 300)}»`).join(' | ')}]`);
+    }
     const text = notes.length ? `${last.content}\n${notes.join('\n')}` : last.content;
     last.content = images.length
       ? [{ type: 'text', text }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))]
@@ -148,7 +159,8 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
   let orderId;
   let model;
   const used = new Set();
-  const ctx = { store, shopId: conv.shop_id, settings, conv, platform: conv.platform, notify };
+  const ctx = { store, shopId: conv.shop_id, settings, conv, platform: conv.platform, notify, lastTurn: lastTurn(history).turn };
+  const fault = (kind, detail) => logError(store, { shopId: conv.shop_id, platform: conv.platform, kind, detail });
   let checked = false;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const res = await llm.chat({ messages, tools: round < MAX_TOOL_ROUNDS ? TOOL_SPECS : undefined });
@@ -161,6 +173,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
       const problem = !checked && !handoff && !orderId && replyProblem({ text, history, ground, used });
       if (problem && round < MAX_TOOL_ROUNDS) {
         checked = true;
+        await fault('reply_retry', problem.startsWith('ردك هذا مكرر') ? 'رد مكرر حرفياً' : '«ماكو» والبحث وجد مواد');
         messages.push({ role: 'assistant', content: text });
         messages.push({ role: 'system', content: problem });
         continue;
@@ -179,9 +192,11 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
       const out = await runTool(c.function?.name, args, ctx);
       if (out.handoff) handoff = true;
       if (out.orderId) orderId = out.orderId;
+      if (out.fault) await fault('tool_fault', `${c.function?.name}: ${out.fault}`);
       messages.push({ role: 'tool', tool_call_id: c.id, name: c.function?.name, content: clip(JSON.stringify(out.result), 3000) });
     }
   }
+  await fault('gave_up', `${MAX_TOOL_ROUNDS} جولات أدوات: ${[...used].join(', ')}`);
   return { text: 'لحظة، خلي أتأكد وأرجعلك 🌹', handoff, orderId, model };
 }
 

@@ -12,6 +12,7 @@
 import { checkMetaApp } from './channels/connect.js';
 import { Store, randomId } from './store.js';
 import { HttpError, clip, json } from './util.js';
+import { clearErrors, errorReport } from './agent_errors.js';
 
 const TTL_MS = 60_000;
 const cacheByDb = new WeakMap(); // env.DB → {at, cfg}
@@ -219,6 +220,19 @@ export async function handleOwner(request, url, route, who, deps) {
       if (!v.purgeable) throw new HttpError(409, v.why, 'not_purgeable');
       await store.purgeShop(shopId);
       return json({ ok: true, freedBytes: row.bytes });
+    }
+    case 'GET /owner/errors': {
+      // 🧯 أخطاء الموظف الذكي في كل المحلات: لهذه الشاشة فقط (لا تيليغرام ولا برنامج المحل)
+      const shopId = url.searchParams.get('shop') ?? '';
+      return json(await errorReport(store, { days: url.searchParams.get('days'), shopId: clip(shopId, 80), limit: url.searchParams.get('limit') }));
+    }
+    case 'POST /owner/errors/clear': {
+      let b = {};
+      try {
+        b = await request.json();
+      } catch {}
+      await clearErrors(store, clip(String(b?.shopId ?? ''), 80));
+      return json({ ok: true });
     }
     default:
       throw new HttpError(404, 'مسار غير معروف');

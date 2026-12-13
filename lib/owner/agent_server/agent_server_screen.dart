@@ -6,6 +6,8 @@
 //   ٣) مفاتيح تطبيق ميتا: App ID و App Secret و Configuration ID — تتحقق منها ميتا ثم تُحفظ مشفّرة على الخادم.
 //   ٤) الاستهلاك: طلبات اليوم من الحد المجاني، واستدعاءات الذكاء، وآخر 7 أيام.
 //   ٥) المشتركون: كل محل وحالة اشتراكه وحجم بياناته، وحذف بيانات من انتهى اشتراكه منذ 30 يوماً لتفريغ المساحة.
+//   ٦) الأخطاء: أخطاء الموظف الذكي في كل المحلات (فشل النموذج، بصمة لم تُسمع، رد لم يُرسل...).
+//      تظهر هنا فقط: لا تذهب إلى تيليغرام ولا إلى برنامج المحل، وبلا كلام الزبائن.
 //
 // الأمان: الخادم نفسه يرفض هذه المسارات لأي ترخيص ليس فيه own=1 (ولا يكفي إخفاء الزر هنا).
 // App Secret يُرسل مرة واحدة عند الحفظ ولا يعود من الخادم أبداً، ولا يُحفظ في هذا الجهاز.
@@ -14,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../sales_agent/sales_agent_client.dart';
 import '../../sales_agent/sales_agent_service.dart';
 import '../../widgets/settings_kit.dart';
 import '../owner_access.dart';
@@ -45,6 +48,10 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
   Map<String, dynamic>? _s; // رد GET /owner/server
   Map<String, dynamic>? _shops; // رد GET /owner/shops
   String? _shopsError;
+  Map<String, dynamic>? _errors; // رد GET /owner/errors
+  String? _errorsError;
+  int _errorDays = 7;
+  bool _showAllErrors = false;
   String? _error;
   bool _loading = true;
   bool _saving = false;
@@ -83,6 +90,7 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
         } catch (e) {
           _shopsError = '$e';
         }
+        await _loadErrors(c);
       } finally {
         c.close();
       }
@@ -91,6 +99,47 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
       _error = '$e';
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  /// سجل الأخطاء (لا يُفشل تحميل باقي الشاشة إن تعذّر).
+  Future<void> _loadErrors([SalesAgentClient? given]) async {
+    final c = given ?? await SalesAgentService.client();
+    try {
+      _errors = await c.ownerErrors(days: _errorDays);
+      _errorsError = null;
+    } catch (e) {
+      _errorsError = '$e';
+    } finally {
+      if (given == null) c.close();
+    }
+    if (given == null && mounted) setState(() {});
+  }
+
+  Future<void> _clearErrors() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('مسح سجل الأخطاء؟'),
+        content: const Text('يُمسح السجل كله من الخادم. الأخطاء الجديدة تُسجَّل من جديد.', style: TextStyle(height: 1.6)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(style: FilledButton.styleFrom(backgroundColor: kSetRed), onPressed: () => Navigator.pop(c, true), child: const Text('مسح')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        await c.ownerClearErrors();
+      } finally {
+        c.close();
+      }
+      await _loadErrors();
+      if (mounted) setToast(context, 'مُسح سجل الأخطاء');
+    } catch (e) {
+      if (mounted) setToast(context, '$e', error: true);
+    }
   }
 
   Future<void> _purge(Map<String, dynamic> shop) async {
@@ -235,6 +284,7 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
           _keysCard(s),
           _usageCard(s),
           _shopsCard(),
+          _errorsCard(),
           const SetBanner(
             'قبل أن يستعمل زر الربط محلٌّ ليس له دور في تطبيقك: ميتا تطلب مراجعة الصلاحيات (App Review) '
             'وتوثيق النشاط التجاري (Business Verification)، ويجب أن يكون التطبيق «منشوراً» (Live) لتصل رسائل إنستغرام. '
@@ -588,6 +638,102 @@ class _AgentServerScreenState extends State<AgentServerScreen> {
             icon: const Icon(Icons.delete_forever_rounded, color: kSetRed),
             label: const Text('حذف بياناته', style: TextStyle(color: kSetRed)),
           ),
+      ]),
+    );
+  }
+
+  // ───────────────────────── ٦) الأخطاء ─────────────────────────
+
+  static const _platformAr = {'facebook': 'ماسنجر', 'instagram': 'إنستغرام', 'whatsapp': 'واتساب', 'test': 'تجربة'};
+
+  static String _time(Object? ms) {
+    if (ms is! num || ms <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms.toInt());
+    String two(int x) => x.toString().padLeft(2, '0');
+    return '${d.year}/${d.month}/${d.day} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  Widget _errorsCard() {
+    final j = _errors;
+    final total = (j?['total'] as num?)?.toInt() ?? 0;
+    final kinds = [for (final x in (j?['byKind'] as List? ?? const [])) _map(x)];
+    final shops = [for (final x in (j?['byShop'] as List? ?? const [])) _map(x)];
+    final recent = [for (final x in (j?['recent'] as List? ?? const [])) _map(x)];
+    final shown = _showAllErrors ? recent : recent.take(15).toList();
+    return SetCard(
+      title: '٦) الأخطاء',
+      subtitle: 'أخطاء الموظف الذكي في كل المحلات. تظهر هنا فقط، لا في تيليغرام ولا في برنامج المحل، وبلا كلام الزبائن.',
+      icon: Icons.report_gmailerrorred_rounded,
+      color: total > 0 ? kSetRed : kSetGreen,
+      trailing: total > 0 ? IconButton(tooltip: 'مسح السجل', onPressed: _clearErrors, icon: const Icon(Icons.delete_sweep_outlined)) : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final d in const [1, 7, 30])
+            ChoiceChip(
+              label: Text(d == 1 ? 'اليوم' : 'آخر $d يوماً'),
+              selected: _errorDays == d,
+              onSelected: (_) {
+                setState(() => _errorDays = d);
+                _loadErrors();
+              },
+            ),
+        ]),
+        const SizedBox(height: 10),
+        if (_errorsError != null)
+          Text(_errorsError!, style: const TextStyle(color: kSetRed))
+        else if (total == 0)
+          const SetBanner('لا أخطاء في هذه المدة.', kind: SetBannerKind.ok)
+        else ...[
+          Text('${_n(total)} خطأ', style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText, fontSize: 15)),
+          const SizedBox(height: 8),
+          for (final k in kinds)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(color: kSetRed.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(10)),
+                  child: Text(_n((k['count'] as num?) ?? 0), style: const TextStyle(color: kSetRed, fontWeight: FontWeight.w800)),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: Text('${k['label']}', style: const TextStyle(color: kSetText))),
+                Text('آخرها ${_time(k['lastAt'])}', style: const TextStyle(fontSize: 12, color: kSetMuted)),
+              ]),
+            ),
+          if (shops.length > 1) ...[
+            const SizedBox(height: 8),
+            Text(
+              'حسب المحل: ${shops.map((x) => '${'${x['name'] ?? ''}'.trim().isEmpty ? x['shopId'] : x['name']} (${x['count']})').join('، ')}',
+              style: const TextStyle(fontSize: 12.5, color: kSetMuted),
+            ),
+          ],
+          const Divider(height: 22),
+          for (final e in shown)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: kSetBg, borderRadius: BorderRadius.circular(10), border: Border.all(color: kSetBorder)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${e['label']}', style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    '${e['shopName'] ?? ''}'.trim().isEmpty ? 'الحساب ${e['shopId']}' : '${e['shopName']}',
+                    if (e['platform'] != null) _platformAr['${e['platform']}'] ?? '${e['platform']}',
+                    _time(e['at']),
+                  ].join(' • '),
+                  style: const TextStyle(fontSize: 12, color: kSetMuted),
+                ),
+                if ('${e['detail'] ?? ''}'.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  SelectableText('${e['detail']}', textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12.5, color: kSetText)),
+                ],
+              ]),
+            ),
+          if (recent.length > shown.length)
+            TextButton(onPressed: () => setState(() => _showAllErrors = true), child: Text('عرض الكل (${recent.length})')),
+        ],
       ]),
     );
   }

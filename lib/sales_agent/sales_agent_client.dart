@@ -143,6 +143,25 @@ class SalesAgentClient {
     return '${j['reply'] ?? ''}';
   }
 
+  // ───────────── 🧠 تعلّم الموظف (لكل محل) ─────────────
+
+  /// ما تعلّمه الموظف وما ينتظر موافقتك: مرادفات، أسئلة بلا جواب، أمثلة من ردودك.
+  Future<Map<String, dynamic>> learning() => _send('GET', '/learning');
+
+  /// قرار على عنصر: kind = alias | faq | example.
+  /// alias: approve (مع pid) | reject | delete — faq: answer (مع answer) | dismiss | delete — example: approve | reject | delete.
+  Future<void> learningDecide(String kind, int id, String action, {int? pid, String? question, String? answer}) => _send('POST', '/learning/decide', body: {
+        'kind': kind,
+        'id': id,
+        'action': action,
+        if (pid != null) 'pid': pid,
+        if (question != null) 'question': question,
+        if (answer != null) 'answer': answer,
+      });
+
+  /// إضافة يدوية: سؤال بجوابه (kind faq)، أو اسم آخر لمادة (kind alias مع pid).
+  Future<void> learningAdd(Map<String, Object?> item) => _send('POST', '/learning/add', body: item);
+
   // ───────────── 👑 شاشة «الخادم» (حساب المالك فقط؛ الخادم نفسه يرفض غيره) ─────────────
 
   /// حالة الخادم وما يُلصق في ميتا والاستهلاك اليومي. لا يحمل App Secret أبداً.
@@ -164,6 +183,13 @@ class SalesAgentClient {
   /// يحذف كل بيانات محل انتهى اشتراكه منذ 30 يوماً أو أكثر (الخادم يرفض غير ذلك).
   Future<Map<String, dynamic>> ownerPurgeShop(String shopId) =>
       _send('POST', '/owner/shops/purge', body: {'shopId': shopId, 'confirm': shopId});
+
+  /// 🧯 أخطاء الموظف الذكي في كل المحلات (للمالك فقط): العدد حسب النوع والمحل، وآخر الأخطاء.
+  Future<Map<String, dynamic>> ownerErrors({int days = 7, String? shopId}) =>
+      _send('GET', '/owner/errors', query: {'days': '$days', if (shopId != null && shopId.isNotEmpty) 'shop': shopId});
+
+  /// يمسح سجل الأخطاء (كله، أو لمحل واحد).
+  Future<void> ownerClearErrors({String? shopId}) => _send('POST', '/owner/errors/clear', body: {'shopId': shopId ?? ''});
 
   void close() => _http.close();
 }
