@@ -1,4 +1,5 @@
 // 🖥️ واجهة برنامج الحاسوب (Authorization: License <ترخيص البرنامج>).
+import { ensureVectors } from './semantic.js';
 
 import { authenticateShop, licenseUntil } from './auth.js';
 import { think } from './pipeline.js';
@@ -147,6 +148,7 @@ export async function handleApi(request, url, deps) {
       const deleted = Array.isArray(b.deleted) ? b.deleted.map(Number).filter(Number.isInteger).slice(0, 5000) : [];
       const links = Array.isArray(b.links) ? b.links.slice(0, 2000) : [];
       await store.syncCatalog(shopId, { products, deleted, links, full: b.full === true });
+      ensureVectors(store, shopId, { force: true });
       // نص المنشورات المربوطة (دفعة صغيرة في كل رفع): ليعرف الموظف المادة إن نسخ الزبون شرح المنشور
       const captions = await refreshCaptions({ store, shopId, graph: deps.env?.GRAPH_VERSION, fetchFn: deps.fetchFn }).catch(() => 0);
       return json({ ok: true, counts: await store.catalogCounts(shopId), captions });

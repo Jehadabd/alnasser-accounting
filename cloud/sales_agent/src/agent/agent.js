@@ -6,7 +6,8 @@
 //   • نتائج الأدوات لا تُخزَّن في السجل؛ يُخزَّن الرد النهائي فقط.
 //   • الرابط المسجّل يُطابق بلا نموذج، ويُعطى للنموذج كنتيجة جاهزة (بلا جولة أداة إضافية).
 
-import { TOOL_SPECS, attachRelated, browse, productView, runTool, stockOf, withReserved } from './tools.js';
+import { TOOL_SPECS, attachRelated, browse, markClose, productView, runTool, stockOf, withReserved } from './tools.js';
+import { smartSearch } from './smart_search.js';
 import { clip, normalizeArabic, parseContact, searchTerms } from '../util.js';
 import { VOICE_TAG } from './voice.js';
 import { approvedFaq, examplesFor } from '../learning.js';
@@ -118,6 +119,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
 
   // الرسالة الأخيرة: نضيف نتيجة مطابقة الروابط والصور إن وُجدت
   const last = messages[messages.length - 1];
+  const searchBudget = { left: 2 };
   let ground = null;
   if (last?.role === 'user') {
     const notes = [];
@@ -141,7 +143,8 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
         ? `[الرابط ${h.key} يطابق مادة المحل: ${JSON.stringify(productView(h.product, settings))}. اذكر له اسمها وسعرها واسأله: هل هذه هي المادة؟ وبعد موافقته كمّل الطلب بالطريقة العادية]`
         : `[الرابط ${h.key} غير مسجّل لدى المحل: اسأله عن اسم المادة]`);
     }
-    const grounded = await groundTurn({ store, shopId: conv.shop_id, settings, history, contact });
+    // البحث الذكي يستدعي النموذج مرتين على الأكثر في الدور (البحث التلقائي وأدوات النموذج معاً)
+    const grounded = await groundTurn({ store, llm, budget: searchBudget, shopId: conv.shop_id, settings, history, contact });
     if (grounded) {
       notes.push(grounded.note);
       ground = grounded;
@@ -163,7 +166,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
   let orderId;
   let model;
   const used = new Set();
-  const ctx = { store, shopId: conv.shop_id, settings, conv, platform: conv.platform, notify, lastTurn: lastTurn(history).turn };
+  const ctx = { store, llm, searchBudget, shopId: conv.shop_id, settings, conv, platform: conv.platform, notify, lastTurn: lastTurn(history).turn };
   const fault = (kind, detail) => logError(store, { shopId: conv.shop_id, platform: conv.platform, kind, detail });
   let checks = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
@@ -227,7 +230,7 @@ const SAME = (s) => normalizeArabic(String(s ?? '')).replace(/[^\p{L}\p{N} ]/gu,
  * سؤال عام ← نظرة على الأقسام والمواد؛ وإلا بحث بكلماته. لا شيء لرسالة بيانات أو «اي» أو كمية فقط.
  * @returns {Promise<{note: string, anyOk: boolean}|null>}
  */
-export async function groundTurn({ store, shopId, settings, history, contact }) {
+export async function groundTurn({ store, llm, budget, shopId, settings, history, contact }) {
   const turn = lastTurn(history).turn.replace(/https?:\/\/\S+/g, ' ').replace(VOICE_TAG, ' ').trim();
   if (!turn || contact || turn.length > 300) return null;
   const norm = normalizeArabic(turn);
@@ -247,7 +250,8 @@ export async function groundTurn({ store, shopId, settings, history, contact }) 
   }
   const words = searchTerms(turn).filter((t) => !t.every((f) => f.exact));
   if (!words.length || YES.test(turn) || QTY_ONLY.test(norm)) return null;
-  const rows = await withReserved(store, shopId, settings, await store.searchProducts(shopId, turn, 5).catch(() => []));
+  const found = await smartSearch({ store, llm, budget, shopId, text: turn, limit: 5 }).catch(() => ({ rows: [], close: new Set() }));
+  const rows = await withReserved(store, shopId, settings, found.rows);
   if (!rows.length) {
     // لا مادة بكلامه: نعطيه أقسام المحل الحقيقية حتى لا يخترع أقساماً أو مواد
     const b = await browse(store, shopId, settings).catch(() => null);
@@ -263,12 +267,14 @@ export async function groundTurn({ store, shopId, settings, history, contact }) 
         ' وإن كان كلامه تحية أو سؤالاً آخر فتجاهل هذه الملاحظة]',
     };
   }
-  const views = await attachRelated(store, shopId, settings, rows, rows.map((p) => productView(p, settings)));
+  const views = await attachRelated(store, shopId, settings, rows, rows.map((p) => markClose(productView(p, settings), found.close)));
+  // البدائل القريبة (similar_not_exact) لا تجعل «ماكو» خطأ: قد لا يكون ما طلبه بالضبط عندنا
+  const exact = rows.filter((p) => !found.close?.has(Number(p.pid)));
   return {
-    anyOk: rows.some((p) => stockOf(p, settings).ok),
-    options: rows.filter((p) => stockOf(p, settings).ok).map((p) => ({ name: String(p.name), retail: p.retail })),
+    anyOk: exact.some((p) => stockOf(p, settings).ok),
+    options: exact.filter((p) => stockOf(p, settings).ok).map((p) => ({ name: String(p.name), retail: p.retail })),
     note: `[بحث تلقائي في مواد المحل بكلام الزبون: ${JSON.stringify(views)}. هذه نتيجة حقيقية الآن: إن كانت المادة التي يقصدها بينها فجاوب منها ولا تقل إنها غير موجودة؛ ` +
-      'وإن احتمل أكثر من مادة فاسأله أيها يقصد]',
+      'وإن احتمل أكثر من مادة فاسأله أيها يقصد. المادة المعلّمة similar_not_exact بديل قريب وليست ما طلبه بالضبط: اعرضها عليه كبديل]',
   };
 }
 

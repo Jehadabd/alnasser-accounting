@@ -22,6 +22,10 @@ GRAPH_VERSION = "v21.0"
 # حدّ يومي لاستدعاءات نموذج الذكاء لكل محل (حماية الحصة المجانية)
 DAILY_LLM_CAP = "1500"
 
+# 🧠 البحث بالمعنى (embeddinggemma-300m): ضمن الحصة المجانية لـ Workers AI
+[ai]
+binding = "AI"
+
 # 📡 الحدث الفوري للبرنامج (WebSocket لكل محل) — انظر src/hub.js
 [[durable_objects.bindings]]
 name = "HUB"

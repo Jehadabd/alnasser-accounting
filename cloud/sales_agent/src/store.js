@@ -1,7 +1,7 @@
 // 🗄️ الوصول إلى قاعدة D1 — كل SQL في مكان واحد، وكل استعلام مقيّد بـ shop_id.
 
 import { decryptJson, decryptText, encryptJson, encryptText } from './secrets.js';
-import { indexText, nowIso, searchQueries } from './util.js';
+import { indexText, nowIso, searchQueryLevels } from './util.js';
 import { LEARNING_TABLES, aliasPids } from './learning.js';
 
 /** معرّف عشوائي آمن (base64url). */
@@ -489,14 +489,24 @@ export class Store {
    * كلمات السؤال («بيش، شكد، اكو، عندكم...») لا تدخل البحث.
    */
   async searchProducts(shopId, text, limit = 6) {
+    return (await this.searchLevels(shopId, text, limit)).rows;
+  }
+
+  /**
+   * مثل searchProducts ومعه درجة الثقة: alias (مرادف متعلَّم) أو all (كل كلمات الزبون في اسم المادة) دقيقة،
+   * و any (بعض الكلمات) أو fuzzy (بدايات الكلمات) تقريبية، و none لا شيء.
+   * @returns {Promise<{rows: any[], level: 'alias'|'all'|'any'|'fuzzy'|'none'}>}
+   */
+  async searchLevels(shopId, text, limit = 6) {
     // مرادفات تعلّمها الموظف من طلبات الزبائن أو كتبها صاحب المحل: موادها أولاً
     const learned = await aliasPids(this.db, shopId, text, limit).catch(() => []);
     const first = learned.length ? await this.getProducts(shopId, learned) : [];
     first.sort((a, b) => learned.indexOf(Number(a.pid)) - learned.indexOf(Number(b.pid)));
-    const queries = searchQueries(text);
-    if (!queries.length) return first;
+    const base = first.length ? 'alias' : 'none';
+    const queries = searchQueryLevels(text);
+    if (!queries.length) return { rows: first, level: base };
     await this.ensureIndex(shopId);
-    for (const q of queries) {
+    for (const { q, level } of queries) {
       const { results } = await this.db
         .prepare(
           `SELECT p.* FROM products_fts f JOIN products p ON p.rowid = f.rowid
@@ -506,10 +516,19 @@ export class Store {
         .all();
       if (results.length) {
         const seen = new Set(first.map((p) => Number(p.pid)));
-        return [...first, ...results.filter((p) => !seen.has(Number(p.pid)))].slice(0, limit);
+        return { rows: [...first, ...results.filter((p) => !seen.has(Number(p.pid)))].slice(0, limit), level: first.length ? 'alias' : level };
       }
     }
-    return first;
+    return { rows: first, level: base };
+  }
+
+  /** كل مواد المحل باختصار (رقم، اسم، قسم) حتى [limit]: للبحث الذكي في المحل الصغير. */
+  async productNames(shopId, limit = 120) {
+    const { results } = await this.db
+      .prepare('SELECT pid, name, category FROM products WHERE shop_id = ? ORDER BY pid LIMIT ?')
+      .bind(shopId, limit + 1)
+      .all();
+    return results ?? [];
   }
 
   /** عينة من المواد (الأحدث تعديلاً أولاً) لنظرة عامة على ما يبيعه المحل. */

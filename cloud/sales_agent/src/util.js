@@ -181,6 +181,16 @@ export function searchQueries(text) {
   return [...new Set([all, any, fuzzy].filter(Boolean))];
 }
 
+/** نفس searchQueries مع درجة كل استعلام: all (كل الكلمات)، any (بعضها)، fuzzy (بداياتها). */
+export function searchQueryLevels(text) {
+  const qs = searchQueries(text);
+  if (!qs.length) return [];
+  const terms = searchTerms(text);
+  const all = terms.map(group).join(' AND ');
+  const any = terms.flat().map(q1).join(' OR ');
+  return qs.map((q) => ({ q, level: q === all ? 'all' : q === any ? 'any' : 'fuzzy' }));
+}
+
 export function hex(bytes) {
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }

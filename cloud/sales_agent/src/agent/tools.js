@@ -3,6 +3,7 @@
 
 import { asciiDigits, extractIraqiPhone, normalizeArabic } from '../util.js';
 import { addOpenQuestion, learnFromOrder, noteMiss } from '../learning.js';
+import { smartSearch } from './smart_search.js';
 
 /** أقصى عدد طلبات مفتوحة (محجوزة) لمحادثة واحدة. */
 export const MAX_OPEN_ORDERS = 3;
@@ -136,6 +137,11 @@ export function stockOf(p, settings = {}, now = Date.now()) {
   return { ok: true, label: qty <= low ? 'كمية قليلة: أكّد مع المحل قبل الوعد' : 'متوفر', qty };
 }
 
+/** مادة اختارها البحث الذكي بديلاً قريباً، لا ما طلبه الزبون بالضبط. */
+export function markClose(view, close) {
+  return close?.has(Number(view?.id)) ? { ...view, similar_not_exact: true } : view;
+}
+
 export function productView(p, settings = {}) {
   if (!p) return null;
   const v = {
@@ -225,8 +231,12 @@ export async function runTool(name, args, ctx) {
   switch (name) {
     case 'search_products': {
       const query = String(args?.query ?? '');
-      const rows = await withReserved(store, shopId, settings, await store.searchProducts(shopId, query, 6));
-      if (rows.length) return { result: await attachRelated(store, shopId, settings, rows, rows.map((p) => productView(p, settings))) };
+      const found = await smartSearch({ store, llm: ctx.llm, budget: ctx.searchBudget, shopId, text: query, limit: 6 });
+      const rows = await withReserved(store, shopId, settings, found.rows);
+      if (rows.length) {
+        const views = rows.map((p) => markClose(productView(p, settings), found.close));
+        return { result: await attachRelated(store, shopId, settings, rows, views) };
+      }
       // كلمة لم تجد شيئاً: إن سجّل الزبون طلباً بعدها، تصير اسماً آخر لمادته (learning.js)
       if (learns(ctx)) await noteMiss(store, { shopId, convId: ctx.conv.id, query });
       return {

@@ -41,11 +41,16 @@ export function fakeFetch(routes) {
   return fn;
 }
 
+const judge = (body) => String(body?.messages?.[0]?.content ?? '').startsWith('أنت محرك بحث في مواد محل');
+
 /** نموذج مزيف: يرد بالتسلسل من [script] (كل عنصر رسالة assistant). */
 export function llmScript(script) {
   let i = 0;
   const seen = [];
   const handler = ({ body }) => {
+    // البحث الذكي (smart_search.js) له اختباراته: هنا رد غير صالح فيبقى البحث بالكلمات كما كان، ولا يُستهلك النص
+    if (judge(body) && !script.judge) return { choices: [{ message: { role: 'assistant', content: 'لا' } }] };
+    if (judge(body)) return { choices: [{ message: { role: 'assistant', content: script.judge(body) } }] };
     seen.push(body);
     const msg = script[Math.min(i++, script.length - 1)];
     return { choices: [{ message: typeof msg === 'function' ? msg(body) : msg }] };

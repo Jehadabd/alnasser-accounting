@@ -34,6 +34,9 @@ export function makeHandler({ fetchFn } = {}) {
       const url = new URL(request.url);
       const store = new Store(env.DB, env.ENC_KEY);
       store.onChange = hubNotifier(env);
+      // البحث بالمعنى (اختياري): ربط Workers AI، وتحديث المتجهات في الخلفية
+      store.ai = env.AI;
+      store.bg = (p) => ctx?.waitUntil?.(p);
       // كل عدّاد استهلاك يُكتب بعد التحقق من صاحب الطلب: الطلبات المزيفة لا تكتب في القاعدة
       const deps = { store, env, fetchFn: fetchFn ?? fetch, waitUntil: (p) => ctx?.waitUntil?.(p) };
       try {
