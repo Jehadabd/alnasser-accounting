@@ -7,6 +7,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/ai_models/ai_models_config.dart';
 import '../services/database_service.dart';
@@ -29,7 +30,7 @@ class _SalesAgentScreenState extends State<SalesAgentScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 5,
+      length: 6,
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
@@ -47,11 +48,12 @@ class _SalesAgentScreenState extends State<SalesAgentScreen> {
                 Tab(icon: Icon(Icons.hub_rounded), text: 'القنوات'),
                 Tab(icon: Icon(Icons.link_rounded), text: 'روابط المواد'),
                 Tab(icon: Icon(Icons.shopping_bag_outlined), text: 'الطلبات'),
+                Tab(icon: Icon(Icons.forum_outlined), text: 'التعليقات'),
                 Tab(icon: Icon(Icons.chat_bubble_outline_rounded), text: 'تجربة'),
               ],
             ),
           ),
-          body: const TabBarView(children: [_SetupTab(), _ChannelsTab(), _LinksTab(), _OrdersTab(), _TestTab()]),
+          body: const TabBarView(children: [_SetupTab(), _ChannelsTab(), _LinksTab(), _OrdersTab(), _CommentsTab(), _TestTab()]),
         ),
       ),
     );
@@ -119,6 +121,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   bool _enabled = false;
   bool _paused = false;
   bool _showQty = false;
+  String _commentsMode = 'off';
   Map<String, dynamic>? _status;
   String _statusError = '';
   bool _busy = false;
@@ -162,6 +165,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       _extra.text = '${st['extra'] ?? ''}';
       _paused = st['paused'] == true;
       _showQty = st['showQty'] == true;
+      _commentsMode = const ['off', 'approve', 'auto'].contains(st['comments']) ? '${st['comments']}' : 'off';
       _status = s;
       _statusError = '';
     } catch (e) {
@@ -187,6 +191,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
           'extra': _extra.text.trim(),
           'paused': _paused,
           'showQty': _showQty,
+          'comments': _commentsMode,
         },
         ai: {
           'models': [for (final m in chain) {'provider': m.provider.name, 'model': m.model}],
@@ -265,6 +270,17 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
           onChanged: (v) => setState(() => _paused = v),
           title: const Text('إيقاف الرد الآلي مؤقتاً'),
         ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String>(
+          value: _commentsMode,
+          decoration: _dec('الرد على تعليقات فيسبوك وإنستغرام'),
+          items: const [
+            DropdownMenuItem(value: 'off', child: Text('مطفأ')),
+            DropdownMenuItem(value: 'approve', child: Text('يكتب الرد وينتظر موافقتي (موصى به)')),
+            DropdownMenuItem(value: 'auto', child: Text('يرد وحده فوراً')),
+          ],
+          onChanged: (v) => setState(() => _commentsMode = v ?? 'off'),
+        ),
       ], hint: 'الأسعار والتوفر تُقرأ من المواد مباشرة؛ هنا ما لا يوجد في المواد.'),
       _section('تنبيهات تيليجرام (طلب جديد، زبون يطلب موظفاً)', [
         TextField(controller: _tgToken, textDirection: TextDirection.ltr, obscureText: true, decoration: _dec('Bot Token (اتركه فارغاً لعدم التغيير)')),
@@ -332,6 +348,7 @@ class _ChannelsTabState extends State<_ChannelsTab> {
   List<Map<String, dynamic>> _channels = const [];
   Map<String, dynamic>? _report; // آخر نتيجة ربط: الخطوات والتحذيرات والاختيارات
   bool _busy = false;
+  bool _fbLogin = false; // الخادم يدعم «تسجيل الدخول بفيسبوك» (الطريقة الثالثة)
 
   @override
   void initState() {
@@ -354,6 +371,7 @@ class _ChannelsTabState extends State<_ChannelsTab> {
       c.close();
       _channels = [for (final x in (s['channels'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
       _metaApp = s['metaApp'] == null ? null : Map<String, dynamic>.from(s['metaApp'] as Map);
+      _fbLogin = s['fbLogin'] == true;
       if (_metaApp != null && _appId.text.isEmpty) _appId.text = '${_metaApp!['appId']}';
     } catch (_) {}
     if (mounted) setState(() {});
@@ -441,6 +459,32 @@ class _ChannelsTabState extends State<_ChannelsTab> {
   Widget build(BuildContext context) {
     final app = _metaApp;
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+      if (_fbLogin)
+        _section('الأسهل: ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك', [
+          FilledButton.icon(
+            onPressed: _busy
+                ? null
+                : () async {
+                    final ok = await _run(context, () async {
+                      final c = await SalesAgentService.client();
+                      try {
+                        final url = await c.startFacebookLogin();
+                        if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {
+                          throw SalesAgentException('تعذّر فتح المتصفح');
+                        }
+                      } finally {
+                        c.close();
+                      }
+                      return 'أكمل في المتصفح ثم اضغط «تحديث القنوات» هنا';
+                    });
+                    if (ok) await _reload();
+                  },
+            icon: const Icon(Icons.facebook_rounded),
+            label: const Text('اربط بفيسبوك'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh_rounded), label: const Text('تحديث القنوات')),
+        ], hint: 'يفتح المتصفح: سجّل دخولك بفيسبوك، وافق، ثم اختر صفحة المحل. يُربط ماسنجر وحساب إنستغرام المربوط بالصفحة. لا تحتاج تطبيق ميتا خاصاً ولا توكن.'),
       _section('1) تطبيق ميتا الخاص بالمحل', [
         TextField(controller: _appId, textDirection: TextDirection.ltr, decoration: _dec('App ID')),
         const SizedBox(height: 8),
@@ -742,6 +786,142 @@ class _OrdersTabState extends State<_OrdersTab> {
           ),
         ],
       ]),
+    ]);
+  }
+}
+
+// ═══════════════════════════ التعليقات ═══════════════════════════
+
+class _CommentsTab extends StatefulWidget {
+  const _CommentsTab();
+  @override
+  State<_CommentsTab> createState() => _CommentsTabState();
+}
+
+class _CommentsTabState extends State<_CommentsTab> {
+  List<Map<String, dynamic>> _items = const [];
+  bool _pendingOnly = true;
+  String _error = '';
+  final _edits = <String, (TextEditingController, TextEditingController)>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  @override
+  void dispose() {
+    for (final e in _edits.values) {
+      e.$1.dispose();
+      e.$2.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _reload() async {
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        _items = await c.comments(status: _pendingOnly ? 'pending' : null);
+      } finally {
+        c.close();
+      }
+      _error = '';
+    } catch (e) {
+      _error = '$e';
+    }
+    if (mounted) setState(() {});
+  }
+
+  (TextEditingController, TextEditingController) _ctl(Map<String, dynamic> m) {
+    final key = '${m['platform']}|${m['comment_id']}';
+    return _edits.putIfAbsent(key, () => (
+          TextEditingController(text: '${m['reply_public'] ?? ''}'),
+          TextEditingController(text: '${m['reply_private'] ?? ''}'),
+        ));
+  }
+
+  static const _statusText = {
+    'pending': 'ينتظر موافقتك',
+    'sent': 'أُرسل',
+    'partial': 'أُرسل جزء فقط',
+    'skipped': 'تُجوهل',
+    'failed': 'فشل الإرسال',
+    'sending': 'يُرسل الآن',
+    'new': 'قيد الكتابة',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      onRefresh: _reload,
+      child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+        SwitchListTile(
+          value: _pendingOnly,
+          onChanged: (v) {
+            _pendingOnly = v;
+            _reload();
+          },
+          title: const Text('ما ينتظر موافقتي فقط'),
+          subtitle: const Text('الرسالة الخاصة مرة واحدة لكل تعليق، وتسمح بها ميتا خلال 7 أيام فقط'),
+        ),
+        if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error, style: TextStyle(color: Colors.red.shade700))),
+        if (_items.isEmpty && _error.isEmpty)
+          const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('لا توجد تعليقات — اسحب للتحديث، وفعّل الميزة من «الإعداد»'))),
+        for (final m in _items) _card(context, m),
+      ]),
+    );
+  }
+
+  Widget _card(BuildContext context, Map<String, dynamic> m) {
+    final (pub, priv) = _ctl(m);
+    final platform = '${m['platform']}';
+    final id = '${m['comment_id']}';
+    final canSend = m['status'] == 'pending' || m['status'] == 'failed';
+    return _section('${platform == 'instagram' ? 'إنستغرام' : 'فيسبوك'} • ${m['from_name'] ?? 'زبون'} • ${_statusText[m['status']] ?? m['status']}', [
+      SelectableText('«${m['text'] ?? ''}»'),
+      if ('${m['note'] ?? ''}'.isNotEmpty) Text('${m['note']}', style: TextStyle(color: Colors.orange.shade800, fontSize: 12)),
+      const SizedBox(height: 8),
+      TextField(controller: pub, enabled: canSend, maxLines: 2, decoration: _dec('الرد العلني تحت المنشور (يراه الجميع)')),
+      const SizedBox(height: 8),
+      TextField(controller: priv, enabled: canSend, maxLines: 3, decoration: _dec('الرسالة الخاصة للمعلّق (مرة واحدة)')),
+      if (canSend) ...[
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, children: [
+          FilledButton.icon(
+            onPressed: () async {
+              final ok = await _run(context, () async {
+                final c = await SalesAgentService.client();
+                try {
+                  final r = await c.approveComment(platform, id, publicText: pub.text.trim(), privateText: priv.text.trim());
+                  return r['status'] == 'sent' ? 'أُرسل' : 'النتيجة: ${_statusText[r['status']] ?? r['status']} ${(r['errors'] as List? ?? const []).join(' • ')}';
+                } finally {
+                  c.close();
+                }
+              });
+              if (ok) await _reload();
+            },
+            icon: const Icon(Icons.send_rounded),
+            label: const Text('إرسال'),
+          ),
+          TextButton(
+            onPressed: () async {
+              final ok = await _run(context, () async {
+                final c = await SalesAgentService.client();
+                try {
+                  await c.dismissComment(platform, id);
+                  return 'تُجوهل';
+                } finally {
+                  c.close();
+                }
+              });
+              if (ok) await _reload();
+            },
+            child: const Text('تجاهل'),
+          ),
+        ]),
+      ],
     ]);
   }
 }

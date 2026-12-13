@@ -2,15 +2,19 @@
 //
 //   GET  /health                 فحص
 //   GET  /webhooks/meta          تحقق ميتا عند تسجيل الرابط
-//   POST /webhooks/meta          رسائل فيسبوك/إنستغرام/واتساب (يُرد 200 فوراً، والمعالجة بعدها)
+//   POST /webhooks/meta          رسائل فيسبوك/إنستغرام/واتساب + تعليقات المنشورات (يُرد 200 فوراً، والمعالجة بعدها)
 //   GET|POST /webhooks/meta/s/<hookId>   نفسه لتطبيق ميتا الخاص بمحل (سرّه ورمز تحققه من meta_apps)
+//   *    /oauth/meta/...         الطريقة الثالثة: ربط ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك — انظر oauth.js
 //   *    /api/v1/...             برنامج الحاسوب (ترخيص موقَّع) — انظر api.js
 //
 // الأسرار (wrangler secret put): META_APP_SECRET, META_VERIFY_TOKEN, META_APP_ID, ENC_KEY
+// اختياري (متغيرات): META_LOGIN_CONFIG_ID (إعداد Facebook Login for Business)، PUBLIC_ORIGIN (إن تغيّر النطاق)
 
 import { handleApi } from './api.js';
 import { parseWebhook, verifyChallenge, verifySignature } from './channels/meta.js';
 import { handleInbound } from './pipeline.js';
+import { handleComment, parseComments } from './comments.js';
+import { handleOauth } from './oauth.js';
 import { Store } from './store.js';
 import { HttpError, json } from './util.js';
 
@@ -36,6 +40,7 @@ export function makeHandler({ fetchFn } = {}) {
           });
         }
 
+        if (url.pathname.startsWith('/oauth/meta/')) return await handleOauth(request, url, deps);
         if (url.pathname.startsWith('/api/v1/')) return await handleApi(request, url, deps);
         return json({ error: 'not_found' }, 404);
       } catch (e) {
@@ -57,12 +62,17 @@ async function metaWebhook(request, ctx, deps, { secret, verifyToken }) {
     return new Response('bad signature', { status: 401 });
   }
   let events = [];
+  let comments = [];
   try {
-    events = parseWebhook(JSON.parse(raw));
+    const body = JSON.parse(raw);
+    events = parseWebhook(body);
+    comments = parseComments(body);
   } catch {}
   ctx.waitUntil(
-    Promise.allSettled(events.map((e) => handleInbound(e, deps))).then(() =>
-      Math.random() < 0.02 ? deps.store.pruneProcessed(7 * 24 * 3600e3) : null,
+    Promise.allSettled([...events.map((e) => handleInbound(e, deps)), ...comments.map((c) => handleComment(c, deps))]).then(() =>
+      Math.random() < 0.02
+        ? Promise.all([deps.store.pruneProcessed(7 * 24 * 3600e3), deps.store.pruneComments(30 * 24 * 3600e3)])
+        : null,
     ),
   );
   return new Response('EVENT_RECEIVED', { status: 200 });

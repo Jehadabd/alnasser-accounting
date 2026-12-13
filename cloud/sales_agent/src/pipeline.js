@@ -23,7 +23,8 @@ export async function handleInbound(ev, deps) {
   if (!channel) return { status: 'unknown_channel' };
   // ويب هوك تطبيق محل معيّن: لا يُقبل منه حدث لقناة محل آخر (تطبيقه يوقّع ما يشاء)
   if (deps.hookShopId && channel.shopId !== deps.hookShopId) return { status: 'foreign_channel' };
-  const ownAppId = deps.hookAppId ?? env.META_APP_ID;
+  // التطبيق الذي نرسل بتوكنه: echo منه = ردّنا نحن، ومن غيره = رد صاحب المحل
+  const ownAppId = channel.appId ?? deps.hookAppId ?? env.META_APP_ID;
 
   if (ev.echo) {
     // رسالة خرجت من الصفحة: إن لم تكن من تطبيقنا فقد رد صاحب المحل بنفسه → نسكت ونتركه

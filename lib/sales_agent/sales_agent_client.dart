@@ -75,6 +75,14 @@ class SalesAgentClient {
         if (pin != null && pin.isNotEmpty) 'pin': pin,
       });
 
+  /// الطريقة الثالثة: رابط لمرة واحدة يُفتح في المتصفح لربط ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك.
+  Future<String> startFacebookLogin() async {
+    final j = await _send('POST', '/fb-login/start');
+    final url = '${j['url'] ?? ''}';
+    if (!url.startsWith('https://')) throw SalesAgentException('رد غير متوقع من الخادم');
+    return url;
+  }
+
   Future<void> deleteChannel(String platform, String externalId) =>
       _send('DELETE', '/channels', query: {'platform': platform, 'externalId': externalId});
 
@@ -100,6 +108,19 @@ class SalesAgentClient {
 
   Future<void> setConversationState(String id, String state) =>
       _send('POST', '/conversations/state', body: {'id': id, 'state': state});
+
+  /// تعليقات فيسبوك وإنستغرام (pending = تنتظر موافقتك).
+  Future<List<Map<String, dynamic>>> comments({String? status}) async {
+    final j = await _send('GET', '/comments', query: {if (status != null) 'status': status});
+    return [for (final c in (j['comments'] as List? ?? const [])) Map<String, dynamic>.from(c as Map)];
+  }
+
+  /// يرسل الرد العلني والرسالة الخاصة (بعد تعديلك إن عدّلت). يعيد حالة الإرسال.
+  Future<Map<String, dynamic>> approveComment(String platform, String commentId, {required String publicText, required String privateText}) =>
+      _send('POST', '/comments/approve', body: {'platform': platform, 'commentId': commentId, 'public': publicText, 'private': privateText});
+
+  Future<void> dismissComment(String platform, String commentId) =>
+      _send('POST', '/comments/dismiss', body: {'platform': platform, 'commentId': commentId});
 
   Future<String> testChat(String text, {bool reset = false}) async {
     final j = await _send('POST', '/test-chat', body: {'text': text, 'reset': reset});

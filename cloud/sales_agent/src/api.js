@@ -5,7 +5,9 @@ import { think } from './pipeline.js';
 import { makeNotifier } from './channels/telegram.js';
 import { checkMetaApp, connectChannel } from './channels/connect.js';
 import { HttpError, clip, json } from './util.js';
+import { appOf, originOf } from './oauth.js';
 import { PROVIDERS } from './agent/llm.js';
+import { COMMENT_MODES, approveComment } from './comments.js';
 
 const PLATFORMS = new Set(['facebook', 'instagram', 'whatsapp', 'tiktok']);
 const MAX_BODY = 2 * 1024 * 1024;
@@ -14,6 +16,7 @@ const MAX_BODY = 2 * 1024 * 1024;
 const SETTINGS = {
   shopName: 'str', address: 'str', hours: 'str', delivery: 'str', extra: 'str', dialect: 'str',
   paused: 'bool', showQty: 'bool', lowStock: 'num', handoffHours: 'num', dailyCap: 'num', debounceMs: 'num',
+  comments: 'mode', commentsPerHour: 'num',
 };
 
 export function cleanSettings(input) {
@@ -21,7 +24,8 @@ export function cleanSettings(input) {
   for (const [k, t] of Object.entries(SETTINGS)) {
     if (!(k in (input ?? {}))) continue;
     const v = input[k];
-    if (t === 'str') out[k] = clip(String(v ?? ''), k === 'extra' ? 1200 : 200);
+    if (t === 'mode') out[k] = COMMENT_MODES.includes(v) ? v : 'off';
+    else if (t === 'str') out[k] = clip(String(v ?? ''), k === 'extra' ? 1200 : 200);
     else if (t === 'bool') out[k] = v === true;
     else if (Number.isFinite(Number(v))) out[k] = Math.max(0, Math.min(Number(v), k === 'dailyCap' ? 100000 : 100000));
   }
@@ -67,7 +71,15 @@ export async function handleApi(request, url, deps) {
         telegram: !!(secrets.telegramBotToken && secrets.telegramChatId),
         webhook: `${url.origin}/webhooks/meta`,
         metaApp: await metaAppView(store, shopId, url),
+        fbLogin: !!appOf(deps.env),
       });
+    }
+    case 'POST /fb-login/start': {
+      // الطريقة الثالثة: رابط لمرة واحدة يفتحه البرنامج في المتصفح (صالح 15 دقيقة)
+      if (!appOf(deps.env)) throw new HttpError(503, 'الربط بتسجيل الدخول بفيسبوك غير مفعّل على الخادم بعد');
+      if (Math.random() < 0.1) await store.pruneFbLogins();
+      const id = await store.createFbLogin(shopId);
+      return json({ url: `${originOf(deps.env, url)}/oauth/meta/begin?s=${id}`, expiresInSec: 900 });
     }
     case 'PUT /meta-app': {
       // تطبيق ميتا الخاص بالمحل: نتحقق من الرقم والسرّ عند ميتا قبل الحفظ
@@ -133,6 +145,30 @@ export async function handleApi(request, url, deps) {
       await store.ackOrders(shopId, (b.ids ?? []).map(Number).filter(Number.isInteger).slice(0, 500));
       return json({ ok: true });
     }
+    case 'GET /comments': {
+      const status = url.searchParams.get('status') || undefined;
+      if (status && !['pending', 'sent', 'partial', 'skipped', 'failed'].includes(status)) throw new HttpError(400, 'حالة غير معروفة');
+      return json({ comments: await store.listComments(shopId, { status }) });
+    }
+    case 'POST /comments/approve': {
+      // صاحب المحل وافق (وربما عدّل النصين): نرسل الرد العلني والرسالة الخاصة الآن
+      const b = await body(request);
+      const platform = String(b.platform ?? '');
+      if (!['facebook', 'instagram'].includes(platform) || !b.commentId) throw new HttpError(400, 'طلب غير صالح');
+      const r = await approveComment(deps, shopId, {
+        platform, commentId: String(b.commentId),
+        publicText: b.public == null ? undefined : String(b.public), privateText: b.private == null ? undefined : String(b.private),
+      });
+      if (r.status === 'not_found') throw new HttpError(404, 'التعليق غير موجود');
+      if (r.status === 'empty') throw new HttpError(400, 'الرد العلني والرسالة الخاصة كلاهما فارغ');
+      if (r.status === 'no_channel') throw new HttpError(409, 'القناة لم تعد مربوطة');
+      return json(r);
+    }
+    case 'POST /comments/dismiss': {
+      const b = await body(request);
+      const row = await store.moveComment(shopId, String(b.platform ?? ''), String(b.commentId ?? ''), 'pending', { status: 'skipped', note: 'تجاهله صاحب المحل' });
+      return json({ ok: !!row });
+    }
     case 'GET /conversations': {
       return json({ conversations: await store.listConversations(shopId, { state: url.searchParams.get('state') || undefined }) });
     }
@@ -192,7 +228,7 @@ async function connectAndSave(shopId, b, url, deps) {
   );
   const { token, ...view } = r;
   if (!r.ok) return view;
-  const saved = await store.putChannel(shopId, { platform: r.platform, externalId: r.externalId, token, label: clip(r.label, 80) });
+  const saved = await store.putChannel(shopId, { platform: r.platform, externalId: r.externalId, token, label: clip(r.label, 80), appId: app.appId });
   if (!saved.ok) {
     view.ok = false;
     view.conflict = true;

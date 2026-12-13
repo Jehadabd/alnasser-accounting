@@ -22,7 +22,7 @@ export function makeGraph({ graph = 'v21.0', fetchFn = fetch } = {}) {
   return async function g(path, { token, method = 'GET', query = {}, body } = {}) {
     const u = new URL(`https://graph.facebook.com/${graph}/${String(path).replace(/^\//, '')}`);
     for (const [k, v] of Object.entries(query)) if (v !== undefined) u.searchParams.set(k, String(v));
-    const headers = { authorization: `Bearer ${token}` };
+    const headers = token ? { authorization: `Bearer ${token}` } : {};
     if (body) headers['content-type'] = 'application/json';
     let r;
     try {

@@ -4,7 +4,7 @@ import { decryptJson, decryptText, encryptJson, encryptText } from './secrets.js
 import { ftsQuery, normalizeArabic, nowIso } from './util.js';
 
 /** معرّف عشوائي آمن (base64url). */
-function randomId(bytes) {
+export function randomId(bytes) {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
   return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -75,7 +75,8 @@ export class Store {
 
   // ───────────────────────── القنوات ─────────────────────────
 
-  async putChannel(shopId, { platform, externalId, token, label }) {
+  /** appId = تطبيق ميتا الذي صدر منه التوكن، linkedBy = مستخدم فيسبوك الذي ربط (للطريقة الثالثة). */
+  async putChannel(shopId, { platform, externalId, token, label, appId = null, linkedBy = null }) {
     const owner = await this.db
       .prepare('SELECT shop_id FROM channels WHERE platform = ? AND external_id = ?')
       .bind(platform, externalId)
@@ -83,10 +84,12 @@ export class Store {
     if (owner && owner.shop_id !== shopId) return { ok: false, why: 'هذه القناة مربوطة بمحل آخر' };
     await this.db
       .prepare(
-        `INSERT INTO channels (platform, external_id, shop_id, token_enc, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(platform, external_id) DO UPDATE SET token_enc = excluded.token_enc, label = excluded.label`,
+        `INSERT INTO channels (platform, external_id, shop_id, token_enc, label, created_at, app_id, linked_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(platform, external_id) DO UPDATE SET token_enc = excluded.token_enc, label = excluded.label,
+           app_id = excluded.app_id, linked_by = excluded.linked_by`,
       )
-      .bind(platform, externalId, shopId, await encryptText(token, this.encKey), label ?? null, nowIso())
+      .bind(platform, externalId, shopId, await encryptText(token, this.encKey), label ?? null, nowIso(),
+        appId == null ? null : String(appId), linkedBy == null ? null : String(linkedBy))
       .run();
     return { ok: true };
   }
@@ -148,7 +151,82 @@ export class Store {
       .bind(platform, String(externalId))
       .first();
     if (!r) return null;
-    return { shopId: r.shop_id, platform, externalId: r.external_id, token: await decryptText(r.token_enc, this.encKey) };
+    return {
+      shopId: r.shop_id,
+      platform,
+      externalId: r.external_id,
+      appId: r.app_id ?? null,
+      token: await decryptText(r.token_enc, this.encKey),
+    };
+  }
+
+  // ───────────────────────── جلسات «تسجيل الدخول بفيسبوك» ─────────────────────────
+
+  async createFbLogin(shopId, ttlMs = 15 * 60e3) {
+    const id = randomId(24);
+    await this.db
+      .prepare('INSERT INTO fb_logins (id, shop_id, stage, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(id, shopId, 'new', Date.now() + ttlMs, nowIso())
+      .run();
+    return id;
+  }
+
+  /** الجلسة إن كانت صالحة ولم تنتهِ مدتها، مع بياناتها مفكوكة التشفير. */
+  async getFbLogin(id) {
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(String(id ?? ''))) return null;
+    const r = await this.db.prepare('SELECT * FROM fb_logins WHERE id = ?').bind(id).first();
+    if (!r || Number(r.expires_at) < Date.now()) return null;
+    return {
+      id: r.id,
+      shopId: r.shop_id,
+      stage: r.stage,
+      cookieHash: r.cookie_hash,
+      csrfHash: r.csrf_hash,
+      data: r.data_enc ? await decryptJson(r.data_enc, this.encKey) : null,
+    };
+  }
+
+  /** ينقل الجلسة من مرحلة إلى أخرى مرة واحدة فقط (يعيد false إن سبقه طلب آخر). data=null يمسح البيانات. */
+  async moveFbLogin(id, fromStage, { stage, cookieHash, csrfHash, data }) {
+    const sets = ['stage = ?'];
+    const args = [stage];
+    const add = (col, v) => {
+      sets.push(`${col} = ?`);
+      args.push(v);
+    };
+    if (cookieHash !== undefined) add('cookie_hash', cookieHash);
+    if (csrfHash !== undefined) add('csrf_hash', csrfHash);
+    if (data !== undefined) add('data_enc', data === null ? null : await encryptJson(data, this.encKey));
+    const r = await this.db
+      .prepare(`UPDATE fb_logins SET ${sets.join(', ')} WHERE id = ? AND stage = ? AND expires_at >= ? RETURNING id`)
+      .bind(...args, id, fromStage, Date.now())
+      .first();
+    return !!r;
+  }
+
+  async pruneFbLogins() {
+    await this.db.prepare('DELETE FROM fb_logins WHERE expires_at < ?').bind(Date.now() - 3600e3).run();
+  }
+
+  // ───────────────────────── حذف البيانات بطلب من ميتا ─────────────────────────
+
+  /** يحذف القنوات التي ربطها مستخدم فيسبوك معيّن عبر تطبيق معيّن، ويسجّل رمز تأكيد. */
+  async deleteLinkedBy(appId, userId, code) {
+    const { results } = await this.db
+      .prepare('SELECT platform, external_id FROM channels WHERE app_id = ? AND linked_by = ?')
+      .bind(String(appId), String(userId))
+      .all();
+    await this.db.prepare('DELETE FROM channels WHERE app_id = ? AND linked_by = ?').bind(String(appId), String(userId)).run();
+    await this.db
+      .prepare('INSERT INTO data_deletions (code, removed, created_at) VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING')
+      .bind(code, results.length, nowIso())
+      .run();
+    return results.length;
+  }
+
+  async getDeletion(code) {
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(code ?? ''))) return null;
+    return this.db.prepare('SELECT code, removed, created_at FROM data_deletions WHERE code = ?').bind(code).first();
   }
 
   // ───────────────────────── الكاتالوج ─────────────────────────
@@ -373,6 +451,65 @@ export class Store {
 
   async ackOrders(shopId, ids) {
     await this._batch(ids.map((id) => this.db.prepare("UPDATE orders SET status = 'pulled' WHERE shop_id = ? AND id = ?").bind(shopId, id)));
+  }
+
+  // ───────────────────────── التعليقات ─────────────────────────
+
+  /** يسجّل التعليق أول مرة فقط (منع التكرار). false = سُجّل من قبل. */
+  async insertComment(c) {
+    const now = Date.now();
+    const r = await this.db
+      .prepare(
+        `INSERT INTO comment_replies (comment_id, platform, shop_id, channel_id, post_id, from_id, from_name, text, product_pid,
+           reply_public, reply_private, status, note, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(platform, comment_id) DO NOTHING RETURNING comment_id`,
+      )
+      .bind(c.commentId, c.platform, c.shopId, c.channelId, c.postId ?? null, c.fromId ?? null, c.fromName ?? null, c.text,
+        c.productPid ?? null, c.public ?? null, c.private ?? null, c.status, c.note ?? null, c.createdAt ?? now, now)
+      .first();
+    return !!r;
+  }
+
+  /** نقل حالة ذري: يفشل (null) إن لم تكن الحالة الحالية [from]. */
+  async moveComment(shopId, platform, commentId, from, patch) {
+    const sets = ['status = ?', 'updated_at = ?'];
+    const args = [patch.status, Date.now()];
+    for (const [k, col] of [['public', 'reply_public'], ['private', 'reply_private'], ['note', 'note'], ['sentAt', 'sent_at']]) {
+      if (k in patch) {
+        sets.push(`${col} = ?`);
+        args.push(patch[k] ?? null);
+      }
+    }
+    return this.db
+      .prepare(`UPDATE comment_replies SET ${sets.join(', ')} WHERE shop_id = ? AND platform = ? AND comment_id = ? AND status = ? RETURNING *`)
+      .bind(...args, shopId, platform, commentId, from)
+      .first();
+  }
+
+  async getComment(shopId, platform, commentId) {
+    return this.db.prepare('SELECT * FROM comment_replies WHERE shop_id = ? AND platform = ? AND comment_id = ?').bind(shopId, platform, commentId).first();
+  }
+
+  async listComments(shopId, { status, limit = 50 } = {}) {
+    const { results } = await this.db
+      .prepare(
+        `SELECT comment_id, platform, channel_id, post_id, from_name, text, product_pid, reply_public, reply_private, status, note, created_at, sent_at
+         FROM comment_replies WHERE shop_id = ? ${status ? 'AND status = ?' : ''} ORDER BY created_at DESC LIMIT ?`,
+      )
+      .bind(...(status ? [shopId, status, limit] : [shopId, limit]))
+      .all();
+    return results;
+  }
+
+  /** كم رداً خرج من المحل منذ [sinceMs] (حد الإرسال بالساعة). */
+  async countSentComments(shopId, sinceMs) {
+    const r = await this.db.prepare('SELECT COUNT(*) AS n FROM comment_replies WHERE shop_id = ? AND sent_at >= ?').bind(shopId, sinceMs).first();
+    return r?.n ?? 0;
+  }
+
+  async pruneComments(olderThanMs) {
+    await this.db.prepare('DELETE FROM comment_replies WHERE created_at < ?').bind(Date.now() - olderThanMs).run();
   }
 }
 
