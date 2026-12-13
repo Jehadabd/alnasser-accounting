@@ -65,7 +65,8 @@ test('منع التكرار، وتجميع الرسائل المتتالية ف�
   assert.equal(a.status, 'superseded');
   assert.equal(b.status, 'replied');
   assert.equal((await handleInbound(e1, deps)).status, 'duplicate');
-  assert.equal(f.calls.filter((c) => c.url.includes('/me/messages')).length, 1);
+  // رد واحد فقط (مؤشر «يكتب...» ليس رداً)
+  assert.equal(f.calls.filter((c) => c.url.includes('/me/messages') && !c.body?.sender_action).length, 1);
 });
 
 test('رابط فيديو مسجّل يُطابق بلا أداة إضافية', async () => {

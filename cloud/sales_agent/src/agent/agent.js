@@ -108,9 +108,10 @@ function memoryNote(conv) {
  * @returns {Promise<{text: string, handoff: boolean, orderId?: number, model?: string}>}
  */
 export async function reply({ store, llm, conv, settings, linkHits = [], images = [], notify }) {
+  // ما لا يعتمد على غيره يبدأ معاً (قراءات D1 مستقلة)
+  const faqP = approvedFaq(store, conv.shop_id).catch(() => []);
   const history = await store.recentMessages(conv.id, KEEP);
-  const contact = await catchContact({ store, conv, history });
-  const faq = await approvedFaq(store, conv.shop_id).catch(() => []);
+  const [contact, faq] = await Promise.all([catchContact({ store, conv, history }), faqP]);
   const messages = [{ role: 'system', content: systemPrompt(settings, { faq }) }];
   const mem = memoryNote(conv);
   if (mem) messages.push({ role: 'system', content: mem });
@@ -143,7 +144,9 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
         ? `[الرابط ${h.key} يطابق مادة المحل: ${JSON.stringify(productView(h.product, settings))}. اذكر له اسمها وسعرها واسأله: هل هذه هي المادة؟ وبعد موافقته كمّل الطلب بالطريقة العادية]`
         : `[الرابط ${h.key} غير مسجّل لدى المحل: اسأله عن اسم المادة]`);
     }
-    // البحث الذكي يستدعي النموذج مرتين على الأكثر في الدور (البحث التلقائي وأدوات النموذج معاً)
+    // البحث الذكي يستدعي النموذج مرتين على الأكثر في الدور (البحث التلقائي وأدوات النموذج معاً).
+    // ردود صاحب المحل المشابهة لا تعتمد على البحث: تُجلب معه في الوقت نفسه
+    const examplesP = contact ? Promise.resolve([]) : examplesFor(store, conv.shop_id, lastTurn(history).turn.replace(VOICE_TAG, ' ')).catch(() => []);
     const grounded = await groundTurn({ store, llm, budget: searchBudget, shopId: conv.shop_id, settings, history, contact });
     if (grounded) {
       notes.push(grounded.note);
@@ -151,7 +154,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
     }
     if (images.length) notes.push('[أرسل الزبون صورة: صف ما فيها لنفسك ثم ابحث بـ search_products. إن لم تتأكد فاسأل]');
     // ردود صاحب المحل المعتمدة على أسئلة تشبه سؤال الزبون: لأسلوبه وطريقته
-    const examples = contact ? [] : await examplesFor(store, conv.shop_id, lastTurn(history).turn.replace(VOICE_TAG, ' ')).catch(() => []);
+    const examples = await examplesP;
     if (examples.length) {
       notes.push(`[ردود كتبها صاحب المحل بنفسه لأسئلة تشبه سؤال الزبون (قلّد أسلوبه وطريقته فقط؛ الأسعار والتوفر من الأدوات دائماً، و[رقم] رقم محذوف): ` +
         `${examples.map((e) => `زبون: «${clip(e.question, 200)}» ← المحل: «${clip(e.answer, 300)}»`).join(' | ')}]`);
@@ -379,7 +382,7 @@ const YES = /^(?:اي|ايه|إي|إيه|ايي|نعم|اوك|اوكي|ok|okay|�
 const NEED = [['name', 'اسمك'], ['phone', 'رقمك'], ['address', 'منطقتك']];
 
 /** آخر دور للزبون (رسائله المتتالية) والرسالة التي قبله من المحل. */
-function lastTurn(history) {
+export function lastTurn(history) {
   let i = history.length;
   while (i > 0 && history[i - 1].role === 'user') i--;
   return { turn: history.slice(i).map((m) => String(m.content ?? '')).join('\n').trim(), prevBot: i > 0 ? history[i - 1] : null };

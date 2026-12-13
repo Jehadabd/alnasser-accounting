@@ -251,6 +251,7 @@ export async function handleApi(request, url, deps) {
         notify: makeNotifier(secrets, deps.fetchFn), fetchFn: deps.fetchFn, urls: [...text.matchAll(/https?:\/\/\S+/g)].map((m) => m[0]), text,
       });
       await store.addMessage(convId, 'assistant', out.text);
+      if (out.after) (deps.waitUntil ?? ((x) => x))(out.after());
       return json({ reply: out.text, status: out.status });
     }
     default:

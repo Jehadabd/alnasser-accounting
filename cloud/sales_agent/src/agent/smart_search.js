@@ -15,6 +15,8 @@ import { readNames } from '../product_notes.js';
 export const SMALL_SHOP = 120;
 const MAX_CANDIDATES = 60;
 const CACHE_MS = 5 * 60e3;
+/** أقصى انتظار لحَكَم البحث قبل الرجوع للبحث بالكلمات (الرد الكامل عادة 2 إلى 4 ثوانٍ). */
+export const JUDGE_DEADLINE_MS = 8000;
 const cache = new Map();
 
 export const JUDGE_PROMPT = [
@@ -81,6 +83,8 @@ export async function smartSearch({ store, llm, shopId, text, limit = 6, budget 
       ],
       maxTokens: 120,
       temperature: 0,
+      // الحَكَم تحسين لا شرط: إن تأخر النموذج نرجع لنتيجة البحث بالكلمات بدل أن ينتظر الزبون
+      deadlineMs: JUDGE_DEADLINE_MS,
     });
     const j = parseJudge(r?.message?.content, new Set(list.map((p) => Number(p.pid))));
     if (!j) return plain;

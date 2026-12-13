@@ -1,10 +1,11 @@
 // 🔁 مسار الرسالة الواردة: قناة → منع التكرار → تسجيل → تجميع الرسائل المتتالية → الموظف الذكي → إرسال.
 
-import { compactMemory, reply } from './agent/agent.js';
+import { KEEP, compactMemory, lastTurn, reply } from './agent/agent.js';
+import { quickAnswer } from './agent/quick.js';
 import { matchScreenshot, shotReply } from './agent/screenshot.js';
 import { makeLlm } from './agent/llm.js';
 import { makeGraph } from './channels/connect.js';
-import { fetchImage, fetchMedia, sendText } from './channels/meta.js';
+import { fetchImage, fetchMedia, sendText, sendTyping } from './channels/meta.js';
 import { VOICE_TAG, transcribe } from './agent/voice.js';
 import { makeNotifier } from './channels/telegram.js';
 import { extractUrls, resolveLink } from './links.js';
@@ -86,6 +87,12 @@ export async function handleInbound(ev, deps) {
 
   const secrets = await store.shopSecrets(shop);
   const notify = makeNotifier(secrets, fetchFn);
+  // channelFor يعيد externalId، وsendText ينتظر channelId (كان رابط واتساب يخرج /undefined/messages)
+  const to = { ...channel, channelId: channel.externalId };
+  // «يكتب...» فوراً للرسالة النصية، فيعرف الزبون أن رسالته وصلت أثناء الانتظار والتفكير (لا ننتظره هنا).
+  // الصورة والمقطع قد يذهبان لإنسان، فلا نُظهر «يكتب...» ثم نسكت؛ والبصمة بعد أن تُسمع.
+  const typeNow = () => sendTyping(to, ev.userId, { graph, fetchFn, mid: ev.mid });
+  let typing = String(ev.text ?? '').trim() && !ev.images?.length ? typeNow() : null;
 
   // بصمة صوتية: تُحوَّل إلى نص قبل الانتظار، فيراها النموذج في السجل كأنها مكتوبة
   let text = ev.text;
@@ -96,6 +103,7 @@ export async function handleInbound(ev, deps) {
       return { status: await handToHuman({ store, conv, settings, notify, why: `بصمة صوتية لم أستطع سماعها (${heard.error})`, icon: '🎤', kind: 'بصمة صوتية', status: 'voice_human' }) };
     }
     text = [ev.text, heard.text].filter(Boolean).join('\n');
+    typing ??= typeNow();
     await store.setMessageText(messageId, clip(`${VOICE_TAG} ${text}`, 2000));
   }
 
@@ -103,8 +111,8 @@ export async function handleInbound(ev, deps) {
   await sleep(deps.debounceMs ?? Number(settings.debounceMs ?? 2500));
   conv = await store.getConversation(convId);
   if (conv.latest_in !== messageId) return { status: 'superseded' };
-  // channelFor يعيد externalId، وsendText ينتظر channelId (كان رابط واتساب يخرج /undefined/messages)
-  const to = { ...channel, channelId: channel.externalId };
+  // مؤشر الكتابة يجب أن يصل قبل الرد، وإلا ظهر «يكتب...» بعد الرد
+  await typing;
 
   // مقطع رفعه الزبون من جهازه، أو منشور مُشارَك تعذّر معرفة رابطه: لا نخمّن المادة، ننتظر رد إنسان
   if (!voice && !urls.length && !ev.images?.length && (ev.media || ev.mediaIds?.length) && !String(ev.text ?? '').trim()) {
@@ -126,6 +134,8 @@ export async function handleInbound(ev, deps) {
   const sent = await sendText(to, ev.userId, out.text, { graph, fetchFn });
   if (sent) await store.addMessage(convId, 'assistant', out.text);
   else await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: `حالة الرد ${out.status}` });
+  // تلخيص الذاكرة (طلب نموذج إضافي) بعد إرسال الرد لا قبله: الزبون لا ينتظره
+  await out.after?.().catch(() => {});
   return { status: sent ? out.status : 'send_failed', text: out.text };
 }
 
@@ -192,6 +202,14 @@ export async function permalinks(ids, { token, graph, fetchFn = fetch }) {
 
 /** قلب الرد (مشترك بين القنوات وتجربة المحادثة من البرنامج). */
 export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph }) {
+  // سؤال عن العنوان/الدوام/التوصيل/الدفع/الرقم وجوابه مكتوب: رد فوري بلا نموذج
+  if (!urls.length && !imageRefs.length) {
+    const { turn, prevBot } = lastTurn(await store.recentMessages(conv.id, KEEP).catch(() => []));
+    // إذا كان آخر رد سؤالاً («استلام لو توصيل؟») فكلمة «توصيل» جواب له لا سؤال جديد: يكمل النموذج
+    const answering = /[؟?]/.test(String(prevBot?.content ?? ''));
+    const quick = answering ? null : quickAnswer(turn.replace(VOICE_TAG, ' '), settings);
+    if (quick) return { text: quick, status: 'quick' };
+  }
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
   const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
   if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) {
@@ -230,10 +248,13 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
 
   try {
     const r = await reply({ store, llm, conv, settings, linkHits, images, notify });
-    try {
-      await compactMemory({ store, llm, conv: await store.getConversation(conv.id) });
-    } catch {}
-    return { text: r.text, status: r.orderId ? 'order' : r.handoff ? 'handoff' : 'replied' };
+    // after: يستدعيه المستدعي بعد إرسال الرد (تلخيص ما قبل آخر KEEP رسالة)
+    const after = async () => {
+      try {
+        await compactMemory({ store, llm, conv: await store.getConversation(conv.id) });
+      } catch {}
+    };
+    return { text: r.text, status: r.orderId ? 'order' : r.handoff ? 'handoff' : 'replied', after };
   } catch (e) {
     // التفاصيل التقنية لشاشة المالك فقط؛ المحل يعرف فقط أن زبوناً ينتظر
     await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_failed', detail: clip(e?.message, 300) });

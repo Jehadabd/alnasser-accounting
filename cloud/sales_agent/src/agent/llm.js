@@ -23,16 +23,23 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
   }
 
   /**
-   * @param {{messages: any[], tools?: any[], toolChoice?: any, maxTokens?: number, temperature?: number}} req
+   * @param {{messages: any[], tools?: any[], toolChoice?: any, maxTokens?: number, temperature?: number, deadlineMs?: number}} req
    *   toolChoice: {type:'function', function:{name}} يُلزم النموذج بأداة واحدة (استخراج منظَّم)
+   *   deadlineMs: مهلة كلية لكل المحاولات معاً (لطلب مساعد له بديل، كحَكَم البحث الذي يرجع للبحث بالكلمات)
    * @returns {Promise<{message: any, usage?: any, model: string}>}
    */
-  async function chat({ messages, tools, toolChoice, maxTokens = 400, temperature = 0.3 }) {
+  async function chat({ messages, tools, toolChoice, maxTokens = 400, temperature = 0.3, deadlineMs }) {
     if (!attempts.length) throw new LlmError('لا يوجد نموذج ذكاء بمفتاح صالح');
+    const end = deadlineMs ? Date.now() + deadlineMs : Infinity;
     let last;
     for (const a of attempts) {
+      const left = end - Date.now();
+      if (left <= 0) {
+        last = new LlmError(`انتهت المهلة (${deadlineMs} ms)`);
+        break;
+      }
       const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      const timer = setTimeout(() => ctl.abort(), Math.min(timeoutMs, left));
       try {
         const body = { model: a.model, messages, max_tokens: maxTokens, temperature };
         if (tools?.length) {

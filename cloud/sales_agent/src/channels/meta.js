@@ -122,6 +122,32 @@ export async function sendText({ platform, channelId, token }, userId, text, { g
   return r.ok;
 }
 
+/**
+ * «يكتب...» عند الزبون أثناء تجهيز الرد. ماسنجر وإنستغرام: sender_action، واتساب: قراءة الرسالة مع مؤشر الكتابة.
+ * لا يرمي أبداً: فشله لا يؤخر الرد ولا يمنعه.
+ */
+export async function sendTyping({ platform, channelId, token }, userId, { graph = 'v21.0', fetchFn = fetch, mid } = {}) {
+  let url, body;
+  if (platform === 'whatsapp') {
+    if (!mid) return false;
+    url = `https://graph.facebook.com/${graph}/${channelId}/messages`;
+    body = { messaging_product: 'whatsapp', status: 'read', message_id: mid, typing_indicator: { type: 'text' } };
+  } else if (platform === 'facebook' || platform === 'instagram') {
+    url = `https://graph.facebook.com/${graph}/me/messages`;
+    body = { recipient: { id: userId }, sender_action: 'typing_on' };
+  } else return false;
+  try {
+    const r = await fetchFn(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
 const MAX_IMAGE = 4 * 1024 * 1024;
 export const MAX_AUDIO = 8 * 1024 * 1024;
 
