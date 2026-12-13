@@ -48,6 +48,11 @@ export function llmScript(script) {
   let i = 0;
   const seen = [];
   const handler = ({ body }) => {
+    // مثل Gemini: آخر رسالة غير system لا تكون من المساعد («Requests ending with a model turn are not supported»)
+    const turns = (body?.messages ?? []).filter((m) => m.role !== 'system');
+    if (turns.at(-1)?.role === 'assistant') {
+      return new Response(JSON.stringify([{ error: { code: 400, message: 'Requests ending with a model turn are not supported.' } }]), { status: 400 });
+    }
     // البحث الذكي (smart_search.js) له اختباراته: هنا رد غير صالح فيبقى البحث بالكلمات كما كان، ولا يُستهلك النص
     if (judge(body) && !script.judge) return { choices: [{ message: { role: 'assistant', content: 'لا' } }] };
     if (judge(body)) return { choices: [{ message: { role: 'assistant', content: script.judge(body) } }] };

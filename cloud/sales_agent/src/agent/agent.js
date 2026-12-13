@@ -185,12 +185,14 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
         checks++;
         const why = repeat ? 'رد مكرر حرفياً' : invented ? 'أقسام مخترعة' : ignored ? (problem.includes('غير موجودة') ? '«ماكو» والبحث وجد مواد' : 'تجاهل مواد البحث') : problem.startsWith('اسم الزبون') ? 'طلب بيانات محفوظة' : '«ماكو» والبحث وجد مواد';
         await fault('reply_retry', `${why}${checks > 1 ? ' (بسياق نظيف)' : ''}`);
+        // الملاحظة دورٌ من جهة المستخدم لا system: Gemini يرفض طلباً آخره رد المساعد
+        // («Requests ending with a model turn are not supported») فيسقط الرد كله إلى «سيرد عليك موظف»
         if (checks === 1) {
           messages.push({ role: 'assistant', content: text });
-          messages.push({ role: 'system', content: problem });
+          messages.push(systemNote(problem));
         } else {
           // النموذج ما زال ينسخ ردوده السابقة: نعيد المحاولة برسالة الزبون الأخيرة وحدها بلا تاريخ الردود
-          messages.splice(head, messages.length - head, last, { role: 'system', content: `${problem} ردودك السابقة حُذفت من أمامك لأنك كنت تنسخها.` });
+          messages.splice(head, messages.length - head, last, systemNote(`${problem} ردودك السابقة حُذفت من أمامك لأنك كنت تنسخها.`));
         }
         continue;
       }
@@ -219,6 +221,11 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
   }
   await fault('gave_up', `${MAX_TOOL_ROUNDS} جولات أدوات: ${[...used].join(', ')}`);
   return { text: 'لحظة، خلي أتأكد وأرجعلك 🌹', handoff, orderId, model };
+}
+
+/** ملاحظة من الخادم للنموذج وسط المحادثة: بدور user (لا system) وبوسم واضح أنها ليست من الزبون. */
+export function systemNote(text) {
+  return { role: 'user', content: `[ملاحظة من نظام المحل، ليست من الزبون: ${text}]` };
 }
 
 const BROWSE = /(?:شنو|شني|شكو|ايش|شو)\s*(?:عدكم|عندكم|المواد|مواد|تبيعون|تبيع|موجود|اكو|الموجود)|(?:المواد|البضاعه)\s*(?:الي|اللي|الموجوده|المتوفره)|شعدكم|شعندكم|شتبيعون|(?:عدكم|عندكم)\s*(?:شنو|شي|ايش)|قايمه|كتالوج|منيو|كل المواد/;
