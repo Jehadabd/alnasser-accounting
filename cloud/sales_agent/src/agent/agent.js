@@ -37,7 +37,8 @@ export function systemPrompt(settings = {}, learned = {}) {
       'واختم غالباً بسؤال يسهّل عليه الخطوة الجاية (كم قطعة؟ تريد اسجلك؟). بلا مبالغة ولا إلحاح ولا وعود ما تعرفها، وبلا تكرار نفس العبارة في كل رد.',
     iraqi && IRAQI_GUIDE,
     'القواعد:',
-    '1) لا تذكر سعراً أو توفراً إلا من نتيجة أداة في هذه المحادثة. لا تخترع مادة ولا سعراً ولا خصماً.',
+    '1) لا تذكر سعراً أو توفراً إلا من نتيجة أداة في هذه المحادثة. لا تخترع مادة ولا سعراً ولا خصماً ولا قسماً: ' +
+      'الأقسام فقط كما في categories من browse_products أو البحث التلقائي، وإن كانت فارغة فالمحل لم يقسّم مواده، فلا تذكر أقساماً أبداً.',
     '2) افهم ما يقصده الزبون ولو كتب الاسم ناقصاً أو بخطأ إملائي أو باسم شعبي أو بالإنكليزي، والأرقام بالكلمات («واحد» = 1). ' +
       'ابحث بكلمات المادة فقط، وإن لم تجد فأعد البحث بصيغ أخرى (المفرد، كلمة أساسية، الماركة بلغة أخرى، اسم شائع آخر) حتى 3 مرات. ' +
       'لا تطلب من الزبون «الاسم الكامل الصحيح». إن طابقت عدة مواد فاعرض أقربها (2 أو 3) واسأله أيها يقصد. ' +
@@ -175,9 +176,10 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
       // مراجعة الرد قبل إرساله: تكرار حرفي لرد سابق، أو «ماكو» لمادة البحث يقول إنها موجودة
       const problem = !handoff && !orderId && replyProblem({ text, history, ground, used });
       const repeat = !!problem && problem.startsWith('ردك هذا مكرر');
+      const invented = !!problem && problem.startsWith('ذكرت أقساماً');
       if (problem && checks < 2 && round < MAX_TOOL_ROUNDS) {
         checks++;
-        await fault('reply_retry', `${repeat ? 'رد مكرر حرفياً' : '«ماكو» والبحث وجد مواد'}${checks > 1 ? ' (بسياق نظيف)' : ''}`);
+        await fault('reply_retry', `${repeat ? 'رد مكرر حرفياً' : invented ? 'أقسام مخترعة' : '«ماكو» والبحث وجد مواد'}${checks > 1 ? ' (بسياق نظيف)' : ''}`);
         if (checks === 1) {
           messages.push({ role: 'assistant', content: text });
           messages.push({ role: 'system', content: problem });
@@ -188,9 +190,9 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
         continue;
       }
       // لا نرسل للزبون نسخة حرفية من رد سابق أبداً
-      if (repeat) {
-        await fault('reply_blocked', 'رد مكرر حرفياً بعد إعادتين');
-        return { text: REPEAT_FALLBACK, handoff, orderId, model };
+      if (repeat || invented) {
+        await fault('reply_blocked', `${repeat ? 'رد مكرر حرفياً' : 'أقسام مخترعة'} بعد إعادتين`);
+        return { text: repeat ? REPEAT_FALLBACK : factualFallback(ground), handoff, orderId, model };
       }
       if (handoff || orderId) return { text, handoff, orderId, model };
       const fix = await enforceOrder({ store, llm, conv, history, messages, used, text, contact, ctx });
@@ -230,22 +232,54 @@ export async function groundTurn({ store, shopId, settings, history, contact }) 
   if (BROWSE.test(norm)) {
     const b = await browse(store, shopId, settings).catch(() => null);
     if (!b?.available_count) return null;
+    const cats = b.categories.map((c) => c.name);
     return {
       anyOk: true,
+      cats,
+      examples: b.examples,
       note: `[بحث تلقائي: الزبون يسأل سؤالاً عاماً عن المواد. هذه نظرة على مواد المحل المتوفرة الآن: ${JSON.stringify({ categories: b.categories, examples: b.examples })}. ` +
-        'اعرض عليه الأقسام أو 4 إلى 8 مواد بأسعارها واسأله شنو يحتاج]',
+        (cats.length
+          ? 'اعرض عليه هذه الأقسام نفسها (لا غيرها) أو 4 إلى 8 مواد بأسعارها واسأله شنو يحتاج]'
+          : 'المحل لم يقسّم مواده إلى أقسام: لا تذكر أي قسم، بل اعرض 4 إلى 8 مواد من examples بأسعارها واسأله شنو يحتاج]'),
     };
   }
   const words = searchTerms(turn).filter((t) => !t.every((f) => f.exact));
   if (!words.length || YES.test(turn) || QTY_ONLY.test(norm)) return null;
   const rows = await withReserved(store, shopId, settings, await store.searchProducts(shopId, turn, 5).catch(() => []));
-  if (!rows.length) return null;
+  if (!rows.length) {
+    // لا مادة بكلامه: نعطيه أقسام المحل الحقيقية حتى لا يخترع أقساماً أو مواد
+    const b = await browse(store, shopId, settings).catch(() => null);
+    if (!b?.available_count) return null;
+    const cats = b.categories.map((c) => c.name);
+    return {
+      anyOk: false,
+      cats,
+      examples: b.examples,
+      note: `[بحث تلقائي: لا توجد مادة تطابق كلام الزبون بأسماء مواد المحل. إن كان يطلب مادة فجرّب search_products بصيغة أخرى (المفرد، كلمة أساسية، اسم شائع آخر)، ` +
+        'وإن لم تجد فقل إنها غير متوفرة حالياً. لا تخترع مادة ولا قسماً. ' +
+        (cats.length ? `أقسام المحل الحقيقية فقط: ${JSON.stringify(cats)}.` : 'المحل لم يقسّم مواده إلى أقسام: لا تذكر أي قسم.') +
+        ' وإن كان كلامه تحية أو سؤالاً آخر فتجاهل هذه الملاحظة]',
+    };
+  }
   const views = await attachRelated(store, shopId, settings, rows, rows.map((p) => productView(p, settings)));
   return {
     anyOk: rows.some((p) => stockOf(p, settings).ok),
     note: `[بحث تلقائي في مواد المحل بكلام الزبون: ${JSON.stringify(views)}. هذه نتيجة حقيقية الآن: إن كانت المادة التي يقصدها بينها فجاوب منها ولا تقل إنها غير موجودة؛ ` +
       'وإن احتمل أكثر من مادة فاسأله أيها يقصد]',
   };
+}
+
+/** هل في الرد أقسام ليست من أقسام المحل؟ (لا أقسام أصلاً، أو لم يذكر أياً من الحقيقية) */
+function inventsCategories(text, cats) {
+  if (!cats.length) return true;
+  const t = normalizeArabic(text);
+  return !cats.some((c) => t.includes(normalizeArabic(String(c))));
+}
+
+/** رد آمن من البيانات الحقيقية حين يصر النموذج على اختراع أقسام. */
+function factualFallback(ground) {
+  if (ground?.cats?.length) return `هلا بيك 🌹 عدنا: ${ground.cats.slice(0, 8).join('، ')}. شنو تحتاج بالضبط؟`;
+  return REPEAT_FALLBACK;
 }
 
 const REPEAT_FALLBACK = 'ممكن توضحلي شنو تحتاج بالضبط؟ اكتبلي اسم المادة وأبحثلك عليها 🌹';
@@ -280,6 +314,11 @@ export function replyProblem({ text, history, ground, used }) {
   const { turn } = lastTurn(history);
   if (t.length >= 8 && history.some((m) => m.role !== 'user' && SAME(m.content) === t) && SAME(turn)) {
     return 'ردك هذا مكرر حرفياً من رد سابق ولا يجاوب على رسالة الزبون الأخيرة. اقرأ رسالته الأخيرة من جديد وجاوب عليها هي، واستعمل الأدوات إن احتجت.';
+  }
+  if (ground?.cats && /اقسام|قسم/.test(normalizeArabic(text)) && !used.has('browse_products') && inventsCategories(text, ground.cats)) {
+    return ground.cats.length
+      ? `ذكرت أقساماً ليست في المحل. أقسام المحل الحقيقية فقط: ${JSON.stringify(ground.cats)}. أعد الرد بها هي أو بمواد من البحث التلقائي، ولا تخترع شيئاً.`
+      : 'ذكرت أقساماً، لكن المحل لم يقسّم مواده إلى أقسام أصلاً. أعد الرد بلا أي قسم: اعرض مواد من البحث التلقائي بأسعارها أو اسأله شنو يحتاج.';
   }
   if (ground?.anyOk && NO_STOCK.test(normalizeArabic(text)) && !used.has('search_products') && !used.has('get_product')) {
     return 'قلت إن المادة غير موجودة، لكن البحث التلقائي المرفق برسالة الزبون وجد مواد متوفرة. راجعه: إن كانت المادة التي يقصدها بينها فجاوبه بها وبسعرها، وإن لم تتأكد فاسأله أيها يقصد.';

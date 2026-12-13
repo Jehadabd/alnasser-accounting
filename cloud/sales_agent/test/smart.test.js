@@ -116,3 +116,57 @@ test('cleanHistory: يحذف تكرار رد المحل ويدمج رسائل ا
     { role: 'user', content: 'b\nc' }, { role: 'assistant', content: 'تدلل' },
   ]);
 });
+
+const INVENTED = 'هلا بيك 🌹 عدنا أقسام: إكسسوارات، أدوات منزلية، أدوات مكتبية، أدوات صحية. شنو تحتاج بالضبط؟';
+
+async function plainShop() {
+  const { store } = freshStore();
+  await store.ensureShop('S1');
+  await store.syncCatalog('S1', {
+    products: [
+      { id: 1, name: 'دش اسيا', retail: 15000, qty: 5 },
+      { id: 2, name: 'مادة الشاشات 1', retail: 2000, qty: 9 },
+    ],
+    full: true,
+  });
+  return store;
+}
+
+test('«عدكم دشات» يجد «دش اسيا» (جمع بـ«ات» من 4 حروف)', async () => {
+  const { searchTerms } = await import('../src/util.js');
+  assert.ok(searchTerms('دشات')[0].some((f) => f.t === 'دش'));
+  const store = await plainShop();
+  const conv = await convWith(store, [['user', 'عدكم دشات']]);
+  const g = await groundTurn({ store, shopId: 'S1', settings: {}, history: await store.recentMessages(conv.id, 8) });
+  assert.match(g.note, /دش اسيا/);
+  assert.equal(g.anyOk, true);
+});
+
+test('ما في الصورة الثالثة: محل بلا أقسام والنموذج يخترع أقساماً ← إعادة، ومع الإصرار رد آمن بلا أقسام', async () => {
+  let store = await plainShop();
+  let conv = await convWith(store, [['user', 'عدكم وايرات']]);
+  const good = 'ماكو وايرات حالياً، بس عدنا «دش اسيا» بـ 15,000. تحتاج شي؟';
+  let llm = fakeLlm([INVENTED, good]);
+  let out = await reply({ store, llm, conv, settings: {} });
+  assert.equal(out.text, good);
+  assert.match(llm.seen[0].at(-1).content, /لم يقسّم مواده/, 'البحث التلقائي يقول إن المحل بلا أقسام');
+  assert.match(llm.seen[1].at(-1).content, /لم يقسّم مواده إلى أقسام أصلاً/);
+
+  store = await plainShop();
+  conv = await convWith(store, [['user', 'عدكم وايرات']]);
+  llm = fakeLlm([INVENTED]);
+  out = await reply({ store, llm, conv, settings: {} });
+  assert.doesNotMatch(out.text, /أقسام|إكسسوارات/);
+  const kinds = (await store.db.prepare('SELECT kind FROM agent_errors').all()).results.map((r) => r.kind);
+  assert.deepEqual(kinds, ['reply_retry', 'reply_retry', 'reply_blocked']);
+});
+
+test('محل له أقسام: رد بأقسام مخترعة يُرفض، والرد الآمن يذكر الأقسام الحقيقية فقط', async () => {
+  const store = await shop();
+  const conv = await convWith(store, [['user', 'شنو عدكم']]);
+  const llm = fakeLlm([INVENTED]);
+  const out = await reply({ store, llm, conv, settings: {} });
+  assert.match(out.text, /مواد البيع|مواد أولية/);
+  assert.doesNotMatch(out.text, /إكسسوارات/);
+  assert.equal(replyProblem({ text: 'عدنا أقسام: مواد البيع ومواد أولية', history: [{ role: 'user', content: 'شنو عدكم' }], ground: { cats: ['مواد البيع', 'مواد أولية'] }, used: new Set() }), null);
+});

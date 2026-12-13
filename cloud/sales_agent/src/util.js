@@ -150,7 +150,8 @@ export function searchTerms(text) {
       if (x.length >= 5 && x.endsWith('ات')) {
         add(x.slice(0, -2) + 'ه'); // «سماعات» ← «سماعه»
         add(x.slice(0, -2));
-      } else if (x.length >= 3 && x.endsWith('ت')) add(x.slice(0, -1) + 'ه'); // «مادت» = «ماده»
+      } else if (x.length === 4 && x.endsWith('ات')) add(x.slice(0, -2)); // «دشات» ← «دش»
+      else if (x.length >= 3 && x.endsWith('ت')) add(x.slice(0, -1) + 'ه'); // «مادت» = «ماده»
       else if (x.length >= 3 && x.endsWith('ه')) add(x.slice(0, -1) + 'ت');
     }
     const n = NUMBER_WORDS[bare] ?? NUMBER_WORDS[w];
