@@ -74,3 +74,45 @@ test('لا بحث تلقائي لرسالة كمية أو موافقة أو بي
   assert.match(replyProblem({ text: 'ماكو هسه', history, ground: { anyOk: true }, used: new Set() }), /وجد مواد متوفرة/);
   assert.equal(replyProblem({ text: 'ماكو هسه', history, ground: { anyOk: true }, used: new Set(['search_products']) }), null, 'بحث النموذج بنفسه');
 });
+
+test('ما في الصورة الثانية: «ماكو» مكررة 4 مرات ← النموذج يرى نسخة واحدة، ومع الإصرار سياق نظيف ثم لا ترسل النسخة أبداً', async () => {
+  const lines = [];
+  for (const u of ['اريد مادة ا', 'شنو المواد الي عدكم', 'شنو عدكم هيه مواد']) lines.push(['user', u], ['assistant', NO]);
+  lines.push(['user', 'عدكم وايرات']);
+  const good = 'ماكو وايرات بموادنا حالياً. شنو غيرها تحتاج؟';
+
+  let store = await shop();
+  let conv = await convWith(store, lines);
+  let llm = fakeLlm([NO, NO, good]);
+  let out = await reply({ store, llm, conv, settings: {} });
+  assert.equal(out.text, good);
+  const seen0 = llm.seen[0].filter((m) => m.role === 'assistant').map((m) => m.content);
+  assert.deepEqual(seen0, [NO], 'الرد المكرر يظهر للنموذج مرة واحدة');
+  assert.equal(llm.seen.length, 3);
+  const third = llm.seen[2];
+  assert.equal(third.filter((m) => m.role === 'assistant').length, 0, 'الإعادة الثانية بلا ردود سابقة');
+  assert.match(third.at(-2).content, /عدكم وايرات/);
+  assert.match(third.at(-1).content, /حُذفت/);
+
+  store = await shop();
+  conv = await convWith(store, lines);
+  llm = fakeLlm([NO]);
+  out = await reply({ store, llm, conv, settings: {} });
+  assert.notEqual(out.text, NO, 'لا يُرسل الرد المكرر حرفياً');
+  assert.match(out.text, /اسم المادة/);
+  const kinds = (await store.db.prepare('SELECT kind FROM agent_errors').all()).results.map((r) => r.kind);
+  assert.deepEqual(kinds, ['reply_retry', 'reply_retry', 'reply_blocked']);
+});
+
+test('cleanHistory: يحذف تكرار رد المحل ويدمج رسائل الطرف الواحد المتتالية', async () => {
+  const { cleanHistory } = await import('../src/agent/agent.js');
+  const h = [
+    { role: 'user', content: 'a' }, { role: 'assistant', content: NO },
+    { role: 'user', content: 'b' }, { role: 'assistant', content: NO },
+    { role: 'user', content: 'c' }, { role: 'assistant', content: 'تدلل' },
+  ];
+  assert.deepEqual(cleanHistory(h), [
+    { role: 'user', content: 'a' }, { role: 'assistant', content: NO },
+    { role: 'user', content: 'b\nc' }, { role: 'assistant', content: 'تدلل' },
+  ]);
+});

@@ -83,7 +83,7 @@ export const IRAQI_GUIDE = [
 
 function memoryNote(conv) {
   const parts = [];
-  if (conv.summary) parts.push(`ملخص ما سبق من المحادثة: ${conv.summary}`);
+  if (conv.summary) parts.push(`ملخص ما سبق من المحادثة (قديم: التوفر والأسعار تتغير، خذها من الأدوات والبحث فقط): ${conv.summary}`);
   const f = conv.facts ?? {};
   const known = ['name', 'phone', 'address'].filter((k) => f[k]).map((k) => `${k}=${f[k]}`);
   if (known.length) parts.push(`معلومات الزبون المحفوظة: ${known.join('، ')}`);
@@ -112,7 +112,8 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
   const messages = [{ role: 'system', content: systemPrompt(settings, { faq }) }];
   const mem = memoryNote(conv);
   if (mem) messages.push({ role: 'system', content: mem });
-  for (const m of history) messages.push({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content });
+  const head = messages.length;
+  for (const m of cleanHistory(history)) messages.push(m);
 
   // الرسالة الأخيرة: نضيف نتيجة مطابقة الروابط والصور إن وُجدت
   const last = messages[messages.length - 1];
@@ -163,7 +164,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
   const used = new Set();
   const ctx = { store, shopId: conv.shop_id, settings, conv, platform: conv.platform, notify, lastTurn: lastTurn(history).turn };
   const fault = (kind, detail) => logError(store, { shopId: conv.shop_id, platform: conv.platform, kind, detail });
-  let checked = false;
+  let checks = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const res = await llm.chat({ messages, tools: round < MAX_TOOL_ROUNDS ? TOOL_SPECS : undefined });
     model = res.model;
@@ -171,14 +172,25 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
     const calls = msg.tool_calls ?? [];
     if (!calls.length) {
       const text = clip(String(msg.content ?? '').trim(), 1500) || 'لحظة، خلي أتأكد وأرجعلك 🌹';
-      // مراجعة واحدة للرد قبل إرساله: تكرار حرفي لرد سابق، أو «ماكو» لمادة البحث يقول إنها موجودة
-      const problem = !checked && !handoff && !orderId && replyProblem({ text, history, ground, used });
-      if (problem && round < MAX_TOOL_ROUNDS) {
-        checked = true;
-        await fault('reply_retry', problem.startsWith('ردك هذا مكرر') ? 'رد مكرر حرفياً' : '«ماكو» والبحث وجد مواد');
-        messages.push({ role: 'assistant', content: text });
-        messages.push({ role: 'system', content: problem });
+      // مراجعة الرد قبل إرساله: تكرار حرفي لرد سابق، أو «ماكو» لمادة البحث يقول إنها موجودة
+      const problem = !handoff && !orderId && replyProblem({ text, history, ground, used });
+      const repeat = !!problem && problem.startsWith('ردك هذا مكرر');
+      if (problem && checks < 2 && round < MAX_TOOL_ROUNDS) {
+        checks++;
+        await fault('reply_retry', `${repeat ? 'رد مكرر حرفياً' : '«ماكو» والبحث وجد مواد'}${checks > 1 ? ' (بسياق نظيف)' : ''}`);
+        if (checks === 1) {
+          messages.push({ role: 'assistant', content: text });
+          messages.push({ role: 'system', content: problem });
+        } else {
+          // النموذج ما زال ينسخ ردوده السابقة: نعيد المحاولة برسالة الزبون الأخيرة وحدها بلا تاريخ الردود
+          messages.splice(head, messages.length - head, last, { role: 'system', content: `${problem} ردودك السابقة حُذفت من أمامك لأنك كنت تنسخها.` });
+        }
         continue;
+      }
+      // لا نرسل للزبون نسخة حرفية من رد سابق أبداً
+      if (repeat) {
+        await fault('reply_blocked', 'رد مكرر حرفياً بعد إعادتين');
+        return { text: REPEAT_FALLBACK, handoff, orderId, model };
       }
       if (handoff || orderId) return { text, handoff, orderId, model };
       const fix = await enforceOrder({ store, llm, conv, history, messages, used, text, contact, ctx });
@@ -234,6 +246,30 @@ export async function groundTurn({ store, shopId, settings, history, contact }) 
     note: `[بحث تلقائي في مواد المحل بكلام الزبون: ${JSON.stringify(views)}. هذه نتيجة حقيقية الآن: إن كانت المادة التي يقصدها بينها فجاوب منها ولا تقل إنها غير موجودة؛ ` +
       'وإن احتمل أكثر من مادة فاسأله أيها يقصد]',
   };
+}
+
+const REPEAT_FALLBACK = 'ممكن توضحلي شنو تحتاج بالضبط؟ اكتبلي اسم المادة وأبحثلك عليها 🌹';
+
+/**
+ * تاريخ المحادثة كما يراه النموذج: رد المحل المكرر حرفياً يبقى مرة واحدة فقط (أول مرة)،
+ * لأن النماذج تنسخ النمط المتكرر بدل قراءة رسالة الزبون. الرسائل المتتالية من نفس الطرف تُدمج.
+ */
+export function cleanHistory(history) {
+  const seen = new Set();
+  const out = [];
+  for (const m of history) {
+    const role = m.role === 'user' ? 'user' : 'assistant';
+    const content = String(m.content ?? '');
+    if (role === 'assistant') {
+      const k = SAME(content);
+      if (k && seen.has(k)) continue;
+      seen.add(k);
+    }
+    const prev = out[out.length - 1];
+    if (prev?.role === role) prev.content = `${prev.content}\n${content}`;
+    else out.push({ role, content });
+  }
+  return out;
 }
 
 const QTY_ONLY = /^[\d\s.,]+(?:قطعه|قطع|حبه|حبات|متر)?$/;
