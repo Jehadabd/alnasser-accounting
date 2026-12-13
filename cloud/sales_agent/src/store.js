@@ -495,6 +495,15 @@ export class Store {
     return [];
   }
 
+  /** عينة من المواد (الأحدث تعديلاً أولاً) لنظرة عامة على ما يبيعه المحل. */
+  async catalogSample(shopId, limit = 300) {
+    const { results } = await this.db
+      .prepare('SELECT pid, name, unit, retail, wholesale, qty, category, added_at, avail_until FROM products WHERE shop_id = ? ORDER BY updated_at DESC, pid LIMIT ?')
+      .bind(shopId, limit)
+      .all();
+    return results ?? [];
+  }
+
   /** عدة مواد بأرقامها (للمواد المرتبطة). */
   async getProducts(shopId, pids) {
     const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 30);
@@ -728,7 +737,7 @@ export class Store {
    * بعد الفاتورة تنقص الكمية في البرنامج نفسه، فيُغلق الطلب هنا كي لا تُطرح مرتين.
    */
   async reservedQty(shopId, pids, days = RESERVE_DAYS) {
-    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 30);
+    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 90);
     if (!ids.length) return new Map();
     const since = new Date(Date.now() - days * 86400e3).toISOString();
     const { results } = await this.db

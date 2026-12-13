@@ -36,6 +36,16 @@ export const TOOL_SPECS = [
   {
     type: 'function',
     function: {
+      name: 'browse_products',
+      description:
+        'نظرة عامة على مواد المحل: الأقسام وعدد موادها ونماذج متوفرة بأسعار المفرد. استعمله حين يسأل الزبون سؤالاً عاماً ' +
+        'مثل «شنو عدكم» أو «شنو المواد الموجودة» أو «عدكم شي للمطبخ»، أو ليختار من قسم معيّن (category).',
+      parameters: { type: 'object', properties: { category: { type: 'string', description: 'اسم قسم من نتيجة سابقة (اختياري)' } } },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'get_product',
       description: 'تفاصيل مادة واحدة برقمها (id) من نتيجة بحث سابقة.',
       parameters: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] },
@@ -128,7 +138,7 @@ export function productView(p, settings = {}) {
 }
 
 /** يطرح من كمية كل مادة ما حجزته طلبات زبائن آخرين لم تُفوتر بعد (في نظام الكمية فقط). */
-async function withReserved(store, shopId, settings, rows) {
+export async function withReserved(store, shopId, settings, rows) {
   if (settings.stockMode === 'period' || !rows.length) return rows;
   const reserved = await store.reservedQty(shopId, rows.map((p) => p.pid)).catch(() => new Map());
   return rows.map((p) => (reserved.get(Number(p.pid)) ? { ...p, qty: Number(p.qty ?? 0) - reserved.get(Number(p.pid)) } : p));
@@ -138,7 +148,7 @@ async function withReserved(store, shopId, settings, rows) {
  * عند تفعيل «اقتراح مواد مرتبطة»: لكل مادة من أول مادتين، مادة أو مادتان تُشتريان معها عادةً
  * (من «البحث الذكي» في البرنامج)، متوفرتان فقط، باسمهما وسعر المفرد.
  */
-async function attachRelated(store, shopId, settings, rows, views) {
+export async function attachRelated(store, shopId, settings, rows, views) {
   if (!settings.suggestRelated || !rows.length) return views;
   const shown = new Set(rows.map((p) => Number(p.pid)));
   const want = new Map();
@@ -159,6 +169,39 @@ async function attachRelated(store, shopId, settings, rows, views) {
   });
 }
 
+/** يخلط المواد بين الأقسام (واحدة من كل قسم بالدور) حتى تظهر للزبون تشكيلة لا قسم واحد. */
+function mixCategories(rows) {
+  const groups = new Map();
+  for (const p of rows) {
+    const k = p.category || '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
+  }
+  const lists = [...groups.values()];
+  const out = [];
+  for (let i = 0; out.length < rows.length; i++) for (const l of lists) if (l[i]) out.push(l[i]);
+  return out;
+}
+
+/**
+ * نظرة عامة على المواد المتوفرة: الأقسام وعدد موادها، ونماذج بأسعار المفرد (بلا كميات).
+ * [category]: يحصر النماذج في قسم واحد (مطابقة مرنة بعد التطبيع).
+ */
+export async function browse(store, shopId, settings, category) {
+  const all = await withReserved(store, shopId, settings, await store.catalogSample(shopId));
+  const ok = all.filter((p) => Number(p.retail) > 0 && stockOf(p, settings).ok);
+  const cats = new Map();
+  for (const p of ok) if (p.category) cats.set(p.category, (cats.get(p.category) ?? 0) + 1);
+  const want = normalizeArabic(String(category ?? '')).trim();
+  const pool = want ? ok.filter((p) => normalizeArabic(String(p.category ?? '')).includes(want)) : mixCategories(ok);
+  return {
+    available_count: ok.length,
+    categories: [...cats].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name, count]) => ({ name, count })),
+    examples: pool.slice(0, 12).map((p) => ({ id: p.pid, name: p.name, retail: p.retail, category: p.category || undefined })),
+    hint: 'اعرض على الزبون الأقسام أو 4 إلى 8 مواد منها بأسعارها بجملة أو قائمة قصيرة، واسأله شنو يحتاج بالضبط. لا تذكر أي كمية.',
+  };
+}
+
 /**
  * ينفّذ أداة. [ctx]: { store, shopId, settings, conv, platform, notify }
  * @returns {Promise<{result: any, handoff?: boolean, orderId?: number}>}
@@ -175,6 +218,9 @@ export async function runTool(name, args, ctx) {
           hint: 'لا نتيجة بهذه الكلمات. جرّب صيغة أخرى (المفرد، كلمة أساسية واحدة، الماركة بلغة أخرى، اسم شائع آخر) قبل أن تقول للزبون إنها غير موجودة.',
         },
       };
+    }
+    case 'browse_products': {
+      return { result: await browse(store, shopId, settings, args?.category) };
     }
     case 'get_product': {
       const p = await store.getProduct(shopId, args?.id);

@@ -1,0 +1,76 @@
+// الموظف لا يكرر رده ولا يقول «ماكو» لمادة موجودة: بحث تلقائي بكلام الزبون، ونظرة عامة للسؤال العام، ومراجعة الرد.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { reply, groundTurn, replyProblem } from '../src/agent/agent.js';
+import { runTool } from '../src/agent/tools.js';
+import { freshStore } from './helpers.js';
+
+async function shop() {
+  const { store } = freshStore();
+  await store.ensureShop('S1');
+  const products = [...Array(12)].map((_, i) => ({ id: i + 1, name: `مادة البيع ${i + 1}`, retail: 1, qty: 1000, category: 'مواد البيع' }));
+  products.push({ id: 14, name: 'مادة أولية أ', retail: 1, qty: 996124, category: 'مواد أولية' }, { id: 15, name: 'مادة أولية ب', retail: 2, qty: 0, category: 'مواد أولية' });
+  await store.syncCatalog('S1', { products, full: true });
+  return store;
+}
+
+async function convWith(store, lines) {
+  let convId;
+  for (const [role, text] of lines) {
+    if (role === 'user') ({ convId } = await store.recordInbound({ shopId: 'S1', platform: 'facebook', channelId: 'P1', userId: 'U1', userName: 'x', text }));
+    else await store.addMessage(convId, 'assistant', text);
+  }
+  return store.getConversation(convId);
+}
+
+const fakeLlm = (answers) => {
+  const seen = [];
+  return {
+    seen,
+    chat: async ({ messages }) => {
+      seen.push(JSON.parse(JSON.stringify(messages)));
+      const a = answers[Math.min(seen.length - 1, answers.length - 1)];
+      return { model: 'm', message: typeof a === 'string' ? { role: 'assistant', content: a } : a };
+    },
+  };
+};
+
+const NO = 'ماكو «مادة أولية أ» عندنا هسه.';
+
+test('ما في الصورة: «اريد مادة ا» بعد ردود «ماكو» مكررة ← بحث تلقائي ثم مراجعة الرد', async () => {
+  const store = await shop();
+  const conv = await convWith(store, [['user', 'و ا'], ['assistant', NO], ['user', 'اريد مادة ا']]);
+  const llm = fakeLlm([NO, 'تدلل عيوني، «مادة أولية أ» موجودة بـ 1 دينار. كم قطعة تريد؟']);
+  const out = await reply({ store, llm, conv, settings: {} });
+  assert.match(out.text, /موجودة بـ 1 دينار/);
+  const firstUser = llm.seen[0].at(-1).content;
+  assert.match(firstUser, /بحث تلقائي/);
+  assert.match(firstUser, /مادة أولية أ/);
+  assert.equal(llm.seen.length, 2, 'مراجعة واحدة فقط');
+  assert.match(llm.seen[1].at(-1).content, /مكرر حرفياً/);
+});
+
+test('السؤال العام «شنو المواد الي عدكم» ← نظرة على الأقسام ومواد متوفرة بلا كميات', async () => {
+  const store = await shop();
+  const conv = await convWith(store, [['user', 'شنو المواد الي عدكم']]);
+  const g = await groundTurn({ store, shopId: 'S1', settings: {}, history: await store.recentMessages(conv.id, 8) });
+  assert.match(g.note, /سؤالاً عاماً/);
+  assert.match(g.note, /مواد أولية/);
+  assert.match(g.note, /مادة أولية أ/);
+  assert.doesNotMatch(g.note, /مادة أولية ب/, 'غير المتوفرة لا تُعرض');
+  assert.doesNotMatch(g.note, /996124|qty/);
+  const b = await runTool('browse_products', { category: 'اولية' }, { store, shopId: 'S1', settings: {} });
+  assert.deepEqual(b.result.examples.map((p) => p.id), [14]);
+});
+
+test('لا بحث تلقائي لرسالة كمية أو موافقة أو بيانات، ولا مراجعة لرد سليم', async () => {
+  for (const t of ['10', 'اي', 'تمام']) {
+    const store = await shop();
+    const conv = await convWith(store, [['user', t]]);
+    assert.equal(await groundTurn({ store, shopId: 'S1', settings: {}, history: await store.recentMessages(conv.id, 8) }), null, t);
+  }
+  const history = [{ role: 'user', content: 'بيش مادة البيع 1' }];
+  assert.equal(replyProblem({ text: 'هلا بيك، بـ 1 دينار', history, ground: { anyOk: true }, used: new Set() }), null);
+  assert.match(replyProblem({ text: 'ماكو هسه', history, ground: { anyOk: true }, used: new Set() }), /وجد مواد متوفرة/);
+  assert.equal(replyProblem({ text: 'ماكو هسه', history, ground: { anyOk: true }, used: new Set(['search_products']) }), null, 'بحث النموذج بنفسه');
+});
