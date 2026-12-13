@@ -13,10 +13,12 @@
 import { authorize, dialogUrl, linkPage, parseSignedRequest } from './channels/fblogin.js';
 import { randomId } from './store.js';
 import { hex, json, timingSafeEqual } from './util.js';
+import { metaAppOf } from './server_config.js';
 
 const COOKIE = '__Host-alnasser_fbl';
 
-export const appOf = (env) => (env.META_APP_ID && env.META_APP_SECRET ? { appId: String(env.META_APP_ID), appSecret: String(env.META_APP_SECRET) } : null);
+// تطبيق ميتا العام: من أسرار Cloudflare أو مما حفظه المالك من شاشة «الخادم» (server_config.js)
+export { metaAppOf as appOf } from './server_config.js';
 export const originOf = (env, url) => String(env.PUBLIC_ORIGIN || url.origin).replace(/\/+$/, '');
 export const redirectUriOf = (env, url) => `${originOf(env, url)}/oauth/meta/callback`;
 const graphOf = (env) => env.GRAPH_VERSION || 'v21.0';
@@ -63,7 +65,7 @@ export async function handleOauth(request, url, deps) {
 // ───────────────────────── 1) البداية ─────────────────────────
 
 async function begin(url, { store, env }) {
-  const app = appOf(env);
+  const app = await metaAppOf(env);
   if (!app) return page('الربط غير مفعّل', '<p>لم يضبط صاحب الخادم تطبيق ميتا بعد.</p>', 503);
   const id = url.searchParams.get('s') ?? '';
   const nonce = randomId(24);
@@ -71,7 +73,7 @@ async function begin(url, { store, env }) {
   if (!s || !(await store.moveFbLogin(id, 'new', { stage: 'begun', cookieHash: await sha256(nonce) }))) {
     return page('انتهى الرابط', '<p>هذا الرابط استُعمل من قبل أو انتهت مدته. ارجع إلى برنامج الناصر واضغط زر الربط من جديد.</p>', 400);
   }
-  const to = dialogUrl({ appId: app.appId, redirectUri: redirectUriOf(env, url), state: id, configId: env.META_LOGIN_CONFIG_ID, graph: graphOf(env) });
+  const to = dialogUrl({ appId: app.appId, redirectUri: redirectUriOf(env, url), state: id, configId: app.configId, graph: graphOf(env) });
   return new Response(null, {
     status: 302,
     headers: {
@@ -97,7 +99,7 @@ async function callback(request, url, deps) {
     await store.moveFbLogin(id, 'begun', { stage: 'failed' });
     return page('أُلغي الربط', '<p>لم تكتمل الموافقة في فيسبوك. يمكنك المحاولة مجدداً من البرنامج متى شئت.</p>', 200);
   }
-  const app = appOf(env);
+  const app = await metaAppOf(env);
   const r = await authorize({ app, code: q.get('code'), redirectUri: redirectUriOf(env, url) }, { graph: graphOf(env), fetchFn: deps.fetchFn });
   if (!r.ok) {
     await store.moveFbLogin(id, 'begun', { stage: 'failed' });
@@ -113,8 +115,9 @@ async function callback(request, url, deps) {
 
 function pickPage({ id, csrf, shopName, pages }) {
   if (!pages.length) {
-    return page('لا توجد صفحات', `<p>لم نجد صفحة فيسبوك تديرها، أو لم تخترها في نافذة فيسبوك.</p>
-      <p>أنشئ صفحة للمحل (أو اطلب من مالكها إضافتك مسؤولاً)، ثم أعد الربط من البرنامج واختر الصفحة في نافذة فيسبوك.</p>`);
+    return page('لم نجد صفحتك', `<p>لم نجد صفحة فيسبوك تديرها، أو لم تضع علامة عليها في نافذة فيسبوك.</p>
+      <ol><li>الموظف يعمل على <strong>صفحة</strong> فيسبوك للمحل، لا على حسابك الشخصي. أنشئ صفحة إن لم تكن لديك، أو اطلب من مالكها إضافتك مسؤولاً.</li>
+      <li>ارجع إلى البرنامج واضغط زر الربط من جديد، وفي نافذة فيسبوك اضغط «تعديل الإعدادات» وضع علامة على صفحة المحل.</li></ol>`);
   }
   const forms = pages.map((p) => `
     <form method="post" action="/oauth/meta/link" class="card">
@@ -124,7 +127,10 @@ function pickPage({ id, csrf, shopName, pages }) {
       <label><input type="checkbox" name="facebook" value="1" checked> ماسنجر (رسائل الصفحة)</label>
       ${p.ig
         ? `<label><input type="checkbox" name="instagram" value="1" checked> إنستغرام <span dir="ltr">@${esc(p.ig.username || p.ig.id)}</span></label>`
-        : '<p class="muted">لا يوجد حساب إنستغرام احترافي مربوط بهذه الصفحة.</p>'}
+        : `<div class="muted"><p>لا يوجد حساب إنستغرام احترافي مربوط بهذه الصفحة، لذلك سيُربط ماسنجر فقط. لإضافة إنستغرام:</p>
+            <ol><li>حوّل حسابك في إنستغرام إلى حساب احترافي: الإعدادات ← نوع الحساب والأدوات ← التبديل إلى حساب احترافي ← أعمال.</li>
+            <li>اربطه بالصفحة: إنستغرام ← الإعدادات ← مركز الحسابات ← أضف صفحة فيسبوك.</li>
+            <li>ارجع إلى البرنامج واضغط زر الربط من جديد.</li></ol></div>`}
       ${p.canManage ? '' : '<p class="warn">صلاحيتك على هذه الصفحة محدودة وقد يفشل الربط.</p>'}
       <button type="submit">اربط هذه الصفحة</button>
     </form>`).join('');
@@ -157,7 +163,7 @@ async function link(request, url, deps) {
   if (!(await store.moveFbLogin(id, 'authorized', { stage: 'linking' }))) {
     return page('تعذّر إكمال الربط', '<p>هذا الطلب نُفّذ من قبل.</p>', 409);
   }
-  const app = appOf(env);
+  const app = await metaAppOf(env);
   const r = await linkPage({ page: p, scopes: s.data.scopes, wantFacebook, wantInstagram }, { graph: graphOf(env), fetchFn: deps.fetchFn });
   const steps = [...r.steps];
   let ok = r.ok;
@@ -182,7 +188,7 @@ async function link(request, url, deps) {
 // ───────────────────────── حذف البيانات / إلغاء التفويض ─────────────────────────
 
 async function deletion(request, url, { store, env }, wantStatus) {
-  const app = appOf(env);
+  const app = await metaAppOf(env);
   let signed = '';
   try {
     signed = String((await request.formData()).get('signed_request') ?? '');

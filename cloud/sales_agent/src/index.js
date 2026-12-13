@@ -7,7 +7,8 @@
 //   *    /oauth/meta/...         الطريقة الثالثة: ربط ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك — انظر oauth.js
 //   *    /api/v1/...             برنامج الحاسوب (ترخيص موقَّع) — انظر api.js
 //
-// الأسرار (wrangler secret put): META_APP_SECRET, META_VERIFY_TOKEN, META_APP_ID, ENC_KEY
+// الأسرار (wrangler secret put): ENC_KEY. مفاتيح ميتا يُدخلها المالك من شاشة «الخادم» (أو META_APP_ID/META_APP_SECRET/META_VERIFY_TOKEN هنا وتغلب)
+// اختياري: OWNER_LIC = رقم ترخيص المالك (يقصر شاشة الخادم عليه)
 // اختياري (متغيرات): META_LOGIN_CONFIG_ID (إعداد Facebook Login for Business)، PUBLIC_ORIGIN (إن تغيّر النطاق)
 
 import { handleApi } from './api.js';
@@ -17,6 +18,7 @@ import { handleComment, parseComments } from './comments.js';
 import { handleOauth } from './oauth.js';
 import { Store } from './store.js';
 import { HttpError, json } from './util.js';
+import { metaAppOf, webhookAuthOf } from './server_config.js';
 
 export function makeHandler({ fetchFn } = {}) {
   return {
@@ -28,20 +30,29 @@ export function makeHandler({ fetchFn } = {}) {
         if (url.pathname === '/health') return json({ ok: true });
 
         if (url.pathname === '/webhooks/meta') {
-          return await metaWebhook(request, ctx, deps, { secret: env.META_APP_SECRET, verifyToken: env.META_VERIFY_TOKEN });
+          if (request.method === 'POST') ctx.waitUntil(store.bumpUsage('webhook'));
+          const app = await metaAppOf(env);
+          return await metaWebhook(request, ctx, { ...deps, hookAppId: app?.appId }, await webhookAuthOf(env));
         }
         const hook = url.pathname.match(/^\/webhooks\/meta\/s\/([A-Za-z0-9_-]{8,64})$/);
         if (hook) {
           const app = await store.metaAppByHook(hook[1]);
           if (!app) return new Response('not found', { status: 404 });
+          if (request.method === 'POST') ctx.waitUntil(store.bumpUsage('webhook'));
           return await metaWebhook(request, ctx, { ...deps, hookShopId: app.shopId, hookAppId: app.appId }, {
             secret: app.appSecret,
             verifyToken: app.verifyToken,
           });
         }
 
-        if (url.pathname.startsWith('/oauth/meta/')) return await handleOauth(request, url, deps);
-        if (url.pathname.startsWith('/api/v1/')) return await handleApi(request, url, deps);
+        if (url.pathname.startsWith('/oauth/meta/')) {
+          ctx.waitUntil(store.bumpUsage('oauth'));
+          return await handleOauth(request, url, deps);
+        }
+        if (url.pathname.startsWith('/api/v1/')) {
+          ctx.waitUntil(store.bumpUsage('api'));
+          return await handleApi(request, url, deps);
+        }
         return json({ error: 'not_found' }, 404);
       } catch (e) {
         if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);

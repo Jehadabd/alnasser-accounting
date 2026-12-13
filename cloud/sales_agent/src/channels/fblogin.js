@@ -31,6 +31,21 @@ export const NEED = {
 
 export const PAGE_FIELDS = ['messages', 'message_echoes'];
 
+/** أسماء الصلاحيات بكلام صاحب المحل (والاسم التقني بين قوسين ليسهل الدعم). */
+const PLAIN = {
+  pages_messaging: 'الرد على رسائل الصفحة',
+  pages_manage_metadata: 'إدارة إعدادات الصفحة',
+  pages_show_list: 'رؤية صفحاتك',
+  instagram_basic: 'رؤية حساب إنستغرام',
+  instagram_manage_messages: 'الرد على رسائل إنستغرام',
+  instagram_manage_comments: 'الرد على تعليقات إنستغرام',
+  pages_read_engagement: 'قراءة تعليقات الصفحة',
+  pages_read_user_content: 'قراءة ما يكتبه الزبائن',
+  pages_manage_engagement: 'الرد على تعليقات الصفحة',
+  business_management: 'الوصول إلى حساب الأعمال',
+};
+export const plainScopes = (list) => list.map((s) => (PLAIN[s] ? `«${PLAIN[s]}» (${s})` : s)).join('، ');
+
 /** صلاحيات الرد على التعليقات لكل منصة. ناقصة = الرسائل تعمل والتعليقات لا. */
 export const COMMENT_NEED = {
   facebook: ['pages_read_engagement', 'pages_read_user_content', 'pages_manage_engagement'],
@@ -125,8 +140,8 @@ export async function linkPage({ page, scopes, wantFacebook, wantInstagram }, { 
     if (!want) continue;
     const missing = NEED[key].filter((s) => !have.has(s));
     if (missing.length) {
-      return fail(`لم تُمنح صلاحيات ${name}: ${missing.join('، ')}`,
-        'أعد الربط من البرنامج، وفي نافذة فيسبوك اضغط «تعديل الإعدادات» وأبقِ كل الخيارات مفعّلة');
+      return fail(`لم تسمح بـ ${plainScopes(missing)}، لذلك لن يرد الموظف على ${name}`,
+        'اضغط زر الربط من جديد، وفي نافذة فيسبوك اضغط «تعديل الإعدادات» واترك كل الخيارات مفعّلة');
     }
   }
   if (!page.canManage) {
@@ -141,7 +156,7 @@ export async function linkPage({ page, scopes, wantFacebook, wantInstagram }, { 
     const missing = COMMENT_NEED[key].filter((s) => !have.has(s));
     comments[key] = !missing.length;
     steps.push(missing.length
-      ? { ok: true, warn: true, title: `الرد على تعليقات ${name} غير متاح: لم تُمنح ${missing.join('، ')}`, fix: 'الرسائل تعمل. لتفعيل التعليقات أعد الربط وأبقِ كل الخيارات مفعّلة' }
+      ? { ok: true, warn: true, title: `الرد على تعليقات ${name} غير متاح: لم تسمح بـ ${plainScopes(missing)}`, fix: 'الرسائل تعمل. لتفعيل التعليقات اضغط زر الربط من جديد واترك كل الخيارات مفعّلة' }
       : { ok: true, title: `صلاحيات تعليقات ${name} ممنوحة` });
   }
   // feed = تعليقات منشورات الصفحة. تعليقات إنستغرام حقل comments في إعداد Webhooks لتطبيق إنستغرام

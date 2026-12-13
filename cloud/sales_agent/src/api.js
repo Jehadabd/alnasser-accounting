@@ -5,7 +5,8 @@ import { think } from './pipeline.js';
 import { makeNotifier } from './channels/telegram.js';
 import { checkMetaApp, connectChannel } from './channels/connect.js';
 import { HttpError, clip, json } from './util.js';
-import { appOf, originOf } from './oauth.js';
+import { originOf } from './oauth.js';
+import { handleOwner, metaAppOf } from './server_config.js';
 import { PROVIDERS } from './agent/llm.js';
 import { COMMENT_MODES, approveComment } from './comments.js';
 
@@ -53,9 +54,12 @@ async function body(request) {
 /** @param {Request} request @param {URL} url @param {{store: import('./store.js').Store, env: any, fetchFn?: typeof fetch}} deps */
 export async function handleApi(request, url, deps) {
   const { store } = deps;
-  const { shopId } = await authenticateShop(request, deps.env);
+  const who = await authenticateShop(request, deps.env);
+  const { shopId } = who;
   await store.ensureShop(shopId);
   const route = `${request.method} ${url.pathname.replace(/^\/api\/v1/, '')}`;
+  // 👑 شاشة «الخادم»: للمالك فقط، والتحقق هنا على الخادم لا في البرنامج
+  if (route.split(' ')[1].startsWith('/owner/')) return handleOwner(request, url, route, who, deps);
 
   switch (route) {
     case 'GET /status': {
@@ -71,12 +75,12 @@ export async function handleApi(request, url, deps) {
         telegram: !!(secrets.telegramBotToken && secrets.telegramChatId),
         webhook: `${url.origin}/webhooks/meta`,
         metaApp: await metaAppView(store, shopId, url),
-        fbLogin: !!appOf(deps.env),
+        fbLogin: !!(await metaAppOf(deps.env)),
       });
     }
     case 'POST /fb-login/start': {
       // الطريقة الثالثة: رابط لمرة واحدة يفتحه البرنامج في المتصفح (صالح 15 دقيقة)
-      if (!appOf(deps.env)) throw new HttpError(503, 'الربط بتسجيل الدخول بفيسبوك غير مفعّل على الخادم بعد');
+      if (!(await metaAppOf(deps.env))) throw new HttpError(503, 'زر الربط بفيسبوك لم يُفعَّل بعد على الخادم. يفعّله صاحب البرنامج من شاشة «الخادم».', 'fb_login_off');
       if (Math.random() < 0.1) await store.pruneFbLogins();
       const id = await store.createFbLogin(shopId);
       return json({ url: `${originOf(deps.env, url)}/oauth/meta/begin?s=${id}`, expiresInSec: 900 });
@@ -216,10 +220,11 @@ async function metaAppView(store, shopId, url) {
 async function connectAndSave(shopId, b, url, deps) {
   const { store, env } = deps;
   const own = await store.getMetaApp(shopId);
+  const global = own ? null : await metaAppOf(env);
   const app = own
     ? { appId: own.appId, appSecret: own.appSecret, verifyToken: own.verifyToken, webhookUrl: `${url.origin}/webhooks/meta/s/${own.hookId}`, own: true }
-    : env.META_APP_ID && env.META_APP_SECRET
-      ? { appId: String(env.META_APP_ID), appSecret: env.META_APP_SECRET, webhookUrl: `${url.origin}/webhooks/meta`, own: false }
+    : global
+      ? { appId: global.appId, appSecret: global.appSecret, webhookUrl: `${url.origin}/webhooks/meta`, own: false }
       : null;
   const r = await connectChannel(
     { platform: String(b.platform ?? ''), token: String(b.token ?? ''), externalId: clip(String(b.externalId ?? ''), 64), pin: b.pin },

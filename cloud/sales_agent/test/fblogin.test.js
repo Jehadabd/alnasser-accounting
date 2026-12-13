@@ -147,7 +147,7 @@ test('ألغى الدخول في فيسبوك، أو لم يمنح صلاحية 
   const p = await toPicker(t2);
   const res = await t2.call('/oauth/meta/link', { method: 'POST', headers: { cookie: p.cookie }, body: form({ s: p.s, csrf: p.csrf, page: 'P1', facebook: '1' }) });
   assert.equal(res.status, 400);
-  assert.match(await res.text(), /pages_messaging/);
+  assert.match(await res.text(), /الرد على رسائل الصفحة.*pages_messaging/s);
   assert.ok(!t2.f.calls.some((c) => c.url.includes('subscribed_apps')));
   assert.equal(await t2.store.channelFor('facebook', 'P1'), null);
 });

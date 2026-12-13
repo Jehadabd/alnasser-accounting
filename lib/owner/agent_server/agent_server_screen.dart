@@ -1,0 +1,545 @@
+// lib/owner/agent_server/agent_server_screen.dart
+//
+// 👑🛰️ شاشة «خادم الموظف الذكي» (حساب المالك فقط): كل ما يحتاجه المالك ليشغّل ربط فيسبوك وإنستغرام مجاناً.
+//   ١) الاستضافة: الخادم يعمل الآن على Cloudflare Workers مجاناً، وحدوده اليومية بالأرقام.
+//   ٢) الصق في ميتا: رابط الويب هوك ورمز التحقق وروابط تسجيل الدخول (نسخ بضغطة).
+//   ٣) مفاتيح تطبيق ميتا: App ID و App Secret و Configuration ID — تتحقق منها ميتا ثم تُحفظ مشفّرة على الخادم.
+//   ٤) الاستهلاك: طلبات اليوم من الحد المجاني، واستدعاءات الذكاء، وآخر 7 أيام.
+//
+// الأمان: الخادم نفسه يرفض هذه المسارات لأي ترخيص ليس فيه own=1 (ولا يكفي إخفاء الزر هنا).
+// App Secret يُرسل مرة واحدة عند الحفظ ولا يعود من الخادم أبداً، ولا يُحفظ في هذا الجهاز.
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../sales_agent/sales_agent_service.dart';
+import '../../widgets/settings_kit.dart';
+import '../owner_access.dart';
+
+const _accent = Color(0xFF1877F2); // أزرق ميتا
+const _cf = Color(0xFFF38020); // برتقالي Cloudflare
+
+String _n(num v) {
+  final s = v.round().toString();
+  final b = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) b.write(',');
+    b.write(s[i]);
+  }
+  return b.toString();
+}
+
+class AgentServerScreen extends StatefulWidget {
+  const AgentServerScreen({super.key});
+  @override
+  State<AgentServerScreen> createState() => _AgentServerScreenState();
+}
+
+class _AgentServerScreenState extends State<AgentServerScreen> {
+  final _url = TextEditingController();
+  final _appId = TextEditingController();
+  final _appSecret = TextEditingController();
+  final _configId = TextEditingController();
+  Map<String, dynamic>? _s; // رد GET /owner/server
+  String? _error;
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_url, _appId, _appSecret, _configId]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _init() async {
+    _url.text = await SalesAgentService.serverUrl();
+    await _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        _apply(await c.ownerServer());
+      } finally {
+        c.close();
+      }
+    } catch (e) {
+      _s = null;
+      _error = '$e';
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  void _apply(Map<String, dynamic> j) {
+    _s = j;
+    final meta = _map(j['meta']);
+    if (_appId.text.isEmpty && meta['appId'] != null) _appId.text = '${meta['appId']}';
+    if (_configId.text.isEmpty && meta['configId'] != null) _configId.text = '${meta['configId']}';
+  }
+
+  static Map<String, dynamic> _map(Object? v) => v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
+
+  Future<void> _saveUrl() async {
+    final u = _url.text.trim();
+    if (!u.startsWith('https://')) return setToast(context, 'الرابط يبدأ بـ https://', error: true);
+    await SalesAgentService.setServerUrl(u);
+    await _load();
+  }
+
+  Future<void> _saveMeta() async {
+    FocusScope.of(context).unfocus();
+    final appId = _appId.text.trim();
+    if (!RegExp(r'^\d{5,20}$').hasMatch(appId)) return setToast(context, 'App ID أرقام فقط', error: true);
+    setState(() => _saving = true);
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        _apply(await c.ownerPutMetaApp(appId: appId, appSecret: _appSecret.text.trim(), configId: _configId.text.trim()));
+      } finally {
+        c.close();
+      }
+      _appSecret.clear();
+      if (mounted) setToast(context, 'تحققت ميتا من المفاتيح وحُفظت مشفّرة على الخادم');
+    } catch (e) {
+      if (mounted) setToast(context, '$e', error: true);
+    }
+    if (mounted) setState(() => _saving = false);
+  }
+
+  Future<void> _rotate() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('رمز تحقق جديد؟'),
+        content: const Text(
+          'الرمز الحالي يتوقف فوراً، ويجب أن تلصق الجديد في ميتا (Webhooks ← تعديل) ثم تضغط «تحقق وحفظ» هناك.\n'
+          'استخدمه فقط إن وصل الرمز إلى شخص آخر.',
+          style: TextStyle(height: 1.6),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kSetRed),
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('إنشاء رمز جديد'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        await c.ownerRotateVerifyToken();
+      } finally {
+        c.close();
+      }
+      await _load();
+      if (mounted) setToast(context, 'أُنشئ رمز جديد: الصقه في ميتا الآن');
+    } catch (e) {
+      if (mounted) setToast(context, '$e', error: true);
+    }
+  }
+
+  // ───────────────────────── البناء ─────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    if (!OwnerAccess.enabled) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: Text('هذه الشاشة لحساب المالك فقط')));
+    }
+    final s = _s;
+    return SettingsScaffold(
+      title: 'خادم الموظف الذكي',
+      icon: Icons.dns_rounded,
+      subtitle: 'ربط فيسبوك وإنستغرام مجاناً',
+      actions: [IconButton(tooltip: 'تحديث', onPressed: _loading ? null : _load, icon: const Icon(Icons.refresh_rounded))],
+      loading: _loading && s == null && _error == null,
+      children: [
+        _hero(s),
+        if (s == null) _connectCard() else ...[
+          _hostingCard(s),
+          _pasteCard(s),
+          _keysCard(s),
+          _usageCard(s),
+          const SetBanner(
+            'قبل أن يستعمل زر الربط محلٌّ ليس له دور في تطبيقك: ميتا تطلب مراجعة الصلاحيات (App Review) '
+            'وتوثيق النشاط التجاري (Business Verification)، ويجب أن يكون التطبيق «منشوراً» (Live) لتصل رسائل إنستغرام. '
+            'حتى ذلك الحين يعمل الربط فقط لمن أضفته مديراً أو مطوّراً أو مختبِراً في التطبيق.',
+            kind: SetBannerKind.warn,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _hero(Map<String, dynamic>? s) {
+    final meta = _map(s?['meta']);
+    final ok = s != null;
+    final ready = meta['ready'] == true;
+    return SetHero(
+      icon: Icons.hub_rounded,
+      color: _accent,
+      title: !ok ? 'الخادم غير متصل' : ready ? 'كل شيء جاهز لزر «اربط بفيسبوك»' : 'بقيت خطوة: مفاتيح تطبيق ميتا',
+      text: 'هذه الشاشة تظهر لحساب المالك فقط. أصحاب المحلات لا يرون شيئاً منها: هم يضغطون زراً واحداً في «الموظف الذكي ← القنوات».',
+      status: Wrap(spacing: 8, runSpacing: 6, children: [
+        SetStatusPill(ok ? 'الخادم يعمل' : 'الخادم لا يرد', ok: ok),
+        SetStatusPill(ready ? 'مفاتيح ميتا مضبوطة' : 'مفاتيح ميتا ناقصة', ok: ready),
+        SetStatusPill(ready ? 'زر الربط مفعّل للمحلات' : 'زر الربط مخفي عن المحلات', ok: ready),
+      ]),
+    );
+  }
+
+  Widget _connectCard() => SetCard(
+        title: 'رابط الخادم',
+        subtitle: 'الخادم منشور على Cloudflare، والصق رابطه هنا مرة واحدة',
+        icon: Icons.link_rounded,
+        color: _accent,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const SizedBox(height: 10),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: TextField(
+                controller: _url,
+                textDirection: TextDirection.ltr,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                onSubmitted: (_) => _saveUrl(),
+                decoration: InputDecoration(
+                  hintText: 'https://alnasser-sales-agent.<حسابك>.workers.dev',
+                  hintTextDirection: TextDirection.ltr,
+                  prefixIcon: const Icon(Icons.cloud_rounded),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: _accent, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
+                onPressed: _loading ? null : _saveUrl,
+                icon: const Icon(Icons.wifi_tethering_rounded, size: 18),
+                label: const Text('افحص'),
+              ),
+            ),
+          ]),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            SetBanner(_error!, kind: SetBannerKind.error),
+          ],
+        ]),
+      );
+
+  // ١) الاستضافة والحدود
+  Widget _hostingCard(Map<String, dynamic> s) {
+    final lim = _map(s['limits']);
+    final w = _map(lim['workers']);
+    final d1 = _map(lim['d1']);
+    final perDay = (w['requestsPerDay'] as num?) ?? 100000;
+    return SetCard(
+      title: '١) الاستضافة: مجانية ومنشورة الآن',
+      subtitle: 'Cloudflare Workers + قاعدة D1، بلا بطاقة بنكية',
+      icon: Icons.cloud_done_rounded,
+      color: _cf,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 8),
+        _copyRow('عنوان الخادم', '${s['origin']}'),
+        const SizedBox(height: 6),
+        const Text('كم يتحمّل مجاناً كل يوم؟', style: TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+        const SizedBox(height: 6),
+        _fact(Icons.bolt_rounded, '${_n(perDay)} طلب في اليوم',
+            'كل رسالة زبون ≈ طلبان (الرسالة + إشعار ردّنا)، أي قرابة ${_n(perDay / 2)} رسالة من جهة الخادم.'),
+        _fact(Icons.timer_outlined, '${w['cpuMsPerRequest'] ?? 10} ملّي ثانية معالجة لكل طلب',
+            'انتظار ميتا والذكاء الاصطناعي لا يُحسب منها، فهي تكفي ردودنا.'),
+        _fact(Icons.storage_rounded, 'قاعدة البيانات: ${_n((d1['rowsReadPerDay'] as num?) ?? 5000000)} قراءة و${_n((d1['rowsWrittenPerDay'] as num?) ?? 100000)} كتابة يومياً',
+            'ومساحة ${d1['storageGb'] ?? 5} غيغابايت. كل رسالة تكتب عدة صفوف، فالسقف الفعلي تقديراً 10 إلى 20 ألف رسالة زبون يومياً، وهو أقل من حد الطلبات.'),
+        _fact(Icons.restart_alt_rounded, 'العدّاد يبدأ من الصفر يومياً الساعة 3 فجراً بتوقيت بغداد',
+            'عند تجاوز الحد تتوقف الطلبات حتى ذلك الوقت، ولا تُدفع أي أموال.'),
+        if (s['dailyLlmCap'] != null)
+          _fact(Icons.psychology_rounded, 'حد الذكاء الاصطناعي: ${_n(s['dailyLlmCap'] as num)} رد لكل محل يومياً',
+              'حد وضعناه نحن لحماية مفاتيح الذكاء المجانية.'),
+        const SizedBox(height: 8),
+        const _HostingCompare(),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, children: [
+          for (final src in (lim['sources'] as List? ?? const []))
+            TextButton.icon(
+              onPressed: () => launchUrl(Uri.parse('$src'), mode: LaunchMode.externalApplication),
+              icon: const Icon(Icons.open_in_new_rounded, size: 16),
+              label: Text('$src'.contains('/d1/') ? 'مصدر حدود القاعدة' : 'مصدر حدود Workers'),
+            ),
+        ]),
+        Text('الأرقام من صفحات Cloudflare الرسمية، قُرئت بتاريخ ${lim['checkedAt'] ?? ''}.',
+            style: const TextStyle(fontSize: 12, color: kSetMuted)),
+      ]),
+    );
+  }
+
+  Widget _fact(IconData icon, String title, String sub) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, size: 20, color: _cf),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+              Text(sub, style: const TextStyle(fontSize: 12.5, color: kSetMuted, height: 1.5)),
+            ]),
+          ),
+        ]),
+      );
+
+  // ٢) الصق في ميتا
+  Widget _pasteCard(Map<String, dynamic> s) {
+    final p = _map(s['paste']);
+    final f = _map(p['fields']);
+    final pageFields = [for (final x in (f['page'] as List? ?? const [])) '$x'];
+    final igFields = [for (final x in (f['instagram'] as List? ?? const [])) '$x'];
+    return SetCard(
+      title: '٢) الصق هذا في تطبيق ميتا',
+      subtitle: 'developers.facebook.com ← تطبيقك',
+      icon: Icons.content_paste_go_rounded,
+      color: _accent,
+      trailing: p['verifyTokenSource'] == 'owner'
+          ? IconButton(tooltip: 'رمز تحقق جديد', onPressed: _rotate, icon: const Icon(Icons.autorenew_rounded))
+          : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 8),
+        const Text('Webhooks (لصفحة فيسبوك ولإنستغرام):', style: TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+        _copyRow('Callback URL', '${p['callbackUrl']}'),
+        _copyRow('Verify token', '${p['verifyToken']}'),
+        const SizedBox(height: 4),
+        SetSteps([
+          'لوحة التطبيق ← Webhooks ← اختر Page ← «Subscribe to this object»، والصق الرابط والرمز ثم «Verify and save».',
+          'فعّل الحقول: ${pageFields.join('، ')}.',
+          'كرر مع Instagram بالرابط والرمز نفسيهما، وفعّل: ${igFields.join('، ')}.',
+        ], color: _accent),
+        const Divider(height: 24),
+        const Text('Facebook Login for Business ← الإعدادات:', style: TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+        _copyRow('Valid OAuth Redirect URIs', '${p['oauthRedirectUri']}'),
+        const Divider(height: 24),
+        const Text('الإعدادات ← أساسي (مطلوبة لمراجعة ميتا):', style: TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+        _copyRow('Data deletion callback URL', '${p['dataDeletionUrl']}'),
+        _copyRow('Deauthorize callback URL', '${p['deauthorizeUrl']}'),
+        const SizedBox(height: 6),
+        const SetBanner('هذه القيم لك وحدك. لا تعطِ «Verify token» لأصحاب المحلات، فهم لا يحتاجونه أبداً.'),
+      ]),
+    );
+  }
+
+  // ٣) مفاتيح تطبيق ميتا
+  Widget _keysCard(Map<String, dynamic> s) {
+    final meta = _map(s['meta']);
+    final fromEnv = meta['source'] == 'env';
+    final saved = meta['hasSecret'] == true;
+    return SetCard(
+      title: '٣) مفاتيح تطبيق ميتا',
+      subtitle: 'تُرسل مرة واحدة، تتحقق منها ميتا، وتُحفظ مشفّرة على الخادم',
+      icon: Icons.key_rounded,
+      color: kSetNavy,
+      trailing: saved ? const SetStatusPill('محفوظة', ok: true) : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 10),
+        if (fromEnv)
+          const SetBanner(
+            'المفاتيح مضبوطة من لوحة Cloudflare (أسرار الخادم)، وهي التي تعمل الآن. لإدارتها من هنا احذفها من هناك أولاً.',
+            kind: SetBannerKind.ok,
+          )
+        else ...[
+          _field(_appId, 'App ID', 'الإعدادات ← أساسي، أرقام فقط', Icons.apps_rounded, number: true),
+          _field(_appSecret, 'App Secret', saved ? 'محفوظ. اتركه فارغاً كي لا يتغيّر' : 'الإعدادات ← أساسي ← إظهار', Icons.lock_rounded, secret: true),
+          _field(_configId, 'Configuration ID (اختياري)', 'Facebook Login for Business ← Configurations', Icons.tune_rounded, number: true),
+          const SizedBox(height: 4),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: kSetNavy),
+              onPressed: _saving ? null : _saveMeta,
+              icon: _saving
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.verified_rounded, size: 18),
+              label: const Text('تحقق واحفظ'),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const SetBanner(
+            'بعد الحفظ يظهر زر «اربط بفيسبوك» لكل المحلات خلال دقيقة. السرّ لا يُعرض هنا مرة أخرى، ولا يُحفظ في هذا الجهاز.',
+          ),
+        ],
+      ]),
+    );
+  }
+
+  Widget _field(TextEditingController c, String label, String helper, IconData icon, {bool secret = false, bool number = false}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: TextField(
+          controller: c,
+          obscureText: secret,
+          autocorrect: false,
+          enableSuggestions: !secret,
+          textDirection: TextDirection.ltr,
+          keyboardType: number ? TextInputType.number : TextInputType.text,
+          inputFormatters: number ? [FilteringTextInputFormatter.digitsOnly] : null,
+          decoration: InputDecoration(
+            labelText: label,
+            helperText: helper,
+            prefixIcon: Icon(icon),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+      );
+
+  // ٤) الاستهلاك
+  Widget _usageCard(Map<String, dynamic> s) {
+    final u = _map(s['usage']);
+    final perDay = (_map(_map(s['limits'])['workers'])['requestsPerDay'] as num?) ?? 100000;
+    final today = (u['requestsToday'] as num?) ?? 0;
+    final ratio = (today / perDay).clamp(0.0, 1.0).toDouble();
+    final days = [for (final d in (u['days'] as List? ?? const [])) _map(d)];
+    final color = ratio > 0.8 ? kSetRed : ratio > 0.5 ? kSetOrange : kSetGreen;
+    return SetCard(
+      title: '٤) الاستهلاك',
+      subtitle: 'يُحسب بتوقيت UTC مثل حدود Cloudflare',
+      icon: Icons.insights_rounded,
+      color: kSetGreen,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 10),
+        Text('اليوم: ${_n(today)} طلب من ${_n(perDay)}', style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: LinearProgressIndicator(value: ratio, minHeight: 10, color: color, backgroundColor: color.withValues(alpha: 0.12)),
+        ),
+        const SizedBox(height: 12),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          _chip(Icons.psychology_rounded, 'ردود الذكاء اليوم', _n((u['llmCallsToday'] as num?) ?? 0)),
+          _chip(Icons.storefront_rounded, 'المحلات', _n((u['shops'] as num?) ?? 0)),
+          _chip(Icons.link_rounded, 'القنوات المربوطة', _n((u['channels'] as num?) ?? 0)),
+        ]),
+        if (days.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          for (final d in days)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(children: [
+                SizedBox(width: 96, child: Text('${d['day']}', textDirection: TextDirection.ltr, style: const TextStyle(color: kSetMuted))),
+                Expanded(
+                  child: Text(
+                    '${_n((d['total'] as num?) ?? 0)} طلب  (ميتا ${_n((d['webhook'] as num?) ?? 0)}، البرنامج ${_n((d['api'] as num?) ?? 0)}، الربط ${_n((d['oauth'] as num?) ?? 0)})',
+                    style: const TextStyle(fontSize: 12.5, color: kSetText),
+                  ),
+                ),
+              ]),
+            ),
+        ],
+        const SizedBox(height: 6),
+        const Text('العدّاد يشمل طلبات ميتا والبرنامج وصفحات الربط فقط، فالرقم الحقيقي عند Cloudflare قد يزيد قليلاً.',
+            style: TextStyle(fontSize: 12, color: kSetMuted)),
+      ]),
+    );
+  }
+
+  Widget _chip(IconData icon, String label, String value) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(color: kSetBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: kSetBorder)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 18, color: kSetNavy),
+          const SizedBox(width: 6),
+          Text('$label: ', style: const TextStyle(color: kSetMuted)),
+          Text(value, style: const TextStyle(fontWeight: FontWeight.w800, color: kSetText)),
+        ]),
+      );
+
+  Widget _copyRow(String label, String value) => Container(
+        margin: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 4, 6),
+        decoration: BoxDecoration(color: kSetBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: kSetBorder)),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(label, style: const TextStyle(fontSize: 12, color: kSetMuted, fontWeight: FontWeight.w600)),
+              SelectableText(value, textDirection: TextDirection.ltr, style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+            ]),
+          ),
+          IconButton(
+            tooltip: 'نسخ',
+            icon: const Icon(Icons.copy_rounded, size: 20),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: value));
+              if (mounted) setToast(context, 'نُسخ: $label');
+            },
+          ),
+        ]),
+      );
+}
+
+/// مقارنة سريعة بخيارات الاستضافة المجانية، ولماذا بقينا على Cloudflare.
+class _HostingCompare extends StatelessWidget {
+  const _HostingCompare();
+
+  @override
+  Widget build(BuildContext context) => Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: 8),
+          leading: const Icon(Icons.compare_arrows_rounded, color: _cf),
+          title: const Text('خيارات أخرى للاستضافة المجانية', style: TextStyle(fontWeight: FontWeight.w700)),
+          children: const [
+            _Option(
+              name: 'Cloudflare Workers (المستعمل الآن)',
+              ok: true,
+              text: 'لا ينام أبداً ويرد فوراً، 100 ألف طلب يومياً، بلا بطاقة. مناسب تماماً لويب هوك ميتا.',
+            ),
+            _Option(
+              name: 'Render (الخطة المجانية)',
+              ok: false,
+              text: 'ينام بعد 15 دقيقة بلا طلبات، ويحتاج قرابة دقيقة ليستيقظ، و750 ساعة شهرياً. '
+                  'أول رسالة بعد النوم تتأخر، وميتا قد تعيد إرسالها. لا ننصح به للرسائل.',
+            ),
+            _Option(
+              name: 'خادم خاص (VPS)',
+              ok: false,
+              text: 'يعمل دائماً لكنه ليس مجانياً غالباً، ويحتاج صيانة وشهادة HTTPS. لا داعي له الآن.',
+            ),
+          ],
+        ),
+      );
+}
+
+class _Option extends StatelessWidget {
+  const _Option({required this.name, required this.ok, required this.text});
+  final String name;
+  final bool ok;
+  final String text;
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(ok ? Icons.check_circle_rounded : Icons.remove_circle_outline_rounded, size: 20, color: ok ? kSetGreen : kSetMuted),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(name, style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+              Text(text, style: const TextStyle(fontSize: 12.5, color: kSetMuted, height: 1.5)),
+            ]),
+          ),
+        ]),
+      );
+}

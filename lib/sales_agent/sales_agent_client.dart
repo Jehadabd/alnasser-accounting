@@ -127,5 +127,20 @@ class SalesAgentClient {
     return '${j['reply'] ?? ''}';
   }
 
+  // ───────────── 👑 شاشة «الخادم» (حساب المالك فقط؛ الخادم نفسه يرفض غيره) ─────────────
+
+  /// حالة الخادم وما يُلصق في ميتا والاستهلاك اليومي. لا يحمل App Secret أبداً.
+  Future<Map<String, dynamic>> ownerServer() => _send('GET', '/owner/server');
+
+  /// يحفظ تطبيق ميتا العام بعد أن تتحقق منه ميتا. السرّ الفارغ = يبقى المحفوظ.
+  Future<Map<String, dynamic>> ownerPutMetaApp({required String appId, String appSecret = '', String configId = ''}) =>
+      _send('PUT', '/owner/meta-app', body: {'appId': appId, 'appSecret': appSecret, 'configId': configId});
+
+  /// رمز تحقق جديد للويب هوك (القديم يتوقف فوراً، فيجب لصق الجديد في ميتا).
+  Future<String> ownerRotateVerifyToken() async {
+    final j = await _send('POST', '/owner/verify-token/rotate');
+    return '${j['verifyToken'] ?? ''}';
+  }
+
   void close() => _http.close();
 }

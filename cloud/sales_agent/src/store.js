@@ -109,6 +109,51 @@ export class Store {
     return results;
   }
 
+  // ───────────────────────── إعداد الخادم (المالك) والاستهلاك ─────────────────────────
+
+  /** قيمة مشفّرة من server_config، أو null. */
+  async getServerConfig(k) {
+    const r = await this.db.prepare('SELECT v_enc FROM server_config WHERE k = ?').bind(k).first();
+    return r ? decryptJson(r.v_enc, this.encKey) : null;
+  }
+
+  async putServerConfig(k, value) {
+    const t = nowIso();
+    await this.db
+      .prepare('INSERT INTO server_config (k, v_enc, updated_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v_enc = excluded.v_enc, updated_at = excluded.updated_at')
+      .bind(k, await encryptJson(value, this.encKey), t)
+      .run();
+  }
+
+  /** +1 لعدّاد اليوم (UTC). لا يرمي أبداً: العدّ لا يجوز أن يوقف طلباً. */
+  async bumpUsage(k) {
+    try {
+      await this.db
+        .prepare('INSERT INTO usage_daily (day, k, n) VALUES (?, ?, 1) ON CONFLICT(day, k) DO UPDATE SET n = n + 1')
+        .bind(nowIso().slice(0, 10), k)
+        .run();
+    } catch {}
+  }
+
+  /** استهلاك آخر [days] أيام: [{day, webhook, api, oauth, total}] الأحدث أولاً، ومجموع استدعاءات النموذج اليوم. */
+  async usageSummary(days = 7) {
+    const since = new Date(Date.now() - (days - 1) * 864e5).toISOString().slice(0, 10);
+    const { results } = await this.db.prepare('SELECT day, k, n FROM usage_daily WHERE day >= ? ORDER BY day DESC').bind(since).all();
+    const byDay = new Map();
+    for (const r of results) {
+      const d = byDay.get(r.day) ?? { day: r.day, webhook: 0, api: 0, oauth: 0, total: 0 };
+      if (r.k in d) d[r.k] = Number(r.n);
+      d.total += Number(r.n);
+      byDay.set(r.day, d);
+    }
+    const today = nowIso().slice(0, 10);
+    const llm = await this.db.prepare('SELECT COALESCE(SUM(llm_calls), 0) AS n FROM shops WHERE llm_day = ?').bind(today).first();
+    const counts = await this.db
+      .prepare('SELECT (SELECT COUNT(*) FROM shops) AS shops, (SELECT COUNT(*) FROM channels) AS channels')
+      .first();
+    return { today, days: [...byDay.values()], llmCallsToday: Number(llm?.n ?? 0), shops: Number(counts?.shops ?? 0), channels: Number(counts?.channels ?? 0) };
+  }
+
   // ───────────────────────── تطبيق ميتا الخاص بالمحل ─────────────────────────
 
   /** يحفظ App ID و App Secret. رابط الويب هوك ورمز التحقق يبقيان كما هما عند التحديث. */

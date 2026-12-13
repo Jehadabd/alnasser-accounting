@@ -2,7 +2,8 @@
 //
 // 👑 بطاقات «ميزات المالك» في الإعدادات العامة (تظهر لحساب المالك فقط):
 //   1) المؤسسون: النقاط لكل 100,000 (الافتراضي للفواتير الجديدة) + فتح التقارير.
-//   2) رسائل المالك: رقم واتساب الأعمال على الآيفون (owner_chat/owner_chat_screen.dart).
+//   2) خادم الموظف الذكي: الاستضافة المجانية وحدودها، وما يُلصق في ميتا، ومفاتيح تطبيق ميتا (agent_server/).
+//   3) رسائل المالك: رقم واتساب الأعمال على الآيفون (owner_chat/owner_chat_screen.dart).
 //   (Google Drive صار شاشة خاصة: الإعدادات ← النسخ الاحتياطي ← وجهات «رفع البيانات».)
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../accounting/screens/acc_ui.dart' show accRoute;
 import '../widgets/settings_kit.dart';
+import 'agent_server/agent_server_screen.dart';
 import 'founder_service.dart';
 import 'founders_screen.dart';
 import 'owner_chat/owner_chat_screen.dart';
@@ -25,6 +27,7 @@ class OwnerSettingsCards extends StatelessWidget {
         children: [
           _OwnerBadge(),
           _FoundersCard(),
+          _AgentServerCard(),
           _OwnerChatCard(),
         ],
       );
@@ -148,7 +151,37 @@ class _FoundersCardState extends State<_FoundersCard> {
   }
 }
 
-// ═════════════════════════════ Google Drive ═════════════════════════════
+// ═════════════════════════════ خادم الموظف الذكي ═════════════════════════════
+
+class _AgentServerCard extends StatelessWidget {
+  const _AgentServerCard();
+  @override
+  Widget build(BuildContext context) => SetCard(
+        title: 'خادم الموظف الذكي',
+        subtitle: 'ربط فيسبوك وإنستغرام للمحلات، على استضافة مجانية',
+        icon: Icons.dns_rounded,
+        color: const Color(0xFF1877F2),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const SizedBox(height: 8),
+          const Text(
+            'حالة الخادم وكم يتحمّل يومياً، وما تلصقه في تطبيق ميتا (رابط الويب هوك ورمز التحقق)، '
+            'ومفاتيح التطبيق التي تفعّل زر «اربط بفيسبوك» عند كل المحلات.',
+            style: TextStyle(color: kSetMuted, height: 1.6),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1877F2)),
+              onPressed: () => Navigator.push(context, accRoute(const AgentServerScreen())),
+              icon: const Icon(Icons.settings_input_antenna_rounded),
+              label: const Text('فتح إعداد الخادم'),
+            ),
+          ),
+        ]),
+      );
+}
+
 
 // ═════════════════════════════ رسائل المالك ═════════════════════════════
 

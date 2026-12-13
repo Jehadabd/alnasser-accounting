@@ -3,6 +3,7 @@
 // 🛍️ الموظف الذكي للمبيعات: يرد على زبائن فيسبوك وإنستغرام وواتساب من السحابة حتى والحاسبة مطفأة.
 // تبويبات: الإعداد • القنوات • روابط المواد • الطلبات • تجربة.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -358,6 +359,7 @@ class _ChannelsTabState extends State<_ChannelsTab> {
 
   @override
   void dispose() {
+    _poll?.cancel();
     for (final c in [_appId, _appSecret, _token, _pin]) {
       c.dispose();
     }
@@ -455,36 +457,163 @@ class _ChannelsTabState extends State<_ChannelsTab> {
     ]);
   }
 
+  // ───────── الربط بضغطة زر: يفتح المتصفح، ثم ننتظر القناة الجديدة وحدنا ─────────
+
+  Timer? _poll;
+  bool _waiting = false;
+
+  Future<void> _startFacebookLogin() async {
+    final before = _channels.length;
+    final ok = await _run(context, () async {
+      final c = await SalesAgentService.client();
+      try {
+        final url = await c.startFacebookLogin();
+        if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {
+          throw SalesAgentException('تعذّر فتح المتصفح. افتح المتصفح يدوياً وأعد المحاولة');
+        }
+      } finally {
+        c.close();
+      }
+      return 'أكمل في المتصفح: سجّل الدخول، وافق، واختر صفحة المحل';
+    });
+    if (!ok || !mounted) return;
+    _poll?.cancel();
+    setState(() => _waiting = true);
+    var ticks = 0;
+    // نتحقق كل 5 ثوانٍ لمدة 5 دقائق (مدة رابط الربط 15 دقيقة، وزر «تحقق الآن» متاح دائماً)
+    _poll = Timer.periodic(const Duration(seconds: 5), (t) async {
+      ticks++;
+      await _reload();
+      if (!mounted) return t.cancel();
+      if (_channels.length > before || ticks >= 60) {
+        t.cancel();
+        setState(() => _waiting = false);
+        if (_channels.length > before) _toast(context, 'تم الربط: الموظف يرد الآن على زبائنك');
+      }
+    });
+  }
+
+  Widget _easyCard() {
+    final linked = {for (final ch in _channels) '${ch['platform']}'};
+    Widget check(bool ok, String text) => Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(children: [
+            Icon(ok ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                size: 20, color: ok ? Colors.green.shade700 : Colors.grey.shade500),
+            const SizedBox(width: 8),
+            Expanded(child: Text(text)),
+          ]),
+        );
+    if (!_fbLogin) {
+      return _section('اربط صفحتك بضغطة زر', [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: Colors.orange.shade50, borderRadius: BorderRadius.circular(12)),
+          child: const Text(
+            'الربط بضغطة زر غير مفعّل بعد على الخادم. سيظهر الزر هنا وحده حين يفعّله صاحب البرنامج، '
+            'وحتى ذلك الحين يمكنك استعمال الطريقة اليدوية أدناه.',
+            style: TextStyle(height: 1.6),
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh_rounded), label: const Text('تحقق مرة أخرى')),
+      ]);
+    }
+    return _section('اربط فيسبوك وإنستغرام في دقيقتين', [
+      const Text('قبل أن تبدأ تأكد من:', style: TextStyle(fontWeight: FontWeight.w600)),
+      const SizedBox(height: 6),
+      for (final t in const [
+        'لديك صفحة فيسبوك للمحل (لا يكفي الحساب الشخصي)',
+        'حساب إنستغرام «احترافي» مربوط بالصفحة، إن أردت إنستغرام',
+      ])
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(children: [
+            Icon(Icons.info_outline_rounded, size: 20, color: Colors.blue.shade700),
+            const SizedBox(width: 8),
+            Expanded(child: Text(t)),
+          ]),
+        ),
+      const SizedBox(height: 8),
+      SizedBox(
+        height: 52,
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1877F2), textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          onPressed: _busy ? null : _startFacebookLogin,
+          icon: const Icon(Icons.facebook_rounded),
+          label: const Text('اربط فيسبوك وإنستغرام'),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Text('تفتح نافذة فيسبوك الرسمية: سجّل دخولك، اضغط «متابعة»، واختر صفحة المحل. نطلب الرد على الرسائل والتعليقات فقط، ولا ننشر شيئاً.',
+          style: TextStyle(color: Colors.grey.shade700, fontSize: 12.5, height: 1.5)),
+      if (_waiting) ...[
+        const SizedBox(height: 10),
+        Row(children: [
+          const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+          const SizedBox(width: 10),
+          const Expanded(child: Text('ننتظر إكمال الربط في المتصفح…')),
+          TextButton(onPressed: _reload, child: const Text('تحقق الآن')),
+        ]),
+      ],
+      if (linked.contains('facebook') || linked.contains('instagram')) ...[
+        const Divider(height: 24),
+        check(linked.contains('facebook'), linked.contains('facebook') ? 'رسائل فيسبوك (ماسنجر) شغّالة' : 'فيسبوك غير مربوط'),
+        check(linked.contains('instagram'), linked.contains('instagram') ? 'رسائل إنستغرام شغّالة' : 'إنستغرام غير مربوط بعد'),
+        if (!linked.contains('instagram'))
+          Text('لإضافة إنستغرام: حوّله لحساب احترافي واربطه بالصفحة من مركز الحسابات، ثم اضغط زر الربط من جديد.',
+              style: TextStyle(color: Colors.grey.shade700, fontSize: 12.5)),
+      ],
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = _metaApp;
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-      if (_fbLogin)
-        _section('الأسهل: ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك', [
-          FilledButton.icon(
-            onPressed: _busy
-                ? null
-                : () async {
-                    final ok = await _run(context, () async {
-                      final c = await SalesAgentService.client();
-                      try {
-                        final url = await c.startFacebookLogin();
-                        if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {
-                          throw SalesAgentException('تعذّر فتح المتصفح');
-                        }
-                      } finally {
-                        c.close();
-                      }
-                      return 'أكمل في المتصفح ثم اضغط «تحديث القنوات» هنا';
-                    });
-                    if (ok) await _reload();
-                  },
-            icon: const Icon(Icons.facebook_rounded),
-            label: const Text('اربط بفيسبوك'),
+      _easyCard(),
+      _section('القنوات المربوطة', [
+        if (_channels.isEmpty) const Text('لا توجد قنوات بعد'),
+        for (final ch in _channels)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(switch ('${ch['platform']}') {
+              'whatsapp' => Icons.chat_rounded,
+              'instagram' => Icons.camera_alt_rounded,
+              _ => Icons.facebook_rounded,
+            }),
+            title: Text('${ch['label'] ?? ch['platform']}'),
+            subtitle: Text('${ch['external_id']}', textDirection: TextDirection.ltr),
+            trailing: IconButton(
+              tooltip: 'فك الربط',
+              icon: const Icon(Icons.link_off_rounded),
+              onPressed: () async {
+                final ok = await _run(context, () async {
+                  final c = await SalesAgentService.client();
+                  try {
+                    await c.deleteChannel('${ch['platform']}', '${ch['external_id']}');
+                  } finally {
+                    c.close();
+                  }
+                  return 'فُك الربط';
+                });
+                if (ok) await _reload();
+              },
+            ),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh_rounded), label: const Text('تحديث القنوات')),
-        ], hint: 'يفتح المتصفح: سجّل دخولك بفيسبوك، وافق، ثم اختر صفحة المحل. يُربط ماسنجر وحساب إنستغرام المربوط بالصفحة. لا تحتاج تطبيق ميتا خاصاً ولا توكن.'),
+      ]),
+      Card(
+        margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        clipBehavior: Clip.antiAlias,
+        child: ExpansionTile(
+          key: ValueKey(_fbLogin),
+          initiallyExpanded: !_fbLogin,
+          leading: const Icon(Icons.build_circle_outlined),
+          title: const Text('الطريقة اليدوية (واتساب، أو تطبيق ميتا خاص بالمحل)', style: TextStyle(fontWeight: FontWeight.w700)),
+          subtitle: const Text('للمتقدمين فقط: تحتاج App ID وتوكن', style: TextStyle(fontSize: 12.5)),
+          childrenPadding: const EdgeInsets.only(bottom: 12),
+          children: [
       _section('1) تطبيق ميتا الخاص بالمحل', [
         TextField(controller: _appId, textDirection: TextDirection.ltr, decoration: _dec('App ID')),
         const SizedBox(height: 8),
@@ -557,36 +686,9 @@ class _ChannelsTabState extends State<_ChannelsTab> {
         ),
         _reportView(),
       ], hint: 'الصق التوكن فقط: البرنامج يجد الرقم أو الصفحة بنفسه، يفعّله، ويخبرك بالخطوة الناقصة إن وُجدت. التوكن يُرسل مشفّراً ولا يُحفظ في هذا الجهاز.'),
-      _section('القنوات المربوطة', [
-        if (_channels.isEmpty) const Text('لا توجد قنوات بعد'),
-        for (final ch in _channels)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(switch ('${ch['platform']}') {
-              'whatsapp' => Icons.chat_rounded,
-              'instagram' => Icons.camera_alt_rounded,
-              _ => Icons.facebook_rounded,
-            }),
-            title: Text('${ch['label'] ?? ch['platform']}'),
-            subtitle: Text('${ch['external_id']}', textDirection: TextDirection.ltr),
-            trailing: IconButton(
-              tooltip: 'فك الربط',
-              icon: const Icon(Icons.link_off_rounded),
-              onPressed: () async {
-                final ok = await _run(context, () async {
-                  final c = await SalesAgentService.client();
-                  try {
-                    await c.deleteChannel('${ch['platform']}', '${ch['external_id']}');
-                  } finally {
-                    c.close();
-                  }
-                  return 'فُك الربط';
-                });
-                if (ok) await _reload();
-              },
-            ),
-          ),
-      ]),
+          ],
+        ),
+      ),
     ]);
   }
 }
