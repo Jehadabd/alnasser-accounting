@@ -174,12 +174,14 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
     if (!calls.length) {
       const text = clip(String(msg.content ?? '').trim(), 1500) || 'لحظة، خلي أتأكد وأرجعلك 🌹';
       // مراجعة الرد قبل إرساله: تكرار حرفي لرد سابق، أو «ماكو» لمادة البحث يقول إنها موجودة
-      const problem = !handoff && !orderId && replyProblem({ text, history, ground, used });
+      const problem = !handoff && !orderId && replyProblem({ text, history, ground, used, facts: conv.facts ?? {} });
       const repeat = !!problem && problem.startsWith('ردك هذا مكرر');
       const invented = !!problem && problem.startsWith('ذكرت أقساماً');
+      const ignored = !!problem && problem.startsWith('البحث التلقائي وجد');
       if (problem && checks < 2 && round < MAX_TOOL_ROUNDS) {
         checks++;
-        await fault('reply_retry', `${repeat ? 'رد مكرر حرفياً' : invented ? 'أقسام مخترعة' : '«ماكو» والبحث وجد مواد'}${checks > 1 ? ' (بسياق نظيف)' : ''}`);
+        const why = repeat ? 'رد مكرر حرفياً' : invented ? 'أقسام مخترعة' : ignored ? 'تجاهل مواد البحث' : problem.startsWith('اسم الزبون') ? 'طلب بيانات محفوظة' : '«ماكو» والبحث وجد مواد';
+        await fault('reply_retry', `${why}${checks > 1 ? ' (بسياق نظيف)' : ''}`);
         if (checks === 1) {
           messages.push({ role: 'assistant', content: text });
           messages.push({ role: 'system', content: problem });
@@ -190,9 +192,9 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
         continue;
       }
       // لا نرسل للزبون نسخة حرفية من رد سابق أبداً
-      if (repeat || invented) {
-        await fault('reply_blocked', `${repeat ? 'رد مكرر حرفياً' : 'أقسام مخترعة'} بعد إعادتين`);
-        return { text: repeat ? REPEAT_FALLBACK : factualFallback(ground), handoff, orderId, model };
+      if (repeat || invented || ignored) {
+        await fault('reply_blocked', `${repeat ? 'رد مكرر حرفياً' : invented ? 'أقسام مخترعة' : 'تجاهل مواد البحث'} بعد إعادتين`);
+        return { text: ignored ? optionsFallback(ground) : repeat ? REPEAT_FALLBACK : factualFallback(ground), handoff, orderId, model };
       }
       if (handoff || orderId) return { text, handoff, orderId, model };
       const fix = await enforceOrder({ store, llm, conv, history, messages, used, text, contact, ctx });
@@ -264,6 +266,7 @@ export async function groundTurn({ store, shopId, settings, history, contact }) 
   const views = await attachRelated(store, shopId, settings, rows, rows.map((p) => productView(p, settings)));
   return {
     anyOk: rows.some((p) => stockOf(p, settings).ok),
+    options: rows.filter((p) => stockOf(p, settings).ok).map((p) => ({ name: String(p.name), retail: p.retail })),
     note: `[بحث تلقائي في مواد المحل بكلام الزبون: ${JSON.stringify(views)}. هذه نتيجة حقيقية الآن: إن كانت المادة التي يقصدها بينها فجاوب منها ولا تقل إنها غير موجودة؛ ` +
       'وإن احتمل أكثر من مادة فاسأله أيها يقصد]',
   };
@@ -280,6 +283,12 @@ function inventsCategories(text, cats) {
 function factualFallback(ground) {
   if (ground?.cats?.length) return `هلا بيك 🌹 عدنا: ${ground.cats.slice(0, 8).join('، ')}. شنو تحتاج بالضبط؟`;
   return REPEAT_FALLBACK;
+}
+
+/** قائمة المواد التي وجدها البحث، حين يصر النموذج على تجاهلها. */
+function optionsFallback(ground) {
+  const lines = ground.options.slice(0, 6).map((o) => `- ${o.name}${Number(o.retail) > 0 ? ` بـ ${Number(o.retail).toLocaleString('en-US')} دينار` : ''}`);
+  return `اكو عدنا:\n${lines.join('\n')}\nأي وحدة تقصد؟`;
 }
 
 const REPEAT_FALLBACK = 'ممكن توضحلي شنو تحتاج بالضبط؟ اكتبلي اسم المادة وأبحثلك عليها 🌹';
@@ -309,8 +318,10 @@ export function cleanHistory(history) {
 const QTY_ONLY = /^[\d\s.,]+(?:قطعه|قطع|حبه|حبات|متر)?$/;
 
 /** مشكلة في الرد تستحق إعادة واحدة، أو null. */
-export function replyProblem({ text, history, ground, used }) {
+export function replyProblem({ text, history, ground, used, facts = {} }) {
   const t = SAME(text);
+  const nt = normalizeArabic(text);
+  const tools = ['search_products', 'get_product', 'browse_products', 'quote_order', 'create_order'];
   const { turn } = lastTurn(history);
   if (t.length >= 8 && history.some((m) => m.role !== 'user' && SAME(m.content) === t) && SAME(turn)) {
     return 'ردك هذا مكرر حرفياً من رد سابق ولا يجاوب على رسالة الزبون الأخيرة. اقرأ رسالته الأخيرة من جديد وجاوب عليها هي، واستعمل الأدوات إن احتجت.';
@@ -319,6 +330,18 @@ export function replyProblem({ text, history, ground, used }) {
     return ground.cats.length
       ? `ذكرت أقساماً ليست في المحل. أقسام المحل الحقيقية فقط: ${JSON.stringify(ground.cats)}. أعد الرد بها هي أو بمواد من البحث التلقائي، ولا تخترع شيئاً.`
       : 'ذكرت أقساماً، لكن المحل لم يقسّم مواده إلى أقسام أصلاً. أعد الرد بلا أي قسم: اعرض مواد من البحث التلقائي بأسعارها أو اسأله شنو يحتاج.';
+  }
+  // البحث وجد أكثر من مادة متوفرة والرد لم يذكر أياً منها (مثل طلب البيانات بدل عرض القائمة)
+  const nturn = normalizeArabic(turn);
+  const named = (o) => nturn.includes(normalizeArabic(o.name)); // الزبون سمّى المادة بنفسه: لا حاجة لعرض القائمة
+  if (ground?.options?.length >= 2 && !ground.options.some(named) && !tools.some((x) => used.has(x)) && !NO_STOCK.test(nt) &&
+      !ground.options.some((o) => nt.includes(normalizeArabic(o.name)))) {
+    return `البحث التلقائي وجد ${ground.options.length} مواد تطابق كلام الزبون، وردك لم يذكر أياً منها. ` +
+      `اعرض عليه أسماءها وأسعارها بقائمة قصيرة واسأله أيها يقصد: ${JSON.stringify(ground.options.slice(0, 6))}`;
+  }
+  // يطلب بيانات محفوظة أصلاً
+  if (facts.name && facts.phone && facts.address && /اسمك/.test(nt) && /رقمك|تلفونك|موبايلك/.test(nt)) {
+    return 'اسم الزبون ورقمه ومنطقته محفوظة عندك أصلاً (معلومات الزبون المحفوظة)، فلا تطلبها منه. جاوب على رسالته الأخيرة نفسها.';
   }
   if (ground?.anyOk && NO_STOCK.test(normalizeArabic(text)) && !used.has('search_products') && !used.has('get_product')) {
     return 'قلت إن المادة غير موجودة، لكن البحث التلقائي المرفق برسالة الزبون وجد مواد متوفرة. راجعه: إن كانت المادة التي يقصدها بينها فجاوبه بها وبسعرها، وإن لم تتأكد فاسأله أيها يقصد.';

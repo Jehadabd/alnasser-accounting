@@ -170,3 +170,39 @@ test('محل له أقسام: رد بأقسام مخترعة يُرفض، وال
   assert.doesNotMatch(out.text, /إكسسوارات/);
   assert.equal(replyProblem({ text: 'عدنا أقسام: مواد البيع ومواد أولية', history: [{ role: 'user', content: 'شنو عدكم' }], ground: { cats: ['مواد البيع', 'مواد أولية'] }, used: new Set() }), null);
 });
+
+test('ما في الصورة الرابعة: «ومواد اوليه» وعندنا مادتان ← لا طلب بيانات محفوظة، بل قائمة الأسماء', async () => {
+  const ASK = 'تبي تسجل طلب؟ انطيني اسمك ورقمك والمنطقة، عيوني.';
+  const twoRaw = async () => {
+    const { store } = freshStore();
+    await store.ensureShop('S1');
+    await store.syncCatalog('S1', {
+      products: [
+        { id: 14, name: 'مادة أولية أ', retail: 1, qty: 996124 },
+        { id: 15, name: 'مادة أولية ب', retail: 1, qty: 998062 },
+        { id: 1, name: 'مادة البيع 1', retail: 1, qty: 1000 },
+      ],
+      full: true,
+    });
+    return store;
+  };
+  let store = await twoRaw();
+  let conv = await convWith(store, [['user', 'ومواد اوليه']]);
+  conv = { ...conv, facts: { name: 'جهاد', phone: '07705252906', address: 'القيارة' } };
+  const good = 'اكو عدنا «مادة أولية أ» و«مادة أولية ب»، كل وحدة بـ 1 دينار. أي وحدة تريد؟';
+  let llm = fakeLlm([ASK, good]);
+  let out = await reply({ store, llm, conv, settings: {} });
+  assert.equal(out.text, good);
+  assert.match(llm.seen[1].at(-1).content, /مادة أولية أ.*مادة أولية ب/);
+
+  store = await twoRaw();
+  conv = await convWith(store, [['user', 'ومواد اوليه']]);
+  llm = fakeLlm([ASK]);
+  out = await reply({ store, llm, conv, settings: {} });
+  assert.match(out.text, /- مادة أولية أ بـ 1 دينار\n- مادة أولية ب بـ 1 دينار\nأي وحدة تقصد؟/);
+
+  // طلب بيانات محفوظة أصلاً يُعاد توليده
+  const facts = { name: 'جهاد', phone: '0770', address: 'القيارة' };
+  assert.match(replyProblem({ text: ASK, history: [{ role: 'user', content: 'شكرا' }], ground: null, used: new Set(), facts }), /محفوظة/);
+  assert.equal(replyProblem({ text: ASK, history: [{ role: 'user', content: 'شكرا' }], ground: null, used: new Set(), facts: {} }), null);
+});
