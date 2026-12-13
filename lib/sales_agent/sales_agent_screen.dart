@@ -1,7 +1,9 @@
 // lib/sales_agent/sales_agent_screen.dart
 //
 // 🛍️ الموظف الذكي للمبيعات: يرد على زبائن فيسبوك وإنستغرام وواتساب من السحابة حتى والحاسبة مطفأة.
-// تبويبات: الإعداد • القنوات • روابط المواد • الطلبات • تجربة.
+// بشكل شاشات الإعدادات الموحّد (settings_kit): رأس كحلي، بطاقات SetCard، وتبويبات بشكل أقراص.
+// تبويبات: ربط الصفحات • المحل • روابط المواد • الطلبات • التعليقات • تجربة.
+// الربط اليدوي (واتساب أو تطبيق ميتا خاص بالمحل) في شاشة منفصلة، لا يظهر لمن لا يحتاجه.
 
 import 'dart:async';
 import 'dart:convert';
@@ -10,13 +12,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../accounting/screens/acc_ui.dart' show accAppBar, accRoute;
+import '../erp/erp_kit.dart' show ErpTheme;
+import '../owner/agent_server/agent_server_screen.dart';
+import '../owner/owner_access.dart';
 import '../services/ai_models/ai_models_config.dart';
 import '../services/database_service.dart';
 import '../services/settings_manager.dart';
+import '../widgets/settings_kit.dart';
 import 'link_key.dart';
 import 'sales_agent_client.dart';
 import 'sales_agent_service.dart';
 import 'sales_agent_store.dart';
+
+const _fbBlue = Color(0xFF1877F2);
 
 class SalesAgentScreen extends StatefulWidget {
   const SalesAgentScreen({super.key});
@@ -26,49 +35,88 @@ class SalesAgentScreen extends StatefulWidget {
 }
 
 class _SalesAgentScreenState extends State<SalesAgentScreen> {
-  static const _accent = Color(0xFF7C3AED);
-
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
       length: 6,
       child: Directionality(
         textDirection: TextDirection.rtl,
-        child: Scaffold(
-          appBar: AppBar(
-            title: const Text('الموظف الذكي للمبيعات'),
-            backgroundColor: _accent,
-            foregroundColor: Colors.white,
-            bottom: const TabBar(
-              isScrollable: true,
-              labelColor: Colors.white,
-              unselectedLabelColor: Colors.white70,
-              indicatorColor: Colors.white,
-              tabs: [
-                Tab(icon: Icon(Icons.tune_rounded), text: 'الإعداد'),
-                Tab(icon: Icon(Icons.hub_rounded), text: 'القنوات'),
-                Tab(icon: Icon(Icons.link_rounded), text: 'روابط المواد'),
-                Tab(icon: Icon(Icons.shopping_bag_outlined), text: 'الطلبات'),
-                Tab(icon: Icon(Icons.forum_outlined), text: 'التعليقات'),
-                Tab(icon: Icon(Icons.chat_bubble_outline_rounded), text: 'تجربة'),
-              ],
+        child: Theme(
+          data: ErpTheme.apply(Theme.of(context)),
+          child: Scaffold(
+            backgroundColor: kSetBg,
+            appBar: accAppBar(
+              'الموظف الذكي للمبيعات',
+              icon: Icons.support_agent_rounded,
+              subtitle: 'يرد على زبائنك في فيسبوك وإنستغرام وواتساب حتى والحاسبة مطفأة',
             ),
+            body: Column(children: [
+              Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 820),
+                  child: Container(
+                    margin: const EdgeInsets.fromLTRB(12, 14, 12, 4),
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: kSetBorder),
+                    ),
+                    child: TabBar(
+                      isScrollable: true,
+                      tabAlignment: TabAlignment.start,
+                      dividerColor: Colors.transparent,
+                      indicatorSize: TabBarIndicatorSize.tab,
+                      indicator: BoxDecoration(color: kSetNavy, borderRadius: BorderRadius.circular(10)),
+                      labelColor: Colors.white,
+                      unselectedLabelColor: kSetMuted,
+                      labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                      unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                      tabs: const [
+                        _TabLabel(Icons.hub_rounded, 'ربط الصفحات'),
+                        _TabLabel(Icons.storefront_rounded, 'المحل'),
+                        _TabLabel(Icons.link_rounded, 'روابط المواد'),
+                        _TabLabel(Icons.shopping_bag_outlined, 'الطلبات'),
+                        _TabLabel(Icons.forum_outlined, 'التعليقات'),
+                        _TabLabel(Icons.chat_bubble_outline_rounded, 'تجربة'),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const Expanded(
+                child: TabBarView(children: [_ChannelsTab(), _SetupTab(), _LinksTab(), _OrdersTab(), _CommentsTab(), _TestTab()]),
+              ),
+            ]),
           ),
-          body: const TabBarView(children: [_SetupTab(), _ChannelsTab(), _LinksTab(), _OrdersTab(), _CommentsTab(), _TestTab()]),
         ),
       ),
     );
   }
 }
 
+class _TabLabel extends StatelessWidget {
+  const _TabLabel(this.icon, this.text);
+  final IconData icon;
+  final String text;
+  @override
+  Widget build(BuildContext context) => Tab(
+        height: 40,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 18),
+            const SizedBox(width: 6),
+            Text(text),
+          ]),
+        ),
+      );
+}
+
 // ═══════════════════════════ أدوات صغيرة ═══════════════════════════
 
-void _toast(BuildContext context, String msg, {bool error = false}) {
-  ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-    content: Text(msg),
-    backgroundColor: error ? Colors.red.shade700 : null,
-  ));
-}
+void _toast(BuildContext context, String msg, {bool error = false}) => setToast(context, msg, error: error);
 
 /// ينفّذ عملية خادم ويعرض نتيجتها أو خطأها. يعيد true عند النجاح.
 Future<bool> _run(BuildContext context, Future<Object?> Function() op, {String? ok}) async {
@@ -82,27 +130,37 @@ Future<bool> _run(BuildContext context, Future<Object?> Function() op, {String? 
   }
 }
 
-Widget _section(String title, List<Widget> children, {String? hint}) => Card(
-      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-          if (hint != null) ...[
-            const SizedBox(height: 4),
-            Text(hint, style: TextStyle(color: Colors.grey.shade700, fontSize: 12.5)),
-          ],
-          const SizedBox(height: 12),
-          ...children,
-        ]),
+/// صفحة تبويب: محتوى في الوسط بعرض مريح، كبقية شاشات الإعدادات.
+Widget _page(List<Widget> children) => Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820),
+        child: ListView(padding: const EdgeInsets.fromLTRB(12, 10, 12, 32), children: children),
       ),
     );
 
-InputDecoration _dec(String label, {String? hint}) =>
-    InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder(), isDense: true);
+/// بطاقة قسم بالشكل الموحّد (SetCard).
+Widget _section(
+  String title,
+  List<Widget> children, {
+  String? hint,
+  IconData icon = Icons.tune_rounded,
+  Color color = kSetNavy,
+  Widget? trailing,
+}) =>
+    SetCard(
+      title: title,
+      subtitle: hint,
+      icon: icon,
+      color: color,
+      trailing: trailing,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+    );
 
-// ═══════════════════════════ الإعداد ═══════════════════════════
+InputDecoration _dec(String label, {String? hint}) => InputDecoration(labelText: label, hintText: hint, isDense: true);
+
+// ═══════════════════════════ المحل ═══════════════════════════
 
 class _SetupTab extends StatefulWidget {
   const _SetupTab();
@@ -221,112 +279,144 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   Widget build(BuildContext context) {
     super.build(context);
     final s = _status;
-    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-      _section('الخادم', [
-        TextField(controller: _url, textDirection: TextDirection.ltr, decoration: _dec('رابط الخادم', hint: 'https://alnasser-sales-agent.xxx.workers.dev')),
-        const SizedBox(height: 8),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: _enabled,
-          onChanged: (v) => setState(() => _enabled = v),
-          title: const Text('مزامنة تلقائية كل 5 دقائق'),
-          subtitle: const Text('ترفع ما تغيّر من المواد والأسعار والروابط، وتسحب طلبات الزبائن (الجهاز الرئيسي فقط)'),
-        ),
-        if (_busy) const LinearProgressIndicator(),
-        if (_statusError.isNotEmpty) Text(_statusError, style: TextStyle(color: Colors.red.shade700)),
-        if (s != null) ...[
-          Text('المواد في الخادم: ${s['counts']?['products'] ?? 0} • الروابط: ${s['counts']?['links'] ?? 0} • '
-              'النماذج: ${s['ai']?['models'] ?? 0} • تنبيه تيليجرام: ${s['telegram'] == true ? 'نعم' : 'لا'}'),
-          const SizedBox(height: 6),
-          Row(children: [
-            Expanded(child: SelectableText('رابط Webhook لميتا: ${s['webhook'] ?? ''}', textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12))),
-            IconButton(
-              tooltip: 'نسخ',
-              icon: const Icon(Icons.copy_rounded, size: 18),
-              onPressed: () => Clipboard.setData(ClipboardData(text: '${s['webhook'] ?? ''}')),
-            ),
-          ]),
-        ],
-      ]),
-      _section('المحل كما يعرّفه الموظف', [
-        TextField(controller: _shop, decoration: _dec('اسم المحل')),
-        const SizedBox(height: 8),
-        TextField(controller: _address, decoration: _dec('العنوان')),
-        const SizedBox(height: 8),
-        TextField(controller: _hours, decoration: _dec('أوقات الدوام', hint: 'من 9 الصبح لـ 10 بالليل، الجمعة عطلة')),
-        const SizedBox(height: 8),
-        TextField(controller: _delivery, decoration: _dec('التوصيل', hint: 'توصيل لكل المحافظات، بغداد 5,000')),
-        const SizedBox(height: 8),
-        TextField(controller: _extra, maxLines: 3, decoration: _dec('معلومات إضافية', hint: 'الضمان، طرق الدفع، سياسة الإرجاع...')),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: _showQty,
-          onChanged: (v) => setState(() => _showQty = v),
-          title: const Text('إظهار الكمية الدقيقة للزبون'),
-          subtitle: const Text('مطفأ: يقول «متوفر» أو «كمية قليلة» فقط'),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: _paused,
-          onChanged: (v) => setState(() => _paused = v),
-          title: const Text('إيقاف الرد الآلي مؤقتاً'),
-        ),
-        const SizedBox(height: 8),
-        DropdownButtonFormField<String>(
-          value: _commentsMode,
-          decoration: _dec('الرد على تعليقات فيسبوك وإنستغرام'),
-          items: const [
-            DropdownMenuItem(value: 'off', child: Text('مطفأ')),
-            DropdownMenuItem(value: 'approve', child: Text('يكتب الرد وينتظر موافقتي (موصى به)')),
-            DropdownMenuItem(value: 'auto', child: Text('يرد وحده فوراً')),
+    final connected = s != null && _statusError.isEmpty;
+    return _page([
+      _section(
+        'الاتصال بالخادم',
+        [
+          if (_busy) const LinearProgressIndicator(),
+          if (_statusError.isNotEmpty) SetBanner(_statusError, kind: SetBannerKind.error),
+          if (s != null) ...[
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              SetStatusPill('المواد: ${s['counts']?['products'] ?? 0}', ok: true, icon: Icons.inventory_2_outlined),
+              SetStatusPill('الروابط: ${s['counts']?['links'] ?? 0}', ok: true, icon: Icons.link_rounded),
+              SetStatusPill('النماذج: ${s['ai']?['models'] ?? 0}', ok: (s['ai']?['models'] ?? 0) != 0, icon: Icons.auto_awesome_rounded),
+              SetStatusPill(s['telegram'] == true ? 'تيليجرام مفعّل' : 'تيليجرام غير مفعّل', ok: s['telegram'] == true, icon: Icons.notifications_active_outlined),
+            ]),
           ],
-          onChanged: (v) => setState(() => _commentsMode = v ?? 'off'),
+          const SizedBox(height: 6),
+          SetSwitch(
+            title: 'مزامنة تلقائية كل 5 دقائق',
+            subtitle: 'ترفع ما تغيّر من المواد والأسعار والروابط، وتسحب طلبات الزبائن (الجهاز الرئيسي فقط)',
+            icon: Icons.sync_rounded,
+            value: _enabled,
+            onChanged: (v) => setState(() => _enabled = v),
+          ),
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              title: const Text('خيارات متقدمة', style: TextStyle(fontSize: 13.5, color: kSetMuted, fontWeight: FontWeight.w600)),
+              children: [
+                TextField(
+                  controller: _url,
+                  textDirection: TextDirection.ltr,
+                  decoration: _dec('رابط الخادم', hint: SalesAgentService.defaultServerUrl),
+                ),
+                const SizedBox(height: 4),
+                const Text('مضبوط مسبقاً على خادم البرنامج. غيّره فقط إن كان لمحلك خادم خاص.',
+                    style: TextStyle(fontSize: 12, color: kSetMuted)),
+              ],
+            ),
+          ),
+        ],
+        icon: Icons.cloud_done_rounded,
+        color: connected ? kSetGreen : kSetNavy,
+        hint: connected ? 'متصل بالخادم' : null,
+      ),
+      _section(
+        'المحل كما يعرّفه الموظف',
+        [
+          TextField(controller: _shop, decoration: _dec('اسم المحل')),
+          const SizedBox(height: 10),
+          TextField(controller: _address, decoration: _dec('العنوان')),
+          const SizedBox(height: 10),
+          TextField(controller: _hours, decoration: _dec('أوقات الدوام', hint: 'من 9 الصبح لـ 10 بالليل، الجمعة عطلة')),
+          const SizedBox(height: 10),
+          TextField(controller: _delivery, decoration: _dec('التوصيل', hint: 'توصيل لكل المحافظات، بغداد 5,000')),
+          const SizedBox(height: 10),
+          TextField(controller: _extra, maxLines: 3, decoration: _dec('معلومات إضافية', hint: 'الضمان، طرق الدفع، سياسة الإرجاع...')),
+          const SizedBox(height: 6),
+          SetSwitch(
+            title: 'إظهار الكمية الدقيقة للزبون',
+            subtitle: 'مطفأ: يقول «متوفر» أو «كمية قليلة» فقط',
+            icon: Icons.inventory_2_outlined,
+            value: _showQty,
+            onChanged: (v) => setState(() => _showQty = v),
+          ),
+          SetSwitch(
+            title: 'إيقاف الرد الآلي مؤقتاً',
+            icon: Icons.pause_circle_outline_rounded,
+            color: kSetOrange,
+            value: _paused,
+            onChanged: (v) => setState(() => _paused = v),
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            initialValue: _commentsMode,
+            decoration: _dec('الرد على تعليقات فيسبوك وإنستغرام'),
+            items: const [
+              DropdownMenuItem(value: 'off', child: Text('مطفأ')),
+              DropdownMenuItem(value: 'approve', child: Text('يكتب الرد وينتظر موافقتي (موصى به)')),
+              DropdownMenuItem(value: 'auto', child: Text('يرد وحده فوراً')),
+            ],
+            onChanged: (v) => setState(() => _commentsMode = v ?? 'off'),
+          ),
+        ],
+        icon: Icons.storefront_rounded,
+        hint: 'الأسعار والتوفر تُقرأ من المواد مباشرة؛ هنا ما لا يوجد في المواد.',
+      ),
+      _section(
+        'تنبيهات تيليجرام',
+        [
+          TextField(controller: _tgToken, textDirection: TextDirection.ltr, obscureText: true, decoration: _dec('Bot Token (اتركه فارغاً لعدم التغيير)')),
+          const SizedBox(height: 10),
+          TextField(controller: _tgChat, textDirection: TextDirection.ltr, decoration: _dec('Chat ID')),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(onPressed: _useBackupBot, icon: const Icon(Icons.copy_all_rounded), label: const Text('استعمل بوت النسخ الاحتياطي')),
+          ),
+        ],
+        icon: Icons.telegram,
+        color: kSetBlue,
+        hint: 'يصلك تنبيه عند طلب جديد، أو حين يطلب الزبون موظفاً',
+      ),
+      SetPrimaryButton(
+        label: 'حفظ وإرسال للخادم',
+        icon: Icons.save_rounded,
+        busy: _busy,
+        onPressed: () async {
+          if (await _run(context, _saveAll)) await _refreshStatus();
+        },
+      ),
+      const SizedBox(height: 8),
+      Wrap(alignment: WrapAlignment.center, spacing: 10, runSpacing: 6, children: [
+        OutlinedButton.icon(
+          onPressed: () async {
+            await SalesAgentService.setServerUrl(_url.text);
+            if (!context.mounted) return;
+            if (await _run(context, () => SalesAgentService.syncNow())) await _refreshStatus();
+          },
+          icon: const Icon(Icons.sync_rounded),
+          label: const Text('مزامنة الآن'),
         ),
-      ], hint: 'الأسعار والتوفر تُقرأ من المواد مباشرة؛ هنا ما لا يوجد في المواد.'),
-      _section('تنبيهات تيليجرام (طلب جديد، زبون يطلب موظفاً)', [
-        TextField(controller: _tgToken, textDirection: TextDirection.ltr, obscureText: true, decoration: _dec('Bot Token (اتركه فارغاً لعدم التغيير)')),
-        const SizedBox(height: 8),
-        TextField(controller: _tgChat, textDirection: TextDirection.ltr, decoration: _dec('Chat ID')),
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton.icon(onPressed: _useBackupBot, icon: const Icon(Icons.copy_all_rounded), label: const Text('استعمل بوت النسخ الاحتياطي')),
+        TextButton.icon(
+          onPressed: () async {
+            await SalesAgentService.setServerUrl(_url.text);
+            if (!context.mounted) return;
+            if (await _run(context, () => SalesAgentService.syncNow(full: true))) await _refreshStatus();
+          },
+          icon: const Icon(Icons.restart_alt_rounded),
+          label: const Text('إعادة رفع كل المواد'),
         ),
       ]),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
-        child: Wrap(spacing: 10, runSpacing: 10, children: [
-          FilledButton.icon(
-            onPressed: () async {
-              if (await _run(context, _saveAll)) await _refreshStatus();
-            },
-            icon: const Icon(Icons.save_rounded),
-            label: const Text('حفظ وإرسال للخادم'),
-          ),
-          OutlinedButton.icon(
-            onPressed: () async {
-              await SalesAgentService.setServerUrl(_url.text);
-              if (!context.mounted) return;
-              if (await _run(context, () => SalesAgentService.syncNow())) await _refreshStatus();
-            },
-            icon: const Icon(Icons.sync_rounded),
-            label: const Text('مزامنة الآن'),
-          ),
-          TextButton.icon(
-            onPressed: () async {
-              await SalesAgentService.setServerUrl(_url.text);
-              if (!context.mounted) return;
-              if (await _run(context, () => SalesAgentService.syncNow(full: true))) await _refreshStatus();
-            },
-            icon: const Icon(Icons.restart_alt_rounded),
-            label: const Text('إعادة رفع كل المواد'),
-          ),
-        ]),
-      ),
     ]);
   }
 }
 
-// ═══════════════════════════ القنوات ═══════════════════════════
+
+// ═══════════════════════════ ربط الصفحات ═══════════════════════════
 
 class _ChannelsTab extends StatefulWidget {
   const _ChannelsTab();
@@ -334,7 +424,275 @@ class _ChannelsTab extends StatefulWidget {
   State<_ChannelsTab> createState() => _ChannelsTabState();
 }
 
-class _ChannelsTabState extends State<_ChannelsTab> {
+class _ChannelsTabState extends State<_ChannelsTab> with AutomaticKeepAliveClientMixin {
+  List<Map<String, dynamic>> _channels = const [];
+  bool _fbLogin = false; // الخادم يدعم «تسجيل الدخول بفيسبوك»
+  bool _loaded = false;
+  String _error = '';
+  bool _busy = false;
+  Timer? _poll;
+  bool _waiting = false;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _reload() async {
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        final s = await c.status();
+        _channels = [for (final x in (s['channels'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
+        _fbLogin = s['fbLogin'] == true;
+      } finally {
+        c.close();
+      }
+      _error = '';
+    } catch (e) {
+      _error = '$e';
+    }
+    _loaded = true;
+    if (mounted) setState(() {});
+  }
+
+  /// الربط بضغطة زر: يفتح نافذة فيسبوك في المتصفح، ثم ننتظر القناة الجديدة وحدنا.
+  Future<void> _startFacebookLogin() async {
+    final before = _channels.length;
+    setState(() => _busy = true);
+    final ok = await _run(context, () async {
+      final c = await SalesAgentService.client();
+      try {
+        final url = await c.startFacebookLogin();
+        if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {
+          throw SalesAgentException('تعذّر فتح المتصفح. افتح المتصفح يدوياً وأعد المحاولة');
+        }
+      } finally {
+        c.close();
+      }
+      return 'أكمل في المتصفح: سجّل الدخول، وافق، واختر صفحة المحل';
+    });
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (!ok) return;
+    _poll?.cancel();
+    setState(() => _waiting = true);
+    var ticks = 0;
+    // نتحقق كل 5 ثوانٍ لمدة 5 دقائق (زر «تحقق الآن» متاح دائماً)
+    _poll = Timer.periodic(const Duration(seconds: 5), (t) async {
+      ticks++;
+      await _reload();
+      if (!mounted) return t.cancel();
+      if (_channels.length > before || ticks >= 60) {
+        t.cancel();
+        setState(() => _waiting = false);
+        if (_channels.length > before) _toast(context, 'تم الربط: الموظف يرد الآن على زبائنك');
+      }
+    });
+  }
+
+  Future<void> _unlink(Map<String, dynamic> ch) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('فك الربط؟'),
+        content: Text('سيتوقف الموظف عن الرد على «${ch['label'] ?? ch['platform']}».'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kSetRed),
+            onPressed: () => Navigator.pop(d, true),
+            child: const Text('فك الربط'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    final ok = await _run(context, () async {
+      final c = await SalesAgentService.client();
+      try {
+        await c.deleteChannel('${ch['platform']}', '${ch['external_id']}');
+      } finally {
+        c.close();
+      }
+      return 'فُك الربط';
+    });
+    if (ok) await _reload();
+  }
+
+  Future<void> _open(Widget page) async {
+    await Navigator.push(context, accRoute(page));
+    await _reload();
+  }
+
+  Widget _hero(Set<String> linked) {
+    final any = linked.isNotEmpty;
+    return SetHero(
+      icon: any ? Icons.check_circle_rounded : Icons.link_rounded,
+      color: any ? kSetGreen : kSetNavy,
+      title: any ? 'الموظف يرد على زبائنك' : 'لم تُربط أي صفحة بعد',
+      text: any
+          ? 'القنوات المربوطة أدناه، ويمكنك إضافة غيرها في أي وقت.'
+          : 'اربط صفحة فيسبوك وحساب إنستغرام بضغطة زر، ويبدأ الموظف بالرد فوراً.',
+      status: Wrap(spacing: 6, runSpacing: 6, children: [
+        SetStatusPill('فيسبوك', ok: linked.contains('facebook'), icon: Icons.facebook_rounded),
+        SetStatusPill('إنستغرام', ok: linked.contains('instagram'), icon: Icons.camera_alt_rounded),
+        SetStatusPill('واتساب', ok: linked.contains('whatsapp'), icon: Icons.chat_rounded),
+      ]),
+    );
+  }
+
+  Widget _easyCard(Set<String> linked) {
+    if (!_fbLogin) {
+      final owner = OwnerAccess.enabled;
+      return _section(
+        'اربط فيسبوك وإنستغرام بضغطة زر',
+        [
+          SetBanner(
+            owner
+                ? 'الزر يظهر هنا بعد أن تُدخل مفاتيح تطبيق ميتا في شاشة «الخادم». خطوة واحدة تفعلها مرة واحدة، فتعمل لكل المحلات.'
+                : 'زر الربط لم يُفعَّل بعد. يفعّله صاحب البرنامج مرة واحدة، ثم يظهر هنا وحده.',
+            kind: SetBannerKind.warn,
+          ),
+          const SizedBox(height: 12),
+          if (owner) ...[
+            SetPrimaryButton(
+              label: 'فتح شاشة «الخادم»',
+              icon: Icons.dns_rounded,
+              onPressed: () => _open(const AgentServerScreen()),
+            ),
+            const SizedBox(height: 6),
+          ],
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh_rounded), label: const Text('تحقق مرة أخرى')),
+          ),
+        ],
+        icon: Icons.facebook_rounded,
+        color: _fbBlue,
+      );
+    }
+    return _section(
+      'اربط فيسبوك وإنستغرام بضغطة زر',
+      [
+        const SetSteps([
+          'اضغط الزر: تفتح نافذة فيسبوك الرسمية في المتصفح.',
+          'سجّل دخولك، اضغط «متابعة»، واختر صفحة المحل.',
+          'ارجع إلى البرنامج: يظهر الربط هنا وحده خلال ثوانٍ.',
+        ], color: _fbBlue),
+        const SizedBox(height: 6),
+        SetPrimaryButton(
+          label: linked.contains('facebook') ? 'ربط صفحة أخرى أو إعادة الربط' : 'اربط فيسبوك وإنستغرام',
+          icon: Icons.facebook_rounded,
+          color: _fbBlue,
+          busy: _busy,
+          onPressed: _startFacebookLogin,
+        ),
+        if (_waiting) ...[
+          const SizedBox(height: 12),
+          Row(children: [
+            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 10),
+            const Expanded(child: Text('ننتظر إكمال الربط في المتصفح…', style: TextStyle(color: kSetMuted))),
+            TextButton(onPressed: _reload, child: const Text('تحقق الآن')),
+          ]),
+        ],
+        const SizedBox(height: 12),
+        const SetBanner(
+          'تحتاج صفحة فيسبوك للمحل (الحساب الشخصي لا يكفي). ولإنستغرام: حساب احترافي مربوط بالصفحة. '
+          'نطلب الرد على الرسائل والتعليقات فقط، ولا ننشر شيئاً باسمك.',
+        ),
+        if (linked.contains('facebook') && !linked.contains('instagram')) ...[
+          const SizedBox(height: 8),
+          const SetBanner(
+            'إنستغرام غير مربوط: حوّله لحساب احترافي، واربطه بالصفحة من مركز الحسابات، ثم اضغط الزر من جديد.',
+            kind: SetBannerKind.warn,
+          ),
+        ],
+      ],
+      icon: Icons.facebook_rounded,
+      color: _fbBlue,
+      hint: 'دقيقتان، بلا أرقام ولا توكنات',
+    );
+  }
+
+  Widget _channelRow(Map<String, dynamic> ch) {
+    final p = '${ch['platform']}';
+    final (IconData ic, Color c, String name) = switch (p) {
+      'whatsapp' => (Icons.chat_rounded, const Color(0xFF16A34A), 'واتساب'),
+      'instagram' => (Icons.camera_alt_rounded, const Color(0xFFC13584), 'إنستغرام'),
+      _ => (Icons.facebook_rounded, _fbBlue, 'فيسبوك'),
+    };
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(color: c.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(11)),
+        child: Icon(ic, size: 20, color: c),
+      ),
+      title: Text('${ch['label'] ?? name}', style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
+      subtitle: Text(name, style: const TextStyle(fontSize: 12.5, color: kSetMuted)),
+      trailing: IconButton(
+        tooltip: 'فك الربط',
+        icon: const Icon(Icons.link_off_rounded, color: kSetMuted),
+        onPressed: () => _unlink(ch),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    if (!_loaded) return const Center(child: CircularProgressIndicator());
+    final linked = {for (final ch in _channels) '${ch['platform']}'};
+    return RefreshIndicator(
+      onRefresh: _reload,
+      child: _page([
+        if (_error.isNotEmpty) ...[
+          SetBanner('تعذّر الوصول إلى الخادم: $_error', kind: SetBannerKind.error),
+          const SizedBox(height: 12),
+        ],
+        _hero(linked),
+        _easyCard(linked),
+        if (_channels.isNotEmpty)
+          _section('القنوات المربوطة (${_channels.length})', [for (final ch in _channels) _channelRow(ch)], icon: Icons.hub_rounded, color: kSetGreen),
+        SetCard(
+          title: 'واتساب وطرق أخرى',
+          icon: Icons.more_horiz_rounded,
+          color: kSetMuted,
+          child: SetActionRow(
+            icon: Icons.chat_rounded,
+            color: const Color(0xFF16A34A),
+            title: 'ربط واتساب، أو ربط يدوي',
+            subtitle: 'واتساب لا يدخل في زر فيسبوك: يحتاج رقم WhatsApp Business وتوكن. وفيه أيضاً ربط فيسبوك يدوياً بتطبيق ميتا خاص بالمحل',
+            onTap: () => _open(const _ManualLinkScreen()),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+// ═══════════════════════════ الربط اليدوي ═══════════════════════════
+
+class _ManualLinkScreen extends StatefulWidget {
+  const _ManualLinkScreen();
+  @override
+  State<_ManualLinkScreen> createState() => _ManualLinkScreenState();
+}
+
+class _ManualLinkScreenState extends State<_ManualLinkScreen> {
   static const _platforms = {
     'whatsapp': 'واتساب (Cloud API)',
     'facebook': 'فيسبوك (صفحة)',
@@ -346,10 +704,8 @@ class _ChannelsTabState extends State<_ChannelsTab> {
   final _token = TextEditingController();
   final _pin = TextEditingController();
   Map<String, dynamic>? _metaApp;
-  List<Map<String, dynamic>> _channels = const [];
   Map<String, dynamic>? _report; // آخر نتيجة ربط: الخطوات والتحذيرات والاختيارات
   bool _busy = false;
-  bool _fbLogin = false; // الخادم يدعم «تسجيل الدخول بفيسبوك» (الطريقة الثالثة)
 
   @override
   void initState() {
@@ -359,7 +715,6 @@ class _ChannelsTabState extends State<_ChannelsTab> {
 
   @override
   void dispose() {
-    _poll?.cancel();
     for (final c in [_appId, _appSecret, _token, _pin]) {
       c.dispose();
     }
@@ -369,12 +724,13 @@ class _ChannelsTabState extends State<_ChannelsTab> {
   Future<void> _reload() async {
     try {
       final c = await SalesAgentService.client();
-      final s = await c.status();
-      c.close();
-      _channels = [for (final x in (s['channels'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
-      _metaApp = s['metaApp'] == null ? null : Map<String, dynamic>.from(s['metaApp'] as Map);
-      _fbLogin = s['fbLogin'] == true;
-      if (_metaApp != null && _appId.text.isEmpty) _appId.text = '${_metaApp!['appId']}';
+      try {
+        final s = await c.status();
+        _metaApp = s['metaApp'] == null ? null : Map<String, dynamic>.from(s['metaApp'] as Map);
+        if (_metaApp != null && _appId.text.isEmpty) _appId.text = '${_metaApp!['appId']}';
+      } finally {
+        c.close();
+      }
     } catch (_) {}
     if (mounted) setState(() {});
   }
@@ -407,11 +763,11 @@ class _ChannelsTabState extends State<_ChannelsTab> {
   Widget _copyRow(String label, String value) => ListTile(
         contentPadding: EdgeInsets.zero,
         dense: true,
-        title: Text(label),
+        title: Text(label, style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
         subtitle: SelectableText(value, textDirection: TextDirection.ltr),
         trailing: IconButton(
           tooltip: 'نسخ',
-          icon: const Icon(Icons.copy_rounded),
+          icon: const Icon(Icons.copy_rounded, size: 19),
           onPressed: () {
             Clipboard.setData(ClipboardData(text: value));
             _toast(context, 'نُسخ');
@@ -427,24 +783,19 @@ class _ChannelsTabState extends State<_ChannelsTab> {
     final choices = [for (final x in (r['choices'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const SizedBox(height: 12),
-      for (final s in steps)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          leading: Icon(s['ok'] == true ? Icons.check_circle_rounded : Icons.cancel_rounded,
-              color: s['ok'] == true ? Colors.green.shade700 : Colors.red.shade700),
-          title: Text('${s['title']}'),
-          subtitle: s['fix'] == null ? null : Text('الحل: ${s['fix']}'),
+      for (final s in steps) ...[
+        SetBanner(
+          s['fix'] == null ? '${s['title']}' : '${s['title']}\nالحل: ${s['fix']}',
+          kind: s['ok'] == true ? SetBannerKind.ok : SetBannerKind.error,
         ),
-      for (final w in warnings)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          leading: Icon(Icons.warning_amber_rounded, color: Colors.orange.shade800),
-          title: Text(w),
-        ),
+        const SizedBox(height: 6),
+      ],
+      for (final w in warnings) ...[
+        SetBanner(w, kind: SetBannerKind.warn),
+        const SizedBox(height: 6),
+      ],
       if (choices.isNotEmpty) ...[
-        const Text('التوكن يصل إلى أكثر من واحد، اختر:'),
+        const Text('التوكن يصل إلى أكثر من واحد، اختر:', style: TextStyle(fontWeight: FontWeight.w700)),
         for (final ch in choices)
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -457,239 +808,105 @@ class _ChannelsTabState extends State<_ChannelsTab> {
     ]);
   }
 
-  // ───────── الربط بضغطة زر: يفتح المتصفح، ثم ننتظر القناة الجديدة وحدنا ─────────
-
-  Timer? _poll;
-  bool _waiting = false;
-
-  Future<void> _startFacebookLogin() async {
-    final before = _channels.length;
-    final ok = await _run(context, () async {
-      final c = await SalesAgentService.client();
-      try {
-        final url = await c.startFacebookLogin();
-        if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {
-          throw SalesAgentException('تعذّر فتح المتصفح. افتح المتصفح يدوياً وأعد المحاولة');
-        }
-      } finally {
-        c.close();
-      }
-      return 'أكمل في المتصفح: سجّل الدخول، وافق، واختر صفحة المحل';
-    });
-    if (!ok || !mounted) return;
-    _poll?.cancel();
-    setState(() => _waiting = true);
-    var ticks = 0;
-    // نتحقق كل 5 ثوانٍ لمدة 5 دقائق (مدة رابط الربط 15 دقيقة، وزر «تحقق الآن» متاح دائماً)
-    _poll = Timer.periodic(const Duration(seconds: 5), (t) async {
-      ticks++;
-      await _reload();
-      if (!mounted) return t.cancel();
-      if (_channels.length > before || ticks >= 60) {
-        t.cancel();
-        setState(() => _waiting = false);
-        if (_channels.length > before) _toast(context, 'تم الربط: الموظف يرد الآن على زبائنك');
-      }
-    });
-  }
-
-  Widget _easyCard() {
-    final linked = {for (final ch in _channels) '${ch['platform']}'};
-    Widget check(bool ok, String text) => Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Row(children: [
-            Icon(ok ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                size: 20, color: ok ? Colors.green.shade700 : Colors.grey.shade500),
-            const SizedBox(width: 8),
-            Expanded(child: Text(text)),
-          ]),
-        );
-    if (!_fbLogin) {
-      return _section('اربط صفحتك بضغطة زر', [
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: Colors.orange.shade50, borderRadius: BorderRadius.circular(12)),
-          child: const Text(
-            'الربط بضغطة زر غير مفعّل بعد على الخادم. سيظهر الزر هنا وحده حين يفعّله صاحب البرنامج، '
-            'وحتى ذلك الحين يمكنك استعمال الطريقة اليدوية أدناه.',
-            style: TextStyle(height: 1.6),
-          ),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh_rounded), label: const Text('تحقق مرة أخرى')),
-      ]);
-    }
-    return _section('اربط فيسبوك وإنستغرام في دقيقتين', [
-      const Text('قبل أن تبدأ تأكد من:', style: TextStyle(fontWeight: FontWeight.w600)),
-      const SizedBox(height: 6),
-      for (final t in const [
-        'لديك صفحة فيسبوك للمحل (لا يكفي الحساب الشخصي)',
-        'حساب إنستغرام «احترافي» مربوط بالصفحة، إن أردت إنستغرام',
-      ])
-        Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Row(children: [
-            Icon(Icons.info_outline_rounded, size: 20, color: Colors.blue.shade700),
-            const SizedBox(width: 8),
-            Expanded(child: Text(t)),
-          ]),
-        ),
-      const SizedBox(height: 8),
-      SizedBox(
-        height: 52,
-        child: FilledButton.icon(
-          style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1877F2), textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-          onPressed: _busy ? null : _startFacebookLogin,
-          icon: const Icon(Icons.facebook_rounded),
-          label: const Text('اربط فيسبوك وإنستغرام'),
-        ),
-      ),
-      const SizedBox(height: 6),
-      Text('تفتح نافذة فيسبوك الرسمية: سجّل دخولك، اضغط «متابعة»، واختر صفحة المحل. نطلب الرد على الرسائل والتعليقات فقط، ولا ننشر شيئاً.',
-          style: TextStyle(color: Colors.grey.shade700, fontSize: 12.5, height: 1.5)),
-      if (_waiting) ...[
-        const SizedBox(height: 10),
-        Row(children: [
-          const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-          const SizedBox(width: 10),
-          const Expanded(child: Text('ننتظر إكمال الربط في المتصفح…')),
-          TextButton(onPressed: _reload, child: const Text('تحقق الآن')),
-        ]),
-      ],
-      if (linked.contains('facebook') || linked.contains('instagram')) ...[
-        const Divider(height: 24),
-        check(linked.contains('facebook'), linked.contains('facebook') ? 'رسائل فيسبوك (ماسنجر) شغّالة' : 'فيسبوك غير مربوط'),
-        check(linked.contains('instagram'), linked.contains('instagram') ? 'رسائل إنستغرام شغّالة' : 'إنستغرام غير مربوط بعد'),
-        if (!linked.contains('instagram'))
-          Text('لإضافة إنستغرام: حوّله لحساب احترافي واربطه بالصفحة من مركز الحسابات، ثم اضغط زر الربط من جديد.',
-              style: TextStyle(color: Colors.grey.shade700, fontSize: 12.5)),
-      ],
-    ]);
-  }
-
   @override
   Widget build(BuildContext context) {
     final app = _metaApp;
-    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-      _easyCard(),
-      _section('القنوات المربوطة', [
-        if (_channels.isEmpty) const Text('لا توجد قنوات بعد'),
-        for (final ch in _channels)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(switch ('${ch['platform']}') {
-              'whatsapp' => Icons.chat_rounded,
-              'instagram' => Icons.camera_alt_rounded,
-              _ => Icons.facebook_rounded,
-            }),
-            title: Text('${ch['label'] ?? ch['platform']}'),
-            subtitle: Text('${ch['external_id']}', textDirection: TextDirection.ltr),
-            trailing: IconButton(
-              tooltip: 'فك الربط',
-              icon: const Icon(Icons.link_off_rounded),
-              onPressed: () async {
-                final ok = await _run(context, () async {
-                  final c = await SalesAgentService.client();
-                  try {
-                    await c.deleteChannel('${ch['platform']}', '${ch['external_id']}');
-                  } finally {
-                    c.close();
-                  }
-                  return 'فُك الربط';
-                });
-                if (ok) await _reload();
-              },
-            ),
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: SettingsScaffold(
+        title: 'واتساب والربط اليدوي',
+        icon: Icons.build_circle_outlined,
+        subtitle: 'لواتساب، أو لمن عنده تطبيق ميتا خاص بمحله',
+        children: [
+          const SetBanner(
+            'لفيسبوك وإنستغرام استعمل زر «اربط فيسبوك وإنستغرام» في الشاشة السابقة، فهو أسهل ولا يحتاج شيئاً من هنا.',
           ),
-      ]),
-      Card(
-        margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        clipBehavior: Clip.antiAlias,
-        child: ExpansionTile(
-          key: ValueKey(_fbLogin),
-          initiallyExpanded: !_fbLogin,
-          leading: const Icon(Icons.build_circle_outlined),
-          title: const Text('الطريقة اليدوية (واتساب، أو تطبيق ميتا خاص بالمحل)', style: TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: const Text('للمتقدمين فقط: تحتاج App ID وتوكن', style: TextStyle(fontSize: 12.5)),
-          childrenPadding: const EdgeInsets.only(bottom: 12),
-          children: [
-      _section('1) تطبيق ميتا الخاص بالمحل', [
-        TextField(controller: _appId, textDirection: TextDirection.ltr, decoration: _dec('App ID')),
-        const SizedBox(height: 8),
-        TextField(
-            controller: _appSecret,
-            textDirection: TextDirection.ltr,
-            obscureText: true,
-            decoration: _dec('App Secret', hint: app == null ? null : 'محفوظ. اتركه فارغاً لعدم التغيير')),
-        const SizedBox(height: 10),
-        FilledButton.icon(
-          onPressed: () async {
-            if (_appSecret.text.trim().isEmpty && app != null) return;
-            final ok = await _run(context, () async {
-              final c = await SalesAgentService.client();
-              try {
-                await c.putMetaApp(_appId.text.trim(), _appSecret.text.trim());
-              } finally {
-                c.close();
-              }
-              return 'حُفظ التطبيق وتحققت منه ميتا';
-            });
-            if (ok) {
-              _appSecret.clear();
-              await _reload();
-            }
-          },
-          icon: const Icon(Icons.verified_rounded),
-          label: const Text('تحقق واحفظ'),
-        ),
-        if (app != null) ...[
-          const SizedBox(height: 8),
-          Text('التطبيق: ${app['name'] ?? app['appId']}', style: const TextStyle(fontWeight: FontWeight.w600)),
-          _copyRow('رابط الويب هوك (Callback URL)', '${app['webhook']}'),
-          _copyRow('رمز التحقق (Verify token)', '${app['verifyToken']}'),
+          const SizedBox(height: 14),
+          _section(
+            'ربط قناة بتوكن',
+            [
+              DropdownButtonFormField<String>(
+                initialValue: _platform,
+                decoration: _dec('المنصة'),
+                items: [for (final e in _platforms.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                onChanged: (v) => setState(() {
+                  _platform = v ?? 'whatsapp';
+                  _report = null;
+                }),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                  controller: _token,
+                  textDirection: TextDirection.ltr,
+                  obscureText: true,
+                  decoration: _dec('توكن مستخدم النظام (System User Token)')),
+              if (_platform == 'whatsapp') ...[
+                const SizedBox(height: 10),
+                TextField(
+                    controller: _pin,
+                    textDirection: TextDirection.ltr,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    obscureText: true,
+                    decoration: _dec('رمز PIN من 6 أرقام (يُطلب فقط إن لم يكن الرقم مفعّلاً)')),
+              ],
+              const SizedBox(height: 10),
+              SetPrimaryButton(
+                label: 'افحص واربط',
+                icon: Icons.add_link_rounded,
+                busy: _busy,
+                onPressed: () => _connect(),
+              ),
+              _reportView(),
+            ],
+            icon: Icons.add_link_rounded,
+            hint: 'الصق التوكن فقط: البرنامج يجد الرقم أو الصفحة بنفسه ويخبرك بالخطوة الناقصة. التوكن يُرسل مشفّراً ولا يُحفظ في هذا الجهاز.',
+          ),
+          _section(
+            'تطبيق ميتا خاص بالمحل (للمتقدمين)',
+            [
+              TextField(controller: _appId, textDirection: TextDirection.ltr, decoration: _dec('App ID')),
+              const SizedBox(height: 10),
+              TextField(
+                  controller: _appSecret,
+                  textDirection: TextDirection.ltr,
+                  obscureText: true,
+                  decoration: _dec('App Secret', hint: app == null ? null : 'محفوظ. اتركه فارغاً لعدم التغيير')),
+              const SizedBox(height: 10),
+              SetPrimaryButton(
+                label: 'تحقق واحفظ',
+                icon: Icons.verified_rounded,
+                onPressed: () async {
+                  if (_appSecret.text.trim().isEmpty && app != null) return;
+                  final ok = await _run(context, () async {
+                    final c = await SalesAgentService.client();
+                    try {
+                      await c.putMetaApp(_appId.text.trim(), _appSecret.text.trim());
+                    } finally {
+                      c.close();
+                    }
+                    return 'حُفظ التطبيق وتحققت منه ميتا';
+                  });
+                  if (ok) {
+                    _appSecret.clear();
+                    await _reload();
+                  }
+                },
+              ),
+              if (app != null) ...[
+                const SizedBox(height: 10),
+                Text('التطبيق: ${app['name'] ?? app['appId']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                _copyRow('رابط الويب هوك (Callback URL)', '${app['webhook']}'),
+                _copyRow('رمز التحقق (Verify token)', '${app['verifyToken']}'),
+              ],
+            ],
+            icon: Icons.apps_rounded,
+            color: kSetMuted,
+            hint: 'لا تحتاجه إن كان زر فيسبوك يعمل. هو لمن يريد تطبيق ميتا باسم محله هو.',
+          ),
         ],
-      ], hint: 'مرة واحدة: أنشئ تطبيقاً في developers.facebook.com والصق رقمه وسرّه. بعدها الصق الرابط والرمز أدناه في إعداد Webhooks داخل التطبيق.'),
-      _section('2) ربط قناة', [
-        DropdownButtonFormField<String>(
-          initialValue: _platform,
-          decoration: _dec('المنصة'),
-          items: [for (final e in _platforms.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
-          onChanged: (v) => setState(() {
-            _platform = v ?? 'whatsapp';
-            _report = null;
-          }),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-            controller: _token,
-            textDirection: TextDirection.ltr,
-            obscureText: true,
-            decoration: _dec('توكن مستخدم النظام (System User Token)')),
-        if (_platform == 'whatsapp') ...[
-          const SizedBox(height: 8),
-          TextField(
-              controller: _pin,
-              textDirection: TextDirection.ltr,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              obscureText: true,
-              decoration: _dec('رمز PIN من 6 أرقام (يُطلب فقط إن لم يكن الرقم مفعّلاً)')),
-        ],
-        const SizedBox(height: 10),
-        FilledButton.icon(
-          onPressed: _busy ? null : () => _connect(),
-          icon: _busy
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.add_link_rounded),
-          label: const Text('افحص واربط'),
-        ),
-        _reportView(),
-      ], hint: 'الصق التوكن فقط: البرنامج يجد الرقم أو الصفحة بنفسه، يفعّله، ويخبرك بالخطوة الناقصة إن وُجدت. التوكن يُرسل مشفّراً ولا يُحفظ في هذا الجهاز.'),
-          ],
-        ),
       ),
-    ]);
+    );
   }
 }
 
@@ -737,7 +954,7 @@ class _LinksTabState extends State<_LinksTab> {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+    return _page([
       _section('ربط فيديو أو منشور بمادة', [
         TextField(controller: _search, onChanged: _find, decoration: _dec('ابحث عن المادة', hint: 'اسم المادة')),
         for (final m in _matches)
@@ -773,18 +990,19 @@ class _LinksTabState extends State<_LinksTab> {
                 },
           icon: const Icon(Icons.add_link_rounded),
           label: const Text('ربط بالمادة'),
+          style: FilledButton.styleFrom(backgroundColor: kSetNavy, minimumSize: const Size(0, 46)),
         ),
-      ], hint: 'عندما يرسل الزبون هذا الرابط يعرف الموظف المادة فوراً وبلا تكلفة ذكاء.'),
+      ], icon: Icons.add_link_rounded, hint: 'عندما يرسل الزبون هذا الرابط يعرف الموظف المادة فوراً وبلا تكلفة ذكاء.'),
       _section('الروابط (${_links.length})', [
-        if (_links.isEmpty) const Text('لا توجد روابط بعد'),
+        if (_links.isEmpty) const Text('لا توجد روابط بعد', style: TextStyle(color: kSetMuted)),
         for (final l in _links)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text('${l['product_name'] ?? 'مادة محذوفة'}'),
+            title: Text('${l['product_name'] ?? 'مادة محذوفة'}', style: const TextStyle(fontWeight: FontWeight.w700, color: kSetText)),
             subtitle: Text('${linkPlatform('${l['link_key']}')} • ${l['url']}', textDirection: TextDirection.ltr, maxLines: 1, overflow: TextOverflow.ellipsis),
             trailing: IconButton(
               tooltip: 'حذف',
-              icon: const Icon(Icons.delete_outline_rounded),
+              icon: const Icon(Icons.delete_outline_rounded, color: kSetRed),
               onPressed: () async {
                 final db = await DatabaseService().database;
                 await SalesAgentStore.removeLink(db, (l['id'] as num).toInt());
@@ -792,7 +1010,7 @@ class _LinksTabState extends State<_LinksTab> {
               },
             ),
           ),
-      ]),
+      ], icon: Icons.link_rounded, color: kSetGreen),
     ]);
   }
 }
@@ -832,17 +1050,19 @@ class _OrdersTabState extends State<_OrdersTab> {
         }
         await _reload();
       },
-      child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-        SwitchListTile(
+      child: _page([
+        const SetBanner('الطلب مسودة: لا فاتورة ولا خصم مخزون حتى تُنشئ الفاتورة بنفسك.'),
+        const SizedBox(height: 8),
+        SetSwitch(
+          title: 'عرض المنتهية أيضاً',
+          icon: Icons.history_rounded,
           value: _all,
           onChanged: (v) {
             _all = v;
             _reload();
           },
-          title: const Text('عرض المنتهية أيضاً'),
-          subtitle: const Text('الطلب مسودة: لا فاتورة ولا خصم مخزون حتى تُنشئ الفاتورة بنفسك'),
         ),
-        if (_orders.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('لا توجد طلبات — اسحب للتحديث'))),
+        if (_orders.isEmpty) const _Empty(Icons.shopping_bag_outlined, 'لا توجد طلبات بعد', 'اسحب للأسفل للتحديث'),
         for (final o in _orders) _orderCard(o),
       ]),
     );
@@ -859,7 +1079,7 @@ class _OrdersTabState extends State<_OrdersTab> {
       'المجموع التقريبي: ${total.toStringAsFixed(0)}',
       if ('${o['note'] ?? ''}'.isNotEmpty) 'ملاحظة: ${o['note']}',
     ].join('\n');
-    return _section('طلب #${o['id']} • ${o['customer_name'] ?? ''}', [
+    return _section('طلب #${o['id']} • ${o['customer_name'] ?? ''}', icon: Icons.receipt_long_rounded, color: kSetGreen, [
       SelectableText(text),
       const SizedBox(height: 8),
       Wrap(spacing: 8, children: [
@@ -958,19 +1178,20 @@ class _CommentsTabState extends State<_CommentsTab> {
   Widget build(BuildContext context) {
     return RefreshIndicator(
       onRefresh: _reload,
-      child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-        SwitchListTile(
+      child: _page([
+        SetSwitch(
+          title: 'ما ينتظر موافقتي فقط',
+          subtitle: 'الرسالة الخاصة مرة واحدة لكل تعليق، وتسمح بها ميتا خلال 7 أيام فقط',
+          icon: Icons.filter_list_rounded,
           value: _pendingOnly,
           onChanged: (v) {
             _pendingOnly = v;
             _reload();
           },
-          title: const Text('ما ينتظر موافقتي فقط'),
-          subtitle: const Text('الرسالة الخاصة مرة واحدة لكل تعليق، وتسمح بها ميتا خلال 7 أيام فقط'),
         ),
-        if (_error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_error, style: TextStyle(color: Colors.red.shade700))),
+        if (_error.isNotEmpty) SetBanner(_error, kind: SetBannerKind.error),
         if (_items.isEmpty && _error.isEmpty)
-          const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('لا توجد تعليقات — اسحب للتحديث، وفعّل الميزة من «الإعداد»'))),
+          const _Empty(Icons.forum_outlined, 'لا توجد تعليقات', 'فعّل الرد على التعليقات من تبويب «المحل»، ثم اسحب للتحديث'),
         for (final m in _items) _card(context, m),
       ]),
     );
@@ -983,7 +1204,7 @@ class _CommentsTabState extends State<_CommentsTab> {
     final canSend = m['status'] == 'pending' || m['status'] == 'failed';
     return _section('${platform == 'instagram' ? 'إنستغرام' : 'فيسبوك'} • ${m['from_name'] ?? 'زبون'} • ${_statusText[m['status']] ?? m['status']}', [
       SelectableText('«${m['text'] ?? ''}»'),
-      if ('${m['note'] ?? ''}'.isNotEmpty) Text('${m['note']}', style: TextStyle(color: Colors.orange.shade800, fontSize: 12)),
+      if ('${m['note'] ?? ''}'.isNotEmpty) Text('${m['note']}', style: const TextStyle(color: kSetOrange, fontSize: 12)),
       const SizedBox(height: 8),
       TextField(controller: pub, enabled: canSend, maxLines: 2, decoration: _dec('الرد العلني تحت المنشور (يراه الجميع)')),
       const SizedBox(height: 8),
@@ -1074,9 +1295,9 @@ class _TestTabState extends State<_TestTab> {
   Widget build(BuildContext context) {
     return Column(children: [
       Expanded(
-        child: ListView(padding: const EdgeInsets.all(12), children: [
-          Text('اكتب كأنك زبون. المحادثة تمر بالخادم والنموذج والمواد نفسها، بلا فيسبوك ولا واتساب.',
-              style: TextStyle(color: Colors.grey.shade700)),
+        child: _page([
+          const SetBanner('اكتب كأنك زبون. المحادثة تمر بالخادم والنموذج والمواد نفسها، بلا فيسبوك ولا واتساب.'),
+          const SizedBox(height: 8),
           for (final (mine, msg) in _log)
             Align(
               alignment: mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
@@ -1085,8 +1306,9 @@ class _TestTabState extends State<_TestTab> {
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 constraints: const BoxConstraints(maxWidth: 520),
                 decoration: BoxDecoration(
-                  color: mine ? const Color(0xFFEDE9FE) : Colors.grey.shade100,
+                  color: mine ? kSetNavy.withValues(alpha: 0.09) : Colors.white,
                   borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: mine ? kSetNavy.withValues(alpha: 0.18) : kSetBorder),
                 ),
                 child: SelectableText(msg),
               ),
@@ -1107,9 +1329,39 @@ class _TestTabState extends State<_TestTab> {
           ),
           Expanded(child: TextField(controller: _text, onSubmitted: (_) => _send(), decoration: _dec('رسالة الزبون', hint: 'عندكم شاحن سامسونج؟'))),
           const SizedBox(width: 8),
-          FilledButton(onPressed: _busy ? null : _send, child: const Text('إرسال')),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: kSetNavy, minimumSize: const Size(0, 46)),
+            onPressed: _busy ? null : _send,
+            icon: const Icon(Icons.send_rounded, size: 18),
+            label: const Text('إرسال'),
+          ),
         ]),
       ),
     ]);
   }
+}
+
+// ═══════════════════════════ حالة فارغة ═══════════════════════════
+
+class _Empty extends StatelessWidget {
+  const _Empty(this.icon, this.title, this.text);
+  final IconData icon;
+  final String title;
+  final String text;
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 16),
+        child: Column(children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(color: kSetNavy.withValues(alpha: 0.07), borderRadius: BorderRadius.circular(20)),
+            child: Icon(icon, size: 32, color: kSetNavy),
+          ),
+          const SizedBox(height: 12),
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: kSetText)),
+          const SizedBox(height: 4),
+          Text(text, textAlign: TextAlign.center, style: const TextStyle(color: kSetMuted, fontSize: 13)),
+        ]),
+      );
 }

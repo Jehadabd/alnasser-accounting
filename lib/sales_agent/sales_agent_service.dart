@@ -48,7 +48,13 @@ class SalesAgentService {
     }
   }
 
-  static Future<String> serverUrl() async => (await SharedPreferences.getInstance()).getString(_kUrl) ?? '';
+  /// خادم البرنامج الرسمي: كل المحلات تتصل به افتراضياً، فلا يحتاج صاحب المحل أن يكتب رابطاً.
+  static const defaultServerUrl = 'https://alnasser-sales-agent.jjeehhaaddaabbdd7.workers.dev';
+
+  static Future<String> serverUrl() async {
+    final v = (await SharedPreferences.getInstance()).getString(_kUrl) ?? '';
+    return v.trim().isEmpty ? defaultServerUrl : v;
+  }
   static Future<void> setServerUrl(String v) async =>
       (await SharedPreferences.getInstance()).setString(_kUrl, v.trim().replaceAll(RegExp(r'/+$'), ''));
   static Future<bool> enabled() async => (await SharedPreferences.getInstance()).getBool(_kEnabled) ?? false;
