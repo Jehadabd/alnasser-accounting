@@ -4,6 +4,7 @@ import '../widgets/new_invoice_menu.dart'; // 🪟 فاتورة في نافذة 
 import 'dart:async';
 import 'dart:io' show exit; // ⚡ إغلاق فوري (onWindowClose)
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import '../widgets/keyboard_nav.dart' show KeyboardFocusLook, KeyboardFocusState; // ⌨️
 import 'package:flutter/services.dart'; // SystemNavigator (إغلاق آمن متعدد المنصات)
@@ -30,6 +31,7 @@ import '../services/auth_service.dart'; // 👤
 import '../models/app_user.dart'; // 👤 AppPermissions
 import '../services/debt_reminders.dart'; // 📅
 import '../services/owner_summary.dart'; // 📊 ملخص المالك اليومي
+import '../sales_agent/sales_agent_screen.dart' show SalesInboxScreen; // 🛍️ الطلبات والتعليقات
 import '../sales_agent/sales_agent_service.dart'; // 🛍️ الموظف الذكي للمبيعات
 import '../wa_messages/wa_scheduler.dart' show WaAutoScheduler; // 💬 قواعد رسائل واتساب التلقائية
 import '../marketing/marketing_publisher.dart'; // 📣
@@ -907,6 +909,7 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
                 onTap: items[i].onTap,
                 big: big,
                 vertical: vertical,
+                badge: items[i].badge,
                 // 🪟 كليك يمين / ضغطة مطوّلة على «إنشاء فاتورة»: فاتورة جديدة في نافذة منفصلة
                 onMenuAt: identical(items[i].dest, HomeDests.createInvoice)
                     ? (pos) => NewInvoiceMenu.show(context, pos,
@@ -976,6 +979,13 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
             Navigator.push(context, MaterialPageRoute(builder: (_) => const SuppliersDashboardScreen()));
           }
         }),
+      // 🛍️ طلبات الزبائن وتعليقاتهم من الموظف الذكي (لمن فُعّل له)، بشارة بعدد ما ينتظر
+      if (!isDebtsOnly && SalesAgentService.visible)
+        _HomeItem(
+          HomeDests.salesInbox,
+          () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SalesInboxScreen())),
+          badge: SalesAgentService.inboxCount,
+        ),
     ];
     final sections = <_HomeItem>[
       if (!isDebtsOnly && (_can(AppPermissions.createInvoice) || _can(AppPermissions.salesDocs)))
@@ -1110,9 +1120,12 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
 // ═══════════════════════════ عناصر الرئيسية ═══════════════════════════
 
 class _HomeItem {
-  const _HomeItem(this.dest, this.onTap);
+  const _HomeItem(this.dest, this.onTap, {this.badge});
   final HomeDest dest;
   final VoidCallback onTap;
+
+  /// عدد حي يظهر شارةً حمراء على البطاقة (0 = لا شارة).
+  final ValueListenable<int>? badge;
 }
 
 /// ظهور متتابع ناعم للبطاقات عند فتح الشاشة.
@@ -1344,8 +1357,10 @@ class _KeyCap extends StatelessWidget {
 
 /// زر قسم في الرئيسية: أيقونة ملوّنة + اسم + شرح قصير + اختصار لوحة المفاتيح.
 class _HomeCard extends StatefulWidget {
-  const _HomeCard({required this.dest, required this.onTap, required this.big, this.vertical = false, this.onMenuAt});
+  const _HomeCard(
+      {required this.dest, required this.onTap, required this.big, this.vertical = false, this.onMenuAt, this.badge});
   final HomeDest dest;
+  final ValueListenable<int>? badge;
   final VoidCallback onTap;
 
   /// قائمة الكليك يمين (أو الضغطة المطوّلة) عند موضع على الشاشة.
@@ -1509,6 +1524,29 @@ class _HomeCardState extends State<_HomeCard> with KeyboardFocusState {
                       ),
                   ]),
                 ),
+                if (widget.badge != null)
+                  PositionedDirectional(
+                    top: 8,
+                    end: 10,
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: widget.badge!,
+                      builder: (_, n, __) => n <= 0
+                          ? const SizedBox.shrink()
+                          : Container(
+                              constraints: const BoxConstraints(minWidth: 24),
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDC2626),
+                                borderRadius: BorderRadius.circular(12),
+                                boxShadow: const [BoxShadow(color: Color(0x33DC2626), blurRadius: 6, offset: Offset(0, 2))],
+                              ),
+                              child: Text(n > 99 ? '99+' : '$n',
+                                  textAlign: TextAlign.center,
+                                  textDirection: TextDirection.ltr,
+                                  style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w800)),
+                            ),
+                    ),
+                  ),
               ]),
             ),
           ),

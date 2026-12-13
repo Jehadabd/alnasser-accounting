@@ -33,6 +33,10 @@ class HomeDests {
   static const suppliers = HomeDest('الموردون', Icons.local_shipping_rounded, Color(0xFF0E7490),
       subtitle: 'فواتير الشراء والدفعات', shortcut: 'F8', route: '/suppliers');
 
+  /// 🛍️ طلبات الزبائن وتعليقاتهم من الموظف الذكي (يظهر لمن فُعّل له، بشارة بالعدد).
+  static const salesInbox = HomeDest('الطلبات والتعليقات', Icons.shopping_bag_rounded, Color(0xFFDB2777),
+      subtitle: 'طلبات فيسبوك وإنستغرام وتعليقاتهم');
+
   // ── الأقسام ──
   static const sales = HomeDest('المبيعات', Icons.storefront_rounded, Color(0xFF0E7C61),
       subtitle: 'مرتجعات، عروض أسعار، طلبات', route: '/sales_hub');

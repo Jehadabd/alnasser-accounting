@@ -3,7 +3,8 @@
 // 🗄️ جداول الموظف الذكي في قاعدة البرنامج (تُنشأ عند أول استعمال، ولا تمس أي جدول مالي):
 //   • product_social_links — روابط منشورات المادة (تيك توك، إنستغرام، فيسبوك).
 //   • sales_agent_pushed   — بصمة آخر نسخة رُفعت من كل مادة، لرفع ما تغيّر فقط.
-//   • sales_agent_orders   — طلبات الزبائن من السحابة: «مسودات» لا فواتير، ولا تخصم مخزوناً.
+//   • sales_agent_orders   — طلبات الزبائن من السحابة. «موافقة» تفتح فاتورة جاهزة، وبعد حفظها يُغلق الطلب
+//                            ويُربط برقم الفاتورة (invoice_id).
 //   • sales_agent_aliases  — أسماء أخرى للمادة يستعملها الزبائن (شعبية، بالإنكليزي، بأخطاء شائعة).
 
 import 'dart:convert';
@@ -14,6 +15,8 @@ import 'link_key.dart';
 
 class SalesAgentStore {
   SalesAgentStore._();
+
+  static bool _orderCols = false;
 
   static Future<void> ensure(DatabaseExecutor db) async {
     await db.execute('''
@@ -40,8 +43,18 @@ class SalesAgentStore {
         items_json TEXT NOT NULL,
         note TEXT,
         created_at TEXT,
-        status TEXT NOT NULL DEFAULT 'new'
+        status TEXT NOT NULL DEFAULT 'new',
+        invoice_id INTEGER
       )''');
+    if (!_orderCols) {
+      final cols = await db.rawQuery('PRAGMA table_info(sales_agent_orders)');
+      if (!cols.any((c) => c['name'] == 'invoice_id')) {
+        try {
+          await db.execute('ALTER TABLE sales_agent_orders ADD COLUMN invoice_id INTEGER');
+        } catch (_) {}
+      }
+      _orderCols = true;
+    }
     await db.execute('''
       CREATE TABLE IF NOT EXISTS sales_agent_aliases (
         product_id INTEGER PRIMARY KEY,
@@ -203,9 +216,16 @@ class SalesAgentStore {
     return db.query('sales_agent_orders', where: openOnly ? "status = 'new'" : null, orderBy: 'id DESC', limit: 200);
   }
 
-  static Future<void> setOrderStatus(DatabaseExecutor db, int id, String status) async {
+  static Future<void> setOrderStatus(DatabaseExecutor db, int id, String status, {int? invoiceId}) async {
     await ensure(db);
-    await db.update('sales_agent_orders', {'status': status}, where: 'id = ?', whereArgs: [id]);
+    await db.update('sales_agent_orders', {'status': status, if (invoiceId != null) 'invoice_id': invoiceId},
+        where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<Map<String, Object?>?> order(DatabaseExecutor db, int id) async {
+    await ensure(db);
+    final r = await db.query('sales_agent_orders', where: 'id = ?', whereArgs: [id], limit: 1);
+    return r.isEmpty ? null : r.first;
   }
 
   static Future<int> openOrdersCount(DatabaseExecutor db) async {

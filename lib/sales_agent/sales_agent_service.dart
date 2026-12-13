@@ -3,14 +3,17 @@
 // 🛍️ الموظف الذكي للمبيعات — جانب البرنامج:
 //   • من يحق له: حساب المالك، أو من فُتح له «الذكاء الاصطناعي» أو «المزامنة»، أو اشتراك المزامنة
 //     (الخادم يتحقق من الشيء نفسه بالترخيص الموقَّع)، والمستخدم مدير أو له «كل صلاحيات واتساب».
-//   • المزامنة: ترفع ما تغيّر من المواد والروابط فقط (بصمة لكل مادة)، وتسحب الطلبات الجديدة
-//     كمسودات. لا تُنشأ فاتورة ولا يُخصم مخزون تلقائياً أبداً.
-//   • تعمل كل 5 دقائق على الجهاز الرئيسي إن فُعّلت، ويمكن تشغيلها يدوياً.
+//   • المزامنة: ترفع ما تغيّر من المواد والروابط فقط (بصمة لكل مادة) كل 5 دقائق على الجهاز الرئيسي.
+//   • التحديث الفوري: كل 8 ثوانٍ سؤال خفيف للخادم (/inbox: رقم آخر طلب وعدد التعليقات المنتظرة)،
+//     ولا تُسحب القوائم إلا إذا تغيّر شيء. الشاشات تستمع إلى [changes] وتعيد التحميل وحدها.
+//   • لا تُنشأ فاتورة ولا يُخصم مخزون تلقائياً: «موافقة» تفتح فاتورة جاهزة يحفظها صاحب المحل.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../models/app_user.dart';
 import '../services/admin_unlocks.dart';
@@ -99,25 +102,97 @@ class SalesAgentService {
         await SalesAgentStore.markPushed(db, sent, first ? d.deleted : const [], full: first && full);
         first = false;
       }
-      final after = await SalesAgentStore.lastOrderId(db);
-      final orders = await c.orders(after: after);
-      if (orders.isNotEmpty) {
-        await SalesAgentStore.saveOrders(db, orders);
-        await c.ackOrders([for (final o in orders) (o['id'] as num).toInt()]);
-      }
+      final got = await _pullOrders(c, db);
       await (await SharedPreferences.getInstance()).setString(_kLastSync, DateTime.now().toIso8601String());
-      return 'رُفعت ${d.changed.length} مادة، حُذفت ${d.deleted.length}، روابط ${links.length}، طلبات جديدة ${orders.length}';
+      return 'رُفعت ${d.changed.length} مادة، حُذفت ${d.deleted.length}، روابط ${links.length}، طلبات جديدة $got';
     } finally {
       c.close();
       _running = false;
     }
   }
 
+  /// يسحب الطلبات الجديدة ويحفظها ويؤكد استلامها. يعيد عددها.
+  static Future<int> _pullOrders(SalesAgentClient c, DatabaseExecutor db) async {
+    final orders = await c.orders(after: await SalesAgentStore.lastOrderId(db));
+    if (orders.isEmpty) return 0;
+    await SalesAgentStore.saveOrders(db, orders);
+    await c.ackOrders([for (final o in orders) (o['id'] as num).toInt()]);
+    await refreshCounts(db);
+    bump();
+    return orders.length;
+  }
+
+  // ───────────────────────── التحديث الفوري ─────────────────────────
+
+  /// عدد الطلبات المفتوحة (للشارة على زر الصفحة الرئيسية).
+  static final openOrders = ValueNotifier<int>(0);
+
+  /// عدد التعليقات التي تنتظر موافقتك.
+  static final pendingComments = ValueNotifier<int>(0);
+
+  /// المجموع (للشارة الحمراء على زر «الطلبات والتعليقات» في الصفحة الرئيسية).
+  static final inboxCount = ValueNotifier<int>(0);
+  static void _sum() => inboxCount.value = openOrders.value + pendingComments.value;
+
+  /// يزيد كلما وصل طلب أو تغيّرت التعليقات أو أُغلق طلب: الشاشات تستمع وتعيد التحميل.
+  static final changes = ValueNotifier<int>(0);
+  static void bump() => changes.value++;
+
+  static const liveEvery = Duration(seconds: 8);
+  static Timer? _live;
+  static bool _polling = false;
+  static String _commentsStamp = '';
+  static int _fails = 0;
+  static DateTime _retryAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  static Future<void> refreshCounts([DatabaseExecutor? db]) async {
+    try {
+      openOrders.value = await SalesAgentStore.openOrdersCount(db ?? await DatabaseService().database);
+      _sum();
+    } catch (_) {}
+  }
+
+  /// سؤال خفيف للخادم؛ يسحب الطلبات فقط إن وصل جديد. الأخطاء تُبطئ المحاولة (حتى 5 دقائق) ولا تُزعج.
+  static Future<void> pollNow({bool force = false}) async {
+    if (_polling || (!force && DateTime.now().isBefore(_retryAt))) return;
+    _polling = true;
+    SalesAgentClient? c;
+    try {
+      if (!licensed || !await enabled()) return;
+      final db = await DatabaseService().database;
+      c = await client();
+      final box = await c.inbox();
+      final last = (box['last_order_id'] as num?)?.toInt() ?? 0;
+      // الطلبات تُسحب على الجهاز الرئيسي فقط (هو من يحفظها في القاعدة)، حتى لا تُسحب مرتين.
+      if (SeatService.isPrimary && last > await SalesAgentStore.lastOrderId(db)) await _pullOrders(c, db);
+      pendingComments.value = (box['pending_comments'] as num?)?.toInt() ?? 0;
+      _sum();
+      final stamp = '${box['comments_stamp'] ?? ''}';
+      if (stamp != _commentsStamp) {
+        _commentsStamp = stamp;
+        bump();
+      }
+      await refreshCounts(db);
+      _fails = 0;
+      _retryAt = DateTime.fromMillisecondsSinceEpoch(0);
+    } catch (e) {
+      _fails++;
+      _retryAt = DateTime.now().add(Duration(seconds: math.min(300, 8 << math.min(_fails, 5))));
+      debugPrint('🛍️ تحديث الطلبات: $e');
+    } finally {
+      c?.close();
+      _polling = false;
+    }
+  }
+
   static Timer? _timer;
 
-  /// تشغيل دوري هادئ (الجهاز الرئيسي فقط، ومن له الترخيص، وبعد تفعيلها).
+  /// تشغيل دوري هادئ: التحديث الفوري على كل جهاز يراه، ورفع المواد على الجهاز الرئيسي فقط.
   static void start() {
     _timer?.cancel();
+    _live?.cancel();
+    _live = Timer.periodic(liveEvery, (_) => pollNow());
+    Future.delayed(const Duration(seconds: 3), () => pollNow(force: true));
     if (!SeatService.isPrimary) return;
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => _tick());
     Future.delayed(const Duration(seconds: 45), _tick);

@@ -39,6 +39,57 @@ export function normalizeArabic(s) {
     .trim();
 }
 
+/** يحوّل الأرقام العربية والفارسية إلى أرقام لاتينية. */
+export function asciiDigits(s) {
+  return String(s ?? '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+}
+
+/**
+ * يلتقط رقم موبايل عراقي من نص حر مهما كُتب: 07701234567، 0770 123 4567، ‎+964 770…، 00964…،
+ * وبالأرقام العربية. يعيد الصيغة الموحّدة 07XXXXXXXXX، أو null.
+ */
+export function extractIraqiPhone(text) {
+  const t = asciiDigits(text);
+  const groups = [...t.matchAll(/\+?\d+/g)];
+  for (let i = 0; i < groups.length; i++) {
+    let d = '';
+    for (let j = i; j < Math.min(groups.length, i + 5); j++) {
+      if (j > i) {
+        const gap = t.slice(groups[j - 1].index + groups[j - 1][0].length, groups[j].index);
+        if (!/^[\s\-.()]{1,3}$/.test(gap)) break;
+      }
+      d += groups[j][0].replace(/\D/g, '');
+      let n = d;
+      if (n.startsWith('00964')) n = n.slice(5);
+      else if (n.startsWith('964')) n = n.slice(3);
+      if (n.startsWith('0')) n = n.slice(1);
+      if (/^7\d{9}$/.test(n)) return '0' + n;
+      if (d.length > 15) break;
+    }
+  }
+  return null;
+}
+
+const CONTACT_LABELS = /(?:^|\s)(?:اسمي|الاسم|اسم|رقمي|الرقم|رقم|الهاتف|هاتفي|التلفون|موبايلي|المنطقه|المنطقة|منطقتي|منطقه|منطقة|العنوان|عنواني|عنوان|السكن|ساكن|من)(?=\s|:|$)\s*:?/g;
+
+/**
+ * يفكك رد الزبون حين يرسل بياناته مجردة («علي 07701234567 الكرادة» أو كل واحدة بسطر).
+ * يعيد { phone, parts } حيث parts بقية النص مقطّعة بالأسطر والفواصل وبلا كلمات «اسمي/المنطقة».
+ */
+export function parseContact(text) {
+  const raw = String(text ?? '');
+  const phone = extractIraqiPhone(raw);
+  let rest = asciiDigits(raw);
+  if (phone) rest = rest.replace(/\+?\d[\d\s\-.()]{6,20}\d/g, '\n');
+  const parts = rest
+    .split(/[\n,،;؛|/]+|\s-\s/)
+    .map((x) => x.replace(CONTACT_LABELS, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim())
+    .filter((x) => x && /\p{L}/u.test(x));
+  return { phone, parts };
+}
+
 /** استعلام FTS5 آمن: كلمات مطبّعة، كل كلمة بادئة («شاح*»)، بلا عوامل FTS من المستخدم. */
 export function ftsQuery(text, { any = false } = {}) {
   const words = normalizeArabic(text)

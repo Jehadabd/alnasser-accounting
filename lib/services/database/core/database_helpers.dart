@@ -25,6 +25,40 @@ class DatabaseHelpers {
   }
 
   /// دالة تطبيع النص العربي - حذف التشكيل والتوحيد
+  /// 🔤 توحيد الحروف التي يكتبها الناس بدل بعضها (گ/ک→ك، چ→ج، پ→ب، ڤ→ف، ی→ي، والأرقام العربية).
+  /// للمطابقة في الذاكرة فقط (البحث التقريبي ومطابقة الزبائن): لا يُخزَّن في name_norm حتى لا
+  /// يتغير مفتاح المطابقة بين أجهزة بإصدارات مختلفة.
+  static String foldLetters(String input) {
+    if (input.isEmpty) return input;
+    final b = StringBuffer();
+    for (final r in input.runes) {
+      switch (r) {
+        case 0x06AF: // گ
+        case 0x06A9: // ک
+        case 0x06AA: // ڪ
+          b.writeCharCode(0x0643);
+        case 0x0686: // چ
+          b.writeCharCode(0x062C);
+        case 0x067E: // پ
+          b.writeCharCode(0x0628);
+        case 0x06A4: // ڤ
+          b.writeCharCode(0x0641);
+        case 0x06CC: // ی
+        case 0x0649: // ى
+          b.writeCharCode(0x064A);
+        default:
+          if (r >= 0x0660 && r <= 0x0669) {
+            b.writeCharCode(0x30 + r - 0x0660);
+          } else if (r >= 0x06F0 && r <= 0x06F9) {
+            b.writeCharCode(0x30 + r - 0x06F0);
+          } else {
+            b.writeCharCode(r);
+          }
+      }
+    }
+    return b.toString();
+  }
+
   static String normalizeArabic(String input) {
     if (input.isEmpty) return input;
     

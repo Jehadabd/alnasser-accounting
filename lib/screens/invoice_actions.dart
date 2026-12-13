@@ -543,6 +543,14 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
       savedOrSuspended = true;
       hasUnsavedChanges = false;
       onInvoicePersisted(); // 📦 يزول الحجز المؤقت: صارت الكميات في الرصيد نفسه
+      // 🛍️ فاتورة فُتحت من طلب زبون: يُغلق الطلب ويُربط برقمها
+      if (savedInvoice != null) {
+        try {
+          widget.onSaved?.call(savedInvoice);
+        } catch (e) {
+          debugPrint('onSaved: $e');
+        }
+      }
 
       // ⚡ رفع فوري لحزمة الفاتورة (فاتورة + عميل + معاملات) ثم رفع وثيقة العميل.
       //    fire-and-forget: لا نُعلّق تجربة المستخدم على نتيجة الشبكة.

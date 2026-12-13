@@ -141,6 +141,9 @@ export async function handleApi(request, url, deps) {
       await store.syncCatalog(shopId, { products, deleted, links, full: b.full === true });
       return json({ ok: true, counts: await store.catalogCounts(shopId) });
     }
+    case 'GET /inbox': {
+      return json(await store.inbox(shopId));
+    }
     case 'GET /orders': {
       return json({ orders: await store.listOrders(shopId, Number(url.searchParams.get('after') ?? 0)) });
     }

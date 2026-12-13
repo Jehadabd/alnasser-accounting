@@ -1,6 +1,21 @@
 // 🧰 أدوات الموظف الذكي: النموذج لا يرى الكاتالوج كاملاً؛ يطلب ما يحتاجه فقط (توفير توكنات،
 // وأسعار حيّة). كل أداة تعيد JSON مختصراً، وكل ما يمس المال يبقى «طلباً» ينتظر موافقة المحل.
 
+import { asciiDigits, extractIraqiPhone } from '../util.js';
+
+const ITEMS_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      id: { type: 'integer', description: 'رقم المادة من نتيجة البحث' },
+      qty: { type: 'number' },
+      price: { type: 'string', enum: ['retail', 'wholesale'] },
+    },
+    required: ['id', 'qty'],
+  },
+};
+
 export const TOOL_SPECS = [
   {
     type: 'function',
@@ -39,23 +54,26 @@ export const TOOL_SPECS = [
   {
     type: 'function',
     function: {
+      name: 'quote_order',
+      description:
+        'احسب مجموع الطلب بدقة قبل ذكره للزبون: سعر الوحدة × الكمية لكل مادة، والمجموع الكلي (بدون أجور التوصيل). ' +
+        'استدعِه كلما حدد الزبون المواد والكميات أو غيّرها، وانقل له summary حرفياً. لا تحسب بنفسك.',
+      parameters: {
+        type: 'object',
+        properties: { items: ITEMS_SCHEMA },
+        required: ['items'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'create_order',
-      description: 'سجّل طلب شراء بعد أن يؤكد الزبون المواد والكميات، وبعد حفظ اسمه وهاتفه. المحل يؤكد الطلب لاحقاً.',
+      description: 'سجّل طلب شراء بعد أن يؤكد الزبون المواد والكميات والمجموع (quote_order)، وبعد حفظ اسمه وهاتفه. المحل يؤكد الطلب لاحقاً. يعيد المجموع نفسه.',
       parameters: {
         type: 'object',
         properties: {
-          items: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'integer' },
-                qty: { type: 'number' },
-                price: { type: 'string', enum: ['retail', 'wholesale'] },
-              },
-              required: ['id', 'qty'],
-            },
-          },
+          items: ITEMS_SCHEMA,
           note: { type: 'string' },
         },
         required: ['items'],
@@ -120,19 +138,18 @@ export async function runTool(name, args, ctx) {
       });
       return { result: { saved: facts } };
     }
+    case 'quote_order': {
+      const q = await priceItems(store, shopId, args?.items);
+      if (q.error) return { result: { error: q.error } };
+      return { result: { lines: q.items, total: q.total, delivery: 'غير محسوبة', summary: q.summary } };
+    }
     case 'create_order': {
       const conv = await store.getConversation(ctx.conv.id);
       const f = conv?.facts ?? {};
       if (!f.name || !f.phone) return { result: { error: 'احفظ اسم الزبون ورقم هاتفه أولاً (save_customer_info)' } };
-      const items = [];
-      for (const it of Array.isArray(args?.items) ? args.items.slice(0, 30) : []) {
-        const p = await store.getProduct(shopId, it.id);
-        const qty = Number(it.qty);
-        if (!p || !(qty > 0)) return { result: { error: `مادة أو كمية غير صحيحة: ${it.id}` } };
-        const kind = it.price === 'wholesale' && p.wholesale > 0 ? 'wholesale' : 'retail';
-        items.push({ id: p.pid, name: p.name, qty, price_kind: kind, unit_price: kind === 'wholesale' ? p.wholesale : p.retail });
-      }
-      if (!items.length) return { result: { error: 'الطلب بلا مواد' } };
+      const q = await priceItems(store, shopId, args?.items);
+      if (q.error) return { result: { error: q.error } };
+      const items = q.items.map(({ id, name, qty, unit, price_kind, unit_price }) => ({ id, name, qty, unit, price_kind, unit_price }));
       const orderId = await store.createOrder({
         shopId,
         convId: ctx.conv.id,
@@ -144,8 +161,11 @@ export async function runTool(name, args, ctx) {
         note: args?.note ? String(args.note).slice(0, 500) : null,
       });
       await ctx.notify?.(`🛒 طلب جديد #${orderId} (${ctx.platform})\n${f.name} — ${f.phone}\n` +
-        items.map((i) => `• ${i.name} × ${i.qty}`).join('\n'));
-      return { result: { ok: true, order_id: orderId, status: 'بانتظار تأكيد المحل' }, orderId };
+        q.items.map((i) => `• ${i.name} × ${fmt(i.qty)} = ${fmt(i.line_total)}`).join('\n') + `\nالمجموع: ${fmt(q.total)} دينار (بدون التوصيل)`);
+      return {
+        result: { ok: true, order_id: orderId, status: 'بانتظار تأكيد المحل', total: q.total, summary: q.summary },
+        orderId,
+      };
     }
     case 'handoff_to_human': {
       const hours = Number(settings.handoffHours ?? 12);
@@ -158,8 +178,64 @@ export async function runTool(name, args, ctx) {
   }
 }
 
+/** يجمع ألف الأرقام بفواصل: 10000 → 10,000 (والكسور حتى منزلتين). */
+export function fmt(n) {
+  const v = Math.round(Number(n) * 100) / 100;
+  const [i, f] = String(Math.abs(v)).split('.');
+  return (v < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (f ? '.' + f : '');
+}
+
+/** اسم الوحدة للعدّ: قطعة/قطع، متر/أمتار… */
+function unitWord(unit, qty) {
+  const u = String(unit ?? '').trim();
+  const many = !(qty > 0 && qty <= 1) && !(qty >= 11);
+  if (!u || /قطع|piece|pcs/i.test(u)) return qty === 1 ? 'قطعة' : many ? 'قطع' : 'قطعة';
+  if (/متر|meter|^m$/i.test(u)) return qty === 1 ? 'متر' : many ? 'أمتار' : 'متر';
+  return u;
+}
+
+/**
+ * يسعّر بنود الطلب من أسعار المحل الحيّة (الخادم هو من يحسب، لا النموذج).
+ * يدمج البنود المكررة لنفس المادة ونفس نوع السعر.
+ * @returns {Promise<{error?: string, items?: any[], total?: number, summary?: string}>}
+ */
+export async function priceItems(store, shopId, rawItems) {
+  const list = Array.isArray(rawItems) ? rawItems.slice(0, 30) : [];
+  const byKey = new Map();
+  for (const it of list) {
+    const qty = Number(it?.qty);
+    if (!(qty > 0) || qty > 1e6) return { error: `كمية غير صحيحة للمادة ${it?.id}` };
+    const p = await store.getProduct(shopId, it?.id);
+    if (!p) return { error: `رقم مادة غير موجود: ${it?.id}. ابحث عنها أولاً بـ search_products` };
+    const kind = it.price === 'wholesale' && p.wholesale > 0 ? 'wholesale' : 'retail';
+    const unitPrice = Number(kind === 'wholesale' ? p.wholesale : p.retail) || 0;
+    if (!(unitPrice > 0)) return { error: `لا يوجد سعر للمادة «${p.name}»: حوّل الزبون لموظف (handoff_to_human)` };
+    const key = `${p.pid}:${kind}`;
+    const prev = byKey.get(key);
+    if (prev) prev.qty += qty;
+    else byKey.set(key, { id: p.pid, name: p.name, qty, unit: p.unit || undefined, price_kind: kind, unit_price: unitPrice });
+  }
+  const items = [...byKey.values()].map((x) => ({ ...x, line_total: Math.round(x.qty * x.unit_price * 100) / 100 }));
+  if (!items.length) return { error: 'الطلب بلا مواد' };
+  const total = Math.round(items.reduce((a, x) => a + x.line_total, 0) * 100) / 100;
+  const lines = items.map((x) => {
+    const one = unitWord(x.unit, 1);
+    const head = x.qty === 1
+      ? `${one} ${/ة$/.test(one) ? 'وحدة' : 'واحد'} من «${x.name}» بـ ${fmt(x.unit_price)}`
+      : `${fmt(x.qty)} ${unitWord(x.unit, x.qty)} من «${x.name}»، ال${one} بـ ${fmt(x.unit_price)}`;
+    return items.length > 1 && x.qty !== 1 ? `${head} = ${fmt(x.line_total)}` : head;
+  });
+  const summary =
+    items.length === 1
+      ? `طلبت ${lines[0]}، المجموع ${fmt(total)} دينار بدون أجور التوصيل.`
+      : `طلبت:\n${lines.map((l) => `• ${l}`).join('\n')}\nالمجموع الكلي ${fmt(total)} دينار بدون أجور التوصيل.`;
+  return { items, total, summary };
+}
+
 function cleanPhone(p) {
   if (!p) return p;
-  const d = String(p).replace(/[٠-٩]/g, (x) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(x))).replace(/[^\d+]/g, '');
+  const iq = extractIraqiPhone(p);
+  if (iq) return iq;
+  const d = asciiDigits(p).replace(/[^\d+]/g, '');
   return d.length >= 7 ? d.slice(0, 16) : undefined;
 }

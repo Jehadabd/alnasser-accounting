@@ -381,10 +381,10 @@ class ProductDao {
       for (final r in rows)
         MapEntry(
           r['id'] as int,
-          (((r['name_norm'] as String?)?.isNotEmpty ?? false)
+          DatabaseHelpers.foldLetters((((r['name_norm'] as String?)?.isNotEmpty ?? false)
                   ? r['name_norm'] as String
                   : DatabaseHelpers.normalizeArabic('${r['name'] ?? ''}'))
-              .toLowerCase(),
+              .toLowerCase()), // 🔤 «گلاص» = «كلاص»
         ),
     ];
     _fuzzyLoadedAt = DateTime.now();
@@ -393,7 +393,7 @@ class ProductDao {
 
   Future<List<Product>> _searchFuzzy(Database db, String normalizedQuery) async {
     try {
-      final q = normalizedQuery.toLowerCase().trim();
+      final q = DatabaseHelpers.foldLetters(normalizedQuery.toLowerCase().trim());
       if (q.length < 3) return const []; // حرفان: لا تسامح أصلاً
       final names = await _fuzzyIndex(db);
       // قوائم كبيرة جداً: في معالج منفصل كي لا تتجمد الواجهة

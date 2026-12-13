@@ -2,28 +2,37 @@
 //
 // 🛍️ الموظف الذكي للمبيعات: يرد على زبائن فيسبوك وإنستغرام وواتساب من السحابة حتى والحاسبة مطفأة.
 // بشكل شاشات الإعدادات الموحّد (settings_kit): رأس كحلي، بطاقات SetCard، وتبويبات بشكل أقراص.
-// تبويبات: ربط الصفحات • المحل • المواد (أسماء أخرى وروابط) • الطلبات • التعليقات • تجربة.
+// تبويبات: ربط الصفحات • المحل • المواد (أسماء أخرى وروابط) • تجربة.
+// الطلبات والتعليقات في شاشة مستقلة لها زر في الصفحة الرئيسية (sales_inbox_screen.dart).
 // الربط اليدوي (واتساب أو تطبيق ميتا خاص بالمحل) في شاشة منفصلة، لا يظهر لمن لا يحتاجه.
 
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../accounting/screens/acc_ui.dart' show accAppBar, accRoute;
 import '../erp/erp_kit.dart' show ErpTheme;
+import '../models/app_user.dart' show AppPermissions;
 import '../owner/agent_server/agent_server_screen.dart';
 import '../owner/owner_access.dart';
+import '../screens/create_invoice_screen.dart';
 import '../services/ai_models/ai_models_config.dart';
+import '../services/auth_service.dart';
 import '../services/database_service.dart';
 import '../services/settings_manager.dart';
 import '../widgets/settings_kit.dart';
 import 'link_key.dart';
+import 'order_invoice.dart';
 import 'sales_agent_client.dart';
 import 'sales_agent_service.dart';
 import 'sales_agent_store.dart';
+
+part 'sales_inbox_screen.dart';
 
 const _fbBlue = Color(0xFF1877F2);
 
@@ -36,64 +45,82 @@ class SalesAgentScreen extends StatefulWidget {
 
 class _SalesAgentScreenState extends State<SalesAgentScreen> {
   @override
-  Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 6,
-      child: Directionality(
-        textDirection: TextDirection.rtl,
-        child: Theme(
-          data: ErpTheme.apply(Theme.of(context)),
-          child: Scaffold(
-            backgroundColor: kSetBg,
-            appBar: accAppBar(
-              'الموظف الذكي للمبيعات',
-              icon: Icons.support_agent_rounded,
-              subtitle: 'يرد على زبائنك في فيسبوك وإنستغرام وواتساب حتى والحاسبة مطفأة',
-            ),
-            body: Column(children: [
-              Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 820),
-                  child: Container(
-                    margin: const EdgeInsets.fromLTRB(12, 14, 12, 4),
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: kSetBorder),
-                    ),
-                    child: TabBar(
-                      isScrollable: true,
-                      tabAlignment: TabAlignment.start,
-                      dividerColor: Colors.transparent,
-                      indicatorSize: TabBarIndicatorSize.tab,
-                      indicator: BoxDecoration(color: kSetNavy, borderRadius: BorderRadius.circular(10)),
-                      labelColor: Colors.white,
-                      unselectedLabelColor: kSetMuted,
-                      labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
-                      unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-                      tabs: const [
-                        _TabLabel(Icons.hub_rounded, 'ربط الصفحات'),
-                        _TabLabel(Icons.storefront_rounded, 'المحل'),
-                        _TabLabel(Icons.inventory_2_outlined, 'المواد'),
-                        _TabLabel(Icons.shopping_bag_outlined, 'الطلبات'),
-                        _TabLabel(Icons.forum_outlined, 'التعليقات'),
-                        _TabLabel(Icons.chat_bubble_outline_rounded, 'تجربة'),
-                      ],
-                    ),
+  Widget build(BuildContext context) => _tabbedPage(
+        context,
+        title: 'الموظف الذكي للمبيعات',
+        icon: Icons.support_agent_rounded,
+        subtitle: 'يرد على زبائنك في فيسبوك وإنستغرام وواتساب حتى والحاسبة مطفأة',
+        actions: [
+          TextButton.icon(
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+            onPressed: () => Navigator.push(context, accRoute(const SalesInboxScreen())),
+            icon: const Icon(Icons.shopping_bag_outlined),
+            label: const Text('الطلبات والتعليقات'),
+          ),
+        ],
+        tabs: const [
+          _TabLabel(Icons.hub_rounded, 'ربط الصفحات'),
+          _TabLabel(Icons.storefront_rounded, 'المحل'),
+          _TabLabel(Icons.inventory_2_outlined, 'المواد'),
+          _TabLabel(Icons.chat_bubble_outline_rounded, 'تجربة'),
+        ],
+        views: const [_ChannelsTab(), _SetupTab(), _LinksTab(), _TestTab()],
+      );
+}
+
+/// هيكل الشاشات بتبويبات أقراص (الموظف الذكي، والطلبات والتعليقات).
+Widget _tabbedPage(
+  BuildContext context, {
+  required String title,
+  required IconData icon,
+  required String subtitle,
+  required List<Widget> tabs,
+  required List<Widget> views,
+  List<Widget>? actions,
+}) {
+  return DefaultTabController(
+    length: tabs.length,
+    child: Directionality(
+      textDirection: TextDirection.rtl,
+      child: Theme(
+        data: ErpTheme.apply(Theme.of(context)),
+        child: Scaffold(
+          backgroundColor: kSetBg,
+          appBar: accAppBar(title, icon: icon, subtitle: subtitle, actions: actions),
+          body: Column(children: [
+            Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(12, 14, 12, 4),
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: kSetBorder),
+                  ),
+                  child: TabBar(
+                    isScrollable: true,
+                    tabAlignment: TabAlignment.start,
+                    dividerColor: Colors.transparent,
+                    indicatorSize: TabBarIndicatorSize.tab,
+                    indicator: BoxDecoration(color: kSetNavy, borderRadius: BorderRadius.circular(10)),
+                    labelColor: Colors.white,
+                    unselectedLabelColor: kSetMuted,
+                    labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                    unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                    tabs: tabs,
                   ),
                 ),
               ),
-              const Expanded(
-                child: TabBarView(children: [_ChannelsTab(), _SetupTab(), _LinksTab(), _OrdersTab(), _CommentsTab(), _TestTab()]),
-              ),
-            ]),
-          ),
+            ),
+            Expanded(child: TabBarView(children: views)),
+          ]),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _TabLabel extends StatelessWidget {
@@ -1067,240 +1094,6 @@ class _LinksTabState extends State<_LinksTab> {
             onTap: () => _pick({'id': a['product_id'], 'name': a['product_name']}),
           ),
       ], icon: Icons.translate_rounded, color: kSetGreen),
-    ]);
-  }
-}
-
-// ═══════════════════════════ الطلبات ═══════════════════════════
-
-class _OrdersTab extends StatefulWidget {
-  const _OrdersTab();
-  @override
-  State<_OrdersTab> createState() => _OrdersTabState();
-}
-
-class _OrdersTabState extends State<_OrdersTab> {
-  List<Map<String, Object?>> _orders = const [];
-  bool _all = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _reload();
-  }
-
-  Future<void> _reload() async {
-    final db = await DatabaseService().database;
-    _orders = await SalesAgentStore.orders(db, openOnly: !_all);
-    if (mounted) setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () async {
-        try {
-          await SalesAgentService.syncNow();
-        } catch (e) {
-          if (context.mounted) _toast(context, '$e', error: true);
-        }
-        await _reload();
-      },
-      child: _page([
-        const SetBanner('الطلب مسودة: لا فاتورة ولا خصم مخزون حتى تُنشئ الفاتورة بنفسك.'),
-        const SizedBox(height: 8),
-        SetSwitch(
-          title: 'عرض المنتهية أيضاً',
-          icon: Icons.history_rounded,
-          value: _all,
-          onChanged: (v) {
-            _all = v;
-            _reload();
-          },
-        ),
-        if (_orders.isEmpty) const _Empty(Icons.shopping_bag_outlined, 'لا توجد طلبات بعد', 'اسحب للأسفل للتحديث'),
-        for (final o in _orders) _orderCard(o),
-      ]),
-    );
-  }
-
-  Widget _orderCard(Map<String, Object?> o) {
-    final items = (jsonDecode('${o['items_json'] ?? '[]'}') as List).cast<Map>();
-    final total = items.fold<double>(0, (s, i) => s + ((i['qty'] as num?) ?? 0) * ((i['unit_price'] as num?) ?? 0));
-    final text = [
-      'طلب #${o['id']} (${o['platform']})',
-      '${o['customer_name'] ?? ''} — ${o['phone'] ?? ''}',
-      if ('${o['address'] ?? ''}'.isNotEmpty) 'العنوان: ${o['address']}',
-      for (final i in items) '• ${i['name']} × ${i['qty']} ${i['price_kind'] == 'wholesale' ? '(جملة)' : ''} = ${((i['qty'] as num) * ((i['unit_price'] as num?) ?? 0)).toStringAsFixed(0)}',
-      'المجموع التقريبي: ${total.toStringAsFixed(0)}',
-      if ('${o['note'] ?? ''}'.isNotEmpty) 'ملاحظة: ${o['note']}',
-    ].join('\n');
-    return _section('طلب #${o['id']} • ${o['customer_name'] ?? ''}', icon: Icons.receipt_long_rounded, color: kSetGreen, [
-      SelectableText(text),
-      const SizedBox(height: 8),
-      Wrap(spacing: 8, children: [
-        OutlinedButton.icon(
-          onPressed: () => Clipboard.setData(ClipboardData(text: text)),
-          icon: const Icon(Icons.copy_rounded),
-          label: const Text('نسخ'),
-        ),
-        if (o['status'] == 'new') ...[
-          FilledButton.icon(
-            onPressed: () async {
-              final db = await DatabaseService().database;
-              await SalesAgentStore.setOrderStatus(db, (o['id'] as num).toInt(), 'done');
-              await _reload();
-            },
-            icon: const Icon(Icons.check_rounded),
-            label: const Text('تمت المعالجة'),
-          ),
-          TextButton(
-            onPressed: () async {
-              final db = await DatabaseService().database;
-              await SalesAgentStore.setOrderStatus(db, (o['id'] as num).toInt(), 'dismissed');
-              await _reload();
-            },
-            child: const Text('رفض'),
-          ),
-        ],
-      ]),
-    ]);
-  }
-}
-
-// ═══════════════════════════ التعليقات ═══════════════════════════
-
-class _CommentsTab extends StatefulWidget {
-  const _CommentsTab();
-  @override
-  State<_CommentsTab> createState() => _CommentsTabState();
-}
-
-class _CommentsTabState extends State<_CommentsTab> {
-  List<Map<String, dynamic>> _items = const [];
-  bool _pendingOnly = true;
-  String _error = '';
-  final _edits = <String, (TextEditingController, TextEditingController)>{};
-
-  @override
-  void initState() {
-    super.initState();
-    _reload();
-  }
-
-  @override
-  void dispose() {
-    for (final e in _edits.values) {
-      e.$1.dispose();
-      e.$2.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> _reload() async {
-    try {
-      final c = await SalesAgentService.client();
-      try {
-        _items = await c.comments(status: _pendingOnly ? 'pending' : null);
-      } finally {
-        c.close();
-      }
-      _error = '';
-    } catch (e) {
-      _error = '$e';
-    }
-    if (mounted) setState(() {});
-  }
-
-  (TextEditingController, TextEditingController) _ctl(Map<String, dynamic> m) {
-    final key = '${m['platform']}|${m['comment_id']}';
-    return _edits.putIfAbsent(key, () => (
-          TextEditingController(text: '${m['reply_public'] ?? ''}'),
-          TextEditingController(text: '${m['reply_private'] ?? ''}'),
-        ));
-  }
-
-  static const _statusText = {
-    'pending': 'ينتظر موافقتك',
-    'sent': 'أُرسل',
-    'partial': 'أُرسل جزء فقط',
-    'skipped': 'تُجوهل',
-    'failed': 'فشل الإرسال',
-    'sending': 'يُرسل الآن',
-    'new': 'قيد الكتابة',
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: _reload,
-      child: _page([
-        SetSwitch(
-          title: 'ما ينتظر موافقتي فقط',
-          subtitle: 'الرسالة الخاصة مرة واحدة لكل تعليق، وتسمح بها ميتا خلال 7 أيام فقط',
-          icon: Icons.filter_list_rounded,
-          value: _pendingOnly,
-          onChanged: (v) {
-            _pendingOnly = v;
-            _reload();
-          },
-        ),
-        if (_error.isNotEmpty) SetBanner(_error, kind: SetBannerKind.error),
-        if (_items.isEmpty && _error.isEmpty)
-          const _Empty(Icons.forum_outlined, 'لا توجد تعليقات', 'فعّل الرد على التعليقات من تبويب «المحل»، ثم اسحب للتحديث'),
-        for (final m in _items) _card(context, m),
-      ]),
-    );
-  }
-
-  Widget _card(BuildContext context, Map<String, dynamic> m) {
-    final (pub, priv) = _ctl(m);
-    final platform = '${m['platform']}';
-    final id = '${m['comment_id']}';
-    final canSend = m['status'] == 'pending' || m['status'] == 'failed';
-    return _section('${platform == 'instagram' ? 'إنستغرام' : 'فيسبوك'} • ${m['from_name'] ?? 'زبون'} • ${_statusText[m['status']] ?? m['status']}', [
-      SelectableText('«${m['text'] ?? ''}»'),
-      if ('${m['note'] ?? ''}'.isNotEmpty) Text('${m['note']}', style: const TextStyle(color: kSetOrange, fontSize: 12)),
-      const SizedBox(height: 8),
-      TextField(controller: pub, enabled: canSend, maxLines: 2, decoration: _dec('الرد العلني تحت المنشور (يراه الجميع)')),
-      const SizedBox(height: 8),
-      TextField(controller: priv, enabled: canSend, maxLines: 3, decoration: _dec('الرسالة الخاصة للمعلّق (مرة واحدة)')),
-      if (canSend) ...[
-        const SizedBox(height: 8),
-        Wrap(spacing: 8, children: [
-          FilledButton.icon(
-            onPressed: () async {
-              final ok = await _run(context, () async {
-                final c = await SalesAgentService.client();
-                try {
-                  final r = await c.approveComment(platform, id, publicText: pub.text.trim(), privateText: priv.text.trim());
-                  return r['status'] == 'sent' ? 'أُرسل' : 'النتيجة: ${_statusText[r['status']] ?? r['status']} ${(r['errors'] as List? ?? const []).join(' • ')}';
-                } finally {
-                  c.close();
-                }
-              });
-              if (ok) await _reload();
-            },
-            icon: const Icon(Icons.send_rounded),
-            label: const Text('إرسال'),
-          ),
-          TextButton(
-            onPressed: () async {
-              final ok = await _run(context, () async {
-                final c = await SalesAgentService.client();
-                try {
-                  await c.dismissComment(platform, id);
-                  return 'تُجوهل';
-                } finally {
-                  c.close();
-                }
-              });
-              if (ok) await _reload();
-            },
-            child: const Text('تجاهل'),
-          ),
-        ]),
-      ],
     ]);
   }
 }

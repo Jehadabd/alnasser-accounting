@@ -98,7 +98,16 @@ class CreateInvoiceScreen extends StatefulWidget {
     this.isViewOnly = false,
     this.relatedDebtTransaction,
     this.draftSlot = '',
+    this.prefill,
+    this.onSaved,
   });
+
+  /// 🛍️ فاتورة جاهزة من خارج الشاشة (مثل طلب زبون من الموظف الذكي): بنفس شكل المسودة المحفوظة،
+  /// وتُستعمل بدلها. لا تُحفظ ولا يُخصم شيء حتى يضغط المستخدم «حفظ».
+  final Map<String, dynamic>? prefill;
+
+  /// يُستدعى مرة واحدة بعد نجاح حفظ الفاتورة (مثلاً لإغلاق الطلب وربطه برقمها).
+  final void Function(Invoice saved)? onSaved;
 
   /// 🪟 مسودة هذه الفاتورة المحفوظة: '' = الرئيسية كما كانت، و't2'…'t8' لنوافذ الفواتير المنفصلة.
   final String draftSlot;
@@ -2490,11 +2499,16 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         return;
       }
 
-      final tempData = await storage.read(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot));
-      if (tempData == null) return;
-
-      final data = jsonDecode(tempData);
-      if (data is! Map || !mounted) return;
+      final Object? raw;
+      if (widget.prefill != null) {
+        raw = widget.prefill; // 🛍️ فاتورة جاهزة (طلب زبون) بدل المسودة المحفوظة
+      } else {
+        final tempData = await storage.read(key: CreateInvoiceScreen.draftKeyFor(widget.draftSlot));
+        if (tempData == null) return;
+        raw = jsonDecode(tempData);
+      }
+      if (raw is! Map || !mounted) return;
+      final Map data = raw;
       double? numOf(Object? v) => v is num ? v.toDouble() : null;
       setState(() {
         customerNameController.text = (data['customerName'] as String?) ?? '';

@@ -526,6 +526,22 @@ export class Store {
     return results.map((o) => ({ ...o, items: safeJson(o.items_json, []), items_json: undefined }));
   }
 
+  /**
+   * ملخص خفيف جداً يسأله التطبيق كل بضع ثوانٍ: آخر رقم طلب، وعدد التعليقات المنتظرة وأحدثها.
+   * التطبيق لا يسحب القوائم إلا إذا تغيّر شيء.
+   */
+  async inbox(shopId) {
+    const [o, c] = await this.db.batch([
+      this.db.prepare('SELECT COALESCE(MAX(id), 0) AS last_order_id FROM orders WHERE shop_id = ?').bind(shopId),
+      this.db
+        .prepare("SELECT COUNT(*) AS n, COALESCE(MAX(created_at), 0) AS last FROM comment_replies WHERE shop_id = ? AND status = 'pending'")
+        .bind(shopId),
+    ]);
+    const oc = (o?.results ?? o)?.[0] ?? {};
+    const cc = (c?.results ?? c)?.[0] ?? {};
+    return { last_order_id: oc.last_order_id ?? 0, pending_comments: cc.n ?? 0, comments_stamp: `${cc.n ?? 0}:${cc.last ?? 0}` };
+  }
+
   async ackOrders(shopId, ids) {
     await this._batch(ids.map((id) => this.db.prepare("UPDATE orders SET status = 'pulled' WHERE shop_id = ? AND id = ?").bind(shopId, id)));
   }

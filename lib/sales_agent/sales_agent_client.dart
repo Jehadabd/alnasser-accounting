@@ -94,6 +94,9 @@ class SalesAgentClient {
   }) =>
       _send('PUT', '/catalog', body: {'products': products, 'deleted': deleted, 'links': links, 'full': full});
 
+  /// ملخص خفيف يُسأل كل بضع ثوانٍ: {last_order_id, pending_comments, comments_stamp}.
+  Future<Map<String, dynamic>> inbox() => _send('GET', '/inbox');
+
   Future<List<Map<String, dynamic>>> orders({int after = 0}) async {
     final j = await _send('GET', '/orders', query: {'after': '$after'});
     return [for (final o in (j['orders'] as List? ?? const [])) Map<String, dynamic>.from(o as Map)];
