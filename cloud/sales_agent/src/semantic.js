@@ -6,6 +6,7 @@
 // المتجهات في D1 (product_vecs) مضغوطة int8 (768 بايت للمادة)، وتُحمّل لكل محل مرة وتبقى في الذاكرة دقيقة.
 
 import { normalizeArabic } from './util.js';
+import { readNames } from './product_notes.js';
 
 export const MODEL = '@cf/google/embeddinggemma-300m';
 const QUERY_PREFIX = 'task: search result | query: ';
@@ -17,8 +18,9 @@ const MIN_Z = 2.5;
 
 /** نص المادة الذي يُحوَّل إلى متجه: اسمها، ثم قسمها ومرادفاتها إن وجدت. */
 export function docText(p) {
-  const extra = [p.category, ...String(p.aliases ?? '').split(/[,،\n]/)].map((s) => String(s ?? '').trim()).filter(Boolean);
-  return [String(p.name ?? '').trim(), ...new Set(extra)].join(' - ').slice(0, 300);
+  const extra = [p.category, ...String(p.aliases ?? '').split(/[,،\n]/), ...readNames(p.ai_names)].map((s) => String(s ?? '').trim()).filter(Boolean);
+  const about = String(p.about ?? '').trim();
+  return [String(p.name ?? '').trim(), ...new Set(extra), ...(about ? [about] : [])].join(' - ').slice(0, 300);
 }
 
 /** بصمة قصيرة: تتغير حين يتغير نص المادة أو النموذج، فيُعاد حساب متجهها. */
@@ -89,7 +91,10 @@ export async function syncVectors(store, ai, shopId, max = 300) {
   if (!ai) return { done: 0, left: 0 };
   const db = store.db;
   const { results: prods } = await db
-    .prepare('SELECT pid, name, category, aliases FROM products WHERE shop_id = ?')
+    .prepare(
+      `SELECT p.pid, p.name, p.category, p.aliases, COALESCE(n.owner_desc, n.gen_desc) AS about, COALESCE(n.owner_names, n.gen_names) AS ai_names
+       FROM products p LEFT JOIN product_notes n ON n.shop_id = p.shop_id AND n.pid = p.pid WHERE p.shop_id = ?`,
+    )
     .bind(shopId)
     .all();
   const { results: vecs } = await db.prepare('SELECT pid, h FROM product_vecs WHERE shop_id = ?').bind(shopId).all();

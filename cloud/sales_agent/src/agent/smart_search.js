@@ -9,6 +9,7 @@
 
 import { ensureVectors, semanticSearch } from '../semantic.js';
 import { clip } from '../util.js';
+import { readNames } from '../product_notes.js';
 
 /** محل بهذا العدد أو أقل: يرى النموذج كل مواده. */
 export const SMALL_SHOP = 120;
@@ -72,7 +73,7 @@ export async function smartSearch({ store, llm, shopId, text, limit = 6, budget 
     const list = [...cands.values()].slice(0, MAX_CANDIDATES);
     if (!list.length || (budget && budget.left <= 0)) return plain;
     if (budget) budget.left--;
-    const lines = list.map((p) => `${p.pid}: ${clip(String(p.name), 80)}${p.category ? ` (${clip(String(p.category), 30)})` : ''}`);
+    const lines = list.map(candidateLine);
     const r = await llm.chat({
       messages: [
         { role: 'system', content: JUDGE_PROMPT },
@@ -97,4 +98,11 @@ async function pickRows(store, shopId, ids, close, known, level) {
   const full = new Map((await store.getProducts(shopId, ids)).map((p) => [Number(p.pid), p]));
   const rows = ids.map((id) => full.get(id) ?? known.get(id)).filter((p) => p && p.retail !== undefined);
   return { rows, close: new Set(close), smart: true, level };
+}
+
+/** سطر مادة مرشحة للحكم: الاسم والقسم، وأسماؤها الأخرى ووصفها إن وُجدت (product_notes.js). */
+export function candidateLine(p) {
+  const also = [p.aliases, ...readNames(p.ai_names)].filter(Boolean).join('، ');
+  return `${p.pid}: ${clip(String(p.name), 80)}${p.category ? ` (${clip(String(p.category), 30)})` : ''}` +
+    `${also ? ` | يسمونها: ${clip(also, 80)}` : ''}${p.about ? ` | ${clip(String(p.about), 90)}` : ''}`;
 }

@@ -8,7 +8,8 @@ import { checkMetaApp, connectChannel } from './channels/connect.js';
 import { HttpError, clip, json } from './util.js';
 import { originOf } from './oauth.js';
 import { handleOwner, metaAppOf } from './server_config.js';
-import { PROVIDERS } from './agent/llm.js';
+import { PROVIDERS, makeLlm } from './agent/llm.js';
+import { NOTES, NoteError, enrichNotes, listNotes, setOwnerNote } from './product_notes.js';
 import { COMMENT_MODES, approveComment } from './comments.js';
 import { openLive } from './hub.js';
 import { refreshCaptions } from './captions.js';
@@ -148,7 +149,9 @@ export async function handleApi(request, url, deps) {
       const deleted = Array.isArray(b.deleted) ? b.deleted.map(Number).filter(Number.isInteger).slice(0, 5000) : [];
       const links = Array.isArray(b.links) ? b.links.slice(0, 2000) : [];
       await store.syncCatalog(shopId, { products, deleted, links, full: b.full === true });
-      ensureVectors(store, shopId, { force: true });
+      // في الخلفية: وصف المواد الجديدة أو التي تغيّر اسمها، ثم متجهات البحث بالمعنى بعده (لتشمل الوصف)
+      if (store.bg) store.bg(runNotes(store, shopId, deps).finally(() => ensureVectors(store, shopId, { force: true })));
+      else ensureVectors(store, shopId, { force: true });
       // نص المنشورات المربوطة (دفعة صغيرة في كل رفع): ليعرف الموظف المادة إن نسخ الزبون شرح المنشور
       const captions = await refreshCaptions({ store, shopId, graph: deps.env?.GRAPH_VERSION, fetchFn: deps.fetchFn }).catch(() => 0);
       return json({ ok: true, counts: await store.catalogCounts(shopId), captions });
@@ -213,6 +216,24 @@ export async function handleApi(request, url, deps) {
       return json(await learnStep(async () => addByOwner(store, shopId, await body(request))));
     case 'POST /learning/decide':
       return json(await learnStep(async () => decide(store, shopId, await body(request))));
+    case 'GET /product-notes':
+      // 📝 وصف المواد وأسماؤها الشائعة للمراجعة (product_notes.js)
+      return json(await listNotes(store, shopId));
+    case 'PUT /product-notes': {
+      // تعديل صاحب المحل يغلب المولَّد. null = رجوع للمولَّد، وحقل غائب = بلا تغيير
+      const b = await body(request);
+      const note = await noteStep(() => setOwnerNote(store, shopId, {
+        pid: b.pid, desc: 'desc' in b ? b.desc : undefined, names: 'names' in b ? b.names : undefined,
+      }));
+      ensureVectors(store, shopId, { force: true });
+      return json({ ok: true, note });
+    }
+    case 'POST /product-notes/generate': {
+      // «ولّد الآن» من البرنامج: جولة واحدة (حتى 40 مادة)، ويكمل الباقي مع المزامنة كل 5 دقائق
+      const r = await runNotes(store, shopId, deps);
+      if (r.done) ensureVectors(store, shopId, { force: true });
+      return json({ ...r, stats: (await listNotes(store, shopId)).stats });
+    }
     case 'POST /test-chat': {
       // 🧪 تجربة الموظف من داخل البرنامج بلا فيسبوك ولا واتساب
       const b = await body(request);
@@ -234,6 +255,28 @@ export async function handleApi(request, url, deps) {
     }
     default:
       throw new HttpError(404, 'مسار غير معروف');
+  }
+}
+
+/** جولة توليد وصف المواد بنموذج المحل، ضمن حصة من الحد اليومي تترك الباقي لردود الزبائن. */
+async function runNotes(store, shopId, deps) {
+  try {
+    const shop = await store.getShop(shopId);
+    const secrets = await store.shopSecrets(shop);
+    const llm = makeLlm(secrets?.ai ?? {}, deps.fetchFn ?? fetch);
+    const cap = Math.floor(Number(shop?.settings?.dailyCap ?? deps.env?.DAILY_LLM_CAP ?? 1500) * NOTES.QUOTA_SHARE);
+    return await enrichNotes({ store, llm, shopId, quota: () => store.takeLlmQuota(shopId, cap) });
+  } catch {
+    return { done: 0, failed: 0 };
+  }
+}
+
+async function noteStep(fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof NoteError) throw new HttpError(e.status, e.message);
+    throw e;
   }
 }
 

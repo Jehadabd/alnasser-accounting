@@ -14,6 +14,20 @@ const MAX_BATCH = 90; // D1: أقل من 100 عبارة في الدفعة الو
 /** نسخة طريقة الفهرسة: ارفعها عند تغيير indexText فيُعاد فهرسة كل محل عند أول بحث. */
 export const FTS_V = 2;
 
+// المادة مع وصفها وأسمائها الشائعة (product_notes.js): تعديل صاحب المحل يغلب المولَّد
+const P_NOTES = `p.*, COALESCE(n.owner_desc, n.gen_desc) AS about, COALESCE(n.owner_names, n.gen_names) AS ai_names`;
+const J_NOTES = 'LEFT JOIN product_notes n ON n.shop_id = p.shop_id AND n.pid = p.pid';
+
+/** أسماء JSON مخزّنة ← نص للفهرس. */
+function namesText(json) {
+  try {
+    const v = JSON.parse(json ?? 'null');
+    return Array.isArray(v) ? v.join(' ') : '';
+  } catch {
+    return '';
+  }
+}
+
 export class Store {
   /** @param {any} db D1Database  @param {string} encKey */
   constructor(db, encKey) {
@@ -392,6 +406,7 @@ export class Store {
   async syncCatalog(shopId, { products = [], deleted = [], links = [], full = false }) {
     const t = nowIso();
     const stmts = [];
+    const names = products.length ? await this.noteNames(shopId) : new Map();
     if (full) {
       stmts.push(this.db.prepare('DELETE FROM products_fts WHERE shop_id = ?').bind(shopId));
       stmts.push(this.db.prepare('DELETE FROM products WHERE shop_id = ?').bind(shopId));
@@ -405,6 +420,7 @@ export class Store {
       );
       stmts.push(this.db.prepare('DELETE FROM products WHERE shop_id = ? AND pid = ?').bind(shopId, pid));
       stmts.push(this.db.prepare('DELETE FROM product_links WHERE shop_id = ? AND pid = ?').bind(shopId, pid));
+      stmts.push(this.db.prepare('DELETE FROM product_notes WHERE shop_id = ? AND pid = ?').bind(shopId, pid));
     }
     for (const p of products) {
       const pid = Number(p.id);
@@ -434,7 +450,7 @@ export class Store {
           .prepare(
             'INSERT INTO products_fts (rowid, norm, shop_id, pid) SELECT rowid, ?, ?, ? FROM products WHERE shop_id = ? AND pid = ?',
           )
-          .bind(indexText(p.name, p.category, p.barcode, aliases), shopId, pid, shopId, pid),
+          .bind(indexText(p.name, p.category, p.barcode, aliases, names.get(pid)), shopId, pid, shopId, pid),
       );
     }
     for (const l of links) {
@@ -459,9 +475,13 @@ export class Store {
   }
 
   async catalogCounts(shopId) {
-    const a = await this.db.prepare('SELECT COUNT(*) AS n FROM products WHERE shop_id = ?').bind(shopId).first();
+    const a = await this.db
+      .prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN TRIM(IFNULL(category, '')) = '' THEN 1 ELSE 0 END) AS nocat FROM products WHERE shop_id = ?`)
+      .bind(shopId)
+      .first();
     const b = await this.db.prepare('SELECT COUNT(*) AS n FROM product_links WHERE shop_id = ?').bind(shopId).first();
-    return { products: a?.n ?? 0, links: b?.n ?? 0 };
+    // uncategorized: كم مادة وصلت بلا قسم (القسم يُرفع من بطاقة المادة في البرنامج)
+    return { products: a?.n ?? 0, links: b?.n ?? 0, uncategorized: a?.nocat ?? 0 };
   }
 
   /** يعيد فهرسة مواد المحل إن كانت مفهرسة بطريقة أقدم (مرة واحدة بعد كل تحديث للتطبيع). */
@@ -469,7 +489,8 @@ export class Store {
     const s = await this.db.prepare('SELECT fts_v FROM shops WHERE id = ?').bind(shopId).first();
     if (!s || Number(s.fts_v) >= FTS_V) return;
     const { results } = await this.db
-      .prepare('SELECT rowid, pid, name, category, barcode, aliases FROM products WHERE shop_id = ?')
+      .prepare(`SELECT p.rowid, p.pid, p.name, p.category, p.barcode, p.aliases, COALESCE(n.owner_names, n.gen_names) AS ai_names
+                FROM products p ${J_NOTES} WHERE p.shop_id = ?`)
       .bind(shopId)
       .all();
     const stmts = [this.db.prepare('DELETE FROM products_fts WHERE shop_id = ?').bind(shopId)];
@@ -477,11 +498,45 @@ export class Store {
       stmts.push(
         this.db
           .prepare('INSERT INTO products_fts (rowid, norm, shop_id, pid) VALUES (?, ?, ?, ?)')
-          .bind(p.rowid, indexText(p.name, p.category, p.barcode, p.aliases), shopId, p.pid),
+          .bind(p.rowid, indexText(p.name, p.category, p.barcode, p.aliases, namesText(p.ai_names)), shopId, p.pid),
       );
     }
     stmts.push(this.db.prepare('UPDATE shops SET fts_v = ? WHERE id = ?').bind(FTS_V, shopId));
     await this._batch(stmts);
+  }
+
+  /** الأسماء الشائعة الفعّالة لمواد المحل: Map pid → نص للفهرس. */
+  async noteNames(shopId) {
+    const { results } = await this.db
+      .prepare('SELECT pid, COALESCE(owner_names, gen_names) AS names FROM product_notes WHERE shop_id = ?')
+      .bind(shopId)
+      .all();
+    return new Map((results ?? []).map((r) => [Number(r.pid), namesText(r.names)]));
+  }
+
+  /** يعيد فهرسة مواد محددة (بعد توليد وصفها أو تعديله). */
+  async reindexProducts(shopId, pids) {
+    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))];
+    for (let i = 0; i < ids.length; i += 50) {
+      const part = ids.slice(i, i + 50);
+      const { results } = await this.db
+        .prepare(
+          `SELECT p.rowid, p.pid, p.name, p.category, p.barcode, p.aliases, COALESCE(n.owner_names, n.gen_names) AS ai_names
+           FROM products p ${J_NOTES} WHERE p.shop_id = ? AND p.pid IN (${part.map(() => '?').join(',')})`,
+        )
+        .bind(shopId, ...part)
+        .all();
+      const stmts = [];
+      for (const p of results ?? []) {
+        stmts.push(this.db.prepare('DELETE FROM products_fts WHERE rowid = ?').bind(p.rowid));
+        stmts.push(
+          this.db
+            .prepare('INSERT INTO products_fts (rowid, norm, shop_id, pid) VALUES (?, ?, ?, ?)')
+            .bind(p.rowid, indexText(p.name, p.category, p.barcode, p.aliases, namesText(p.ai_names)), shopId, p.pid),
+        );
+      }
+      if (stmts.length) await this._batch(stmts);
+    }
   }
 
   /**
@@ -509,7 +564,7 @@ export class Store {
     for (const { q, level } of queries) {
       const { results } = await this.db
         .prepare(
-          `SELECT p.* FROM products_fts f JOIN products p ON p.rowid = f.rowid
+          `SELECT ${P_NOTES} FROM products_fts f JOIN products p ON p.rowid = f.rowid ${J_NOTES}
            WHERE products_fts MATCH ? AND f.shop_id = ? ORDER BY bm25(products_fts) LIMIT ?`,
         )
         .bind(q, shopId, limit)
@@ -525,7 +580,8 @@ export class Store {
   /** كل مواد المحل باختصار (رقم، اسم، قسم) حتى [limit]: للبحث الذكي في المحل الصغير. */
   async productNames(shopId, limit = 120) {
     const { results } = await this.db
-      .prepare('SELECT pid, name, category FROM products WHERE shop_id = ? ORDER BY pid LIMIT ?')
+      .prepare(`SELECT p.pid, p.name, p.category, p.aliases, COALESCE(n.owner_desc, n.gen_desc) AS about, COALESCE(n.owner_names, n.gen_names) AS ai_names
+                FROM products p ${J_NOTES} WHERE p.shop_id = ? ORDER BY p.pid LIMIT ?`)
       .bind(shopId, limit + 1)
       .all();
     return results ?? [];
@@ -545,14 +601,14 @@ export class Store {
     const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 30);
     if (!ids.length) return [];
     const { results } = await this.db
-      .prepare(`SELECT * FROM products WHERE shop_id = ? AND pid IN (${ids.map(() => '?').join(',')})`)
+      .prepare(`SELECT ${P_NOTES} FROM products p ${J_NOTES} WHERE p.shop_id = ? AND p.pid IN (${ids.map(() => '?').join(',')})`)
       .bind(shopId, ...ids)
       .all();
     return results ?? [];
   }
 
   async getProduct(shopId, pid) {
-    return this.db.prepare('SELECT * FROM products WHERE shop_id = ? AND pid = ?').bind(shopId, Number(pid)).first();
+    return this.db.prepare(`SELECT ${P_NOTES} FROM products p ${J_NOTES} WHERE p.shop_id = ? AND p.pid = ?`).bind(shopId, Number(pid)).first();
   }
 
   /** رابط منشور واحد (https) لكل مادة لها منشور مسجّل: Map pid → url. */
@@ -617,7 +673,7 @@ export class Store {
 
   async productByLink(shopId, key) {
     return this.db
-      .prepare('SELECT p.* FROM product_links l JOIN products p ON p.shop_id = l.shop_id AND p.pid = l.pid WHERE l.shop_id = ? AND l.link_key = ?')
+      .prepare(`SELECT ${P_NOTES} FROM product_links l JOIN products p ON p.shop_id = l.shop_id AND p.pid = l.pid ${J_NOTES} WHERE l.shop_id = ? AND l.link_key = ?`)
       .bind(shopId, key)
       .first();
   }

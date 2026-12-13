@@ -4,6 +4,7 @@
 import { asciiDigits, extractIraqiPhone, normalizeArabic } from '../util.js';
 import { addOpenQuestion, learnFromOrder, noteMiss } from '../learning.js';
 import { smartSearch } from './smart_search.js';
+import { readNames } from '../product_notes.js';
 
 /** أقصى عدد طلبات مفتوحة (محجوزة) لمحادثة واحدة. */
 export const MAX_OPEN_ORDERS = 3;
@@ -153,7 +154,9 @@ export function productView(p, settings = {}) {
     stock: stockOf(p, settings).label,
   };
   if (p.category) v.category = p.category;
-  if (p.aliases) v.also_called = String(p.aliases).slice(0, 120);
+  const also = [p.aliases, ...readNames(p.ai_names)].filter(Boolean).join('، ');
+  if (also) v.also_called = String(also).slice(0, 120);
+  if (p.about) v.about = String(p.about).slice(0, 120);
   return v;
 }
 
