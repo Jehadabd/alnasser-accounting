@@ -1,7 +1,7 @@
 // 🧰 أدوات الموظف الذكي: النموذج لا يرى الكاتالوج كاملاً؛ يطلب ما يحتاجه فقط (توفير توكنات،
 // وأسعار حيّة). كل أداة تعيد JSON مختصراً، وكل ما يمس المال يبقى «طلباً» ينتظر موافقة المحل.
 
-import { asciiDigits, extractIraqiPhone } from '../util.js';
+import { asciiDigits, extractIraqiPhone, normalizeArabic } from '../util.js';
 
 const ITEMS_SCHEMA = {
   type: 'array',
@@ -9,10 +9,11 @@ const ITEMS_SCHEMA = {
     type: 'object',
     properties: {
       id: { type: 'integer', description: 'رقم المادة من نتيجة البحث' },
+      name: { type: 'string', description: 'اسم المادة كما ذكرته للزبون (إن لم يكن رقمها أمامك)' },
       qty: { type: 'number' },
       price: { type: 'string', enum: ['retail', 'wholesale'] },
     },
-    required: ['id', 'qty'],
+    required: ['qty'],
   },
 };
 
@@ -141,7 +142,10 @@ export async function runTool(name, args, ctx) {
     case 'quote_order': {
       const q = await priceItems(store, shopId, args?.items);
       if (q.error) return { result: { error: q.error } };
-      return { result: { lines: q.items, total: q.total, delivery: 'غير محسوبة', summary: q.summary } };
+      // السلة تُحفظ في الخادم: إن أرسل الزبون بياناته بعدها ونسي النموذج create_order، يسجّله الخادم منها.
+      const cart = q.items.map(({ id, qty, price_kind }) => ({ id, qty, price: price_kind }));
+      ctx.conv.facts = await store.setCart(ctx.conv.id, { items: cart, at: Date.now() });
+      return { result: { lines: q.items, total: q.total, delivery: 'غير محسوبة', summary: q.summary }, quoted: q };
     }
     case 'create_order': {
       const conv = await store.getConversation(ctx.conv.id);
@@ -160,11 +164,13 @@ export async function runTool(name, args, ctx) {
         items,
         note: args?.note ? String(args.note).slice(0, 500) : null,
       });
+      ctx.conv.facts = await store.setCart(ctx.conv.id, null);
       await ctx.notify?.(`🛒 طلب جديد #${orderId} (${ctx.platform})\n${f.name} — ${f.phone}\n` +
         q.items.map((i) => `• ${i.name} × ${fmt(i.qty)} = ${fmt(i.line_total)}`).join('\n') + `\nالمجموع: ${fmt(q.total)} دينار (بدون التوصيل)`);
       return {
         result: { ok: true, order_id: orderId, status: 'بانتظار تأكيد المحل', total: q.total, summary: q.summary },
         orderId,
+        quoted: q,
       };
     }
     case 'handoff_to_human': {
@@ -195,6 +201,19 @@ function unitWord(unit, qty) {
 }
 
 /**
+ * المادة باسمها: نتائج الأدوات لا تبقى في السجل، فالنموذج في الأدوار اللاحقة يعرف الاسم لا الرقم.
+ * يُقبل التطابق التام بعد التطبيع، أو نتيجة بحث وحيدة؛ وإلا null (لا تخمين بين مادتين).
+ */
+async function productByName(store, shopId, name) {
+  const n = normalizeArabic(String(name ?? '').replace(/[«»"]/g, ' ')).trim();
+  if (!n) return null;
+  const rows = await store.searchProducts(shopId, n, 6);
+  const exact = rows.filter((r) => normalizeArabic(r.name).trim() === n);
+  const hit = exact.length === 1 ? exact[0] : rows.length === 1 ? rows[0] : null;
+  return hit ? store.getProduct(shopId, hit.pid) : null;
+}
+
+/**
  * يسعّر بنود الطلب من أسعار المحل الحيّة (الخادم هو من يحسب، لا النموذج).
  * يدمج البنود المكررة لنفس المادة ونفس نوع السعر.
  * @returns {Promise<{error?: string, items?: any[], total?: number, summary?: string}>}
@@ -205,8 +224,8 @@ export async function priceItems(store, shopId, rawItems) {
   for (const it of list) {
     const qty = Number(it?.qty);
     if (!(qty > 0) || qty > 1e6) return { error: `كمية غير صحيحة للمادة ${it?.id}` };
-    const p = await store.getProduct(shopId, it?.id);
-    if (!p) return { error: `رقم مادة غير موجود: ${it?.id}. ابحث عنها أولاً بـ search_products` };
+    const p = (it?.id != null && (await store.getProduct(shopId, it.id))) || (await productByName(store, shopId, it?.name));
+    if (!p) return { error: `المادة ${it?.name ?? it?.id ?? ''} غير موجودة أو غير محددة. ابحث عنها أولاً بـ search_products` };
     const kind = it.price === 'wholesale' && p.wholesale > 0 ? 'wholesale' : 'retail';
     const unitPrice = Number(kind === 'wholesale' ? p.wholesale : p.retail) || 0;
     if (!(unitPrice > 0)) return { error: `لا يوجد سعر للمادة «${p.name}»: حوّل الزبون لموظف (handoff_to_human)` };

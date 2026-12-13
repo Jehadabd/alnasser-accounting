@@ -5,6 +5,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show WebSocket;
 
 import 'package:http/http.dart' as http;
 
@@ -93,6 +94,15 @@ class SalesAgentClient {
     bool full = false,
   }) =>
       _send('PUT', '/catalog', body: {'products': products, 'deleted': deleted, 'links': links, 'full': full});
+
+  /// اتصال دائم يصل منه حدث فوري ({"kind":"order"|"comment"|"hello"}) لحظة تسجيل طلب أو تعليق.
+  Future<WebSocket> live() async {
+    final u = _u('/live');
+    final ws = await WebSocket.connect(u.replace(scheme: u.scheme == 'https' ? 'wss' : 'ws').toString(),
+        headers: {'authorization': 'License $licenseToken'}).timeout(const Duration(seconds: 20));
+    ws.pingInterval = const Duration(seconds: 30);
+    return ws;
+  }
 
   /// ملخص خفيف يُسأل كل بضع ثوانٍ: {last_order_id, pending_comments, comments_stamp}.
   Future<Map<String, dynamic>> inbox() => _send('GET', '/inbox');

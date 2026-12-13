@@ -23,10 +23,11 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
   }
 
   /**
-   * @param {{messages: any[], tools?: any[], maxTokens?: number, temperature?: number}} req
+   * @param {{messages: any[], tools?: any[], toolChoice?: any, maxTokens?: number, temperature?: number}} req
+   *   toolChoice: {type:'function', function:{name}} يُلزم النموذج بأداة واحدة (استخراج منظَّم)
    * @returns {Promise<{message: any, usage?: any, model: string}>}
    */
-  async function chat({ messages, tools, maxTokens = 400, temperature = 0.3 }) {
+  async function chat({ messages, tools, toolChoice, maxTokens = 400, temperature = 0.3 }) {
     if (!attempts.length) throw new LlmError('لا يوجد نموذج ذكاء بمفتاح صالح');
     let last;
     for (const a of attempts) {
@@ -36,7 +37,7 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
         const body = { model: a.model, messages, max_tokens: maxTokens, temperature };
         if (tools?.length) {
           body.tools = tools;
-          body.tool_choice = 'auto';
+          body.tool_choice = toolChoice ?? 'auto';
         }
         const r = await fetchFn(PROVIDERS[a.provider], {
           method: 'POST',

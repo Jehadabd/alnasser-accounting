@@ -9,6 +9,7 @@ import { originOf } from './oauth.js';
 import { handleOwner, metaAppOf } from './server_config.js';
 import { PROVIDERS } from './agent/llm.js';
 import { COMMENT_MODES, approveComment } from './comments.js';
+import { openLive } from './hub.js';
 
 const PLATFORMS = new Set(['facebook', 'instagram', 'whatsapp', 'tiktok']);
 const MAX_BODY = 2 * 1024 * 1024;
@@ -141,6 +142,8 @@ export async function handleApi(request, url, deps) {
       await store.syncCatalog(shopId, { products, deleted, links, full: b.full === true });
       return json({ ok: true, counts: await store.catalogCounts(shopId) });
     }
+    case 'GET /live':
+      return openLive(request, deps.env, shopId);
     case 'GET /inbox': {
       return json(await store.inbox(shopId));
     }

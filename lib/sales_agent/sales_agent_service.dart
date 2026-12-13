@@ -4,11 +4,13 @@
 //   • من يحق له: حساب المالك، أو من فُتح له «الذكاء الاصطناعي» أو «المزامنة»، أو اشتراك المزامنة
 //     (الخادم يتحقق من الشيء نفسه بالترخيص الموقَّع)، والمستخدم مدير أو له «كل صلاحيات واتساب».
 //   • المزامنة: ترفع ما تغيّر من المواد والروابط فقط (بصمة لكل مادة) كل 5 دقائق على الجهاز الرئيسي.
-//   • التحديث الفوري: كل 8 ثوانٍ سؤال خفيف للخادم (/inbox: رقم آخر طلب وعدد التعليقات المنتظرة)،
-//     ولا تُسحب القوائم إلا إذا تغيّر شيء. الشاشات تستمع إلى [changes] وتعيد التحميل وحدها.
+//   • التحديث الفوري: اتصال WebSocket دائم (/live) يصل منه حدث لحظة تسجيل طلب أو تعليق، فيسحب
+//     البرنامج فوراً. احتياطاً: سؤال خفيف (/inbox) كل 8 ثوانٍ إن انقطع الاتصال، وكل دقيقة وهو متصل.
+//     الشاشات تستمع إلى [changes] وتعيد التحميل وحدها.
 //   • لا تُنشأ فاتورة ولا يُخصم مخزون تلقائياً: «موافقة» تفتح فاتورة جاهزة يحفظها صاحب المحل.
 
 import 'dart:async';
+import 'dart:io' show WebSocket;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -141,6 +143,8 @@ class SalesAgentService {
   static const liveEvery = Duration(seconds: 8);
   static Timer? _live;
   static bool _polling = false;
+  static bool _pollAgain = false;
+  static DateTime _lastPoll = DateTime.fromMillisecondsSinceEpoch(0);
   static String _commentsStamp = '';
   static int _fails = 0;
   static DateTime _retryAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -154,8 +158,16 @@ class SalesAgentService {
 
   /// سؤال خفيف للخادم؛ يسحب الطلبات فقط إن وصل جديد. الأخطاء تُبطئ المحاولة (حتى 5 دقائق) ولا تُزعج.
   static Future<void> pollNow({bool force = false}) async {
-    if (_polling || (!force && DateTime.now().isBefore(_retryAt))) return;
+    if (_polling) {
+      // حدث وصل أثناء سؤال جارٍ: نعيد السؤال بعده حتى لا يضيع.
+      if (force) _pollAgain = true;
+      return;
+    }
+    if (!force && DateTime.now().isBefore(_retryAt)) return;
+    // وهو متصل بالحدث الفوري يكفي سؤال احتياطي كل دقيقة.
+    if (!force && _ws != null && DateTime.now().difference(_lastPoll) < const Duration(seconds: 60)) return;
     _polling = true;
+    _lastPoll = DateTime.now();
     SalesAgentClient? c;
     try {
       if (!licensed || !await enabled()) return;
@@ -182,7 +194,61 @@ class SalesAgentService {
     } finally {
       c?.close();
       _polling = false;
+      if (_pollAgain) {
+        _pollAgain = false;
+        unawaited(pollNow(force: true));
+      }
     }
+  }
+
+  // ───────────────────────── الحدث الفوري (WebSocket) ─────────────────────────
+
+  static WebSocket? _ws;
+  static bool _wsConnecting = false;
+  static int _wsFails = 0;
+  static Timer? _wsRetry;
+
+  /// متصل الآن بالحدث الفوري؟
+  static bool get liveConnected => _ws != null;
+
+  static Future<void> _connectLive() async {
+    if (_wsConnecting || _ws != null) return;
+    _wsConnecting = true;
+    try {
+      if (!licensed || !await enabled()) {
+        _scheduleLive(const Duration(minutes: 1));
+        return;
+      }
+      final c = await client();
+      final WebSocket ws;
+      try {
+        ws = await c.live();
+      } finally {
+        c.close();
+      }
+      _ws = ws;
+      _wsFails = 0;
+      ws.listen((_) => pollNow(force: true), onDone: _liveDown, onError: (_) => _liveDown(), cancelOnError: true);
+      unawaited(pollNow(force: true)); // ما فات أثناء الانقطاع
+    } catch (e) {
+      _wsFails++;
+      debugPrint('🛍️ الحدث الفوري: $e');
+      _scheduleLive();
+    } finally {
+      _wsConnecting = false;
+    }
+  }
+
+  static void _liveDown() {
+    _ws = null;
+    _wsFails++;
+    _scheduleLive();
+  }
+
+  /// إعادة الاتصال بتباطؤ متدرج (2، 4، 8… حتى دقيقتين).
+  static void _scheduleLive([Duration? after]) {
+    _wsRetry?.cancel();
+    _wsRetry = Timer(after ?? Duration(seconds: math.min(120, 2 << math.min(_wsFails, 6))), _connectLive);
   }
 
   static Timer? _timer;
@@ -193,6 +259,7 @@ class SalesAgentService {
     _live?.cancel();
     _live = Timer.periodic(liveEvery, (_) => pollNow());
     Future.delayed(const Duration(seconds: 3), () => pollNow(force: true));
+    _scheduleLive(const Duration(seconds: 2));
     if (!SeatService.isPrimary) return;
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => _tick());
     Future.delayed(const Duration(seconds: 45), _tick);

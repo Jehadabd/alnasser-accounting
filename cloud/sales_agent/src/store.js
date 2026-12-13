@@ -18,6 +18,14 @@ export class Store {
   constructor(db, encKey) {
     this.db = db;
     this.encKey = encKey;
+    /** يُستدعى عند وصول طلب أو تعليق ينتظر: (shopId, kind) ← يدفع حدثاً فورياً للبرنامج المتصل. */
+    this.onChange = null;
+  }
+
+  async _changed(shopId, kind) {
+    try {
+      await this.onChange?.(shopId, kind);
+    } catch {}
   }
 
   async _batch(stmts) {
@@ -448,7 +456,7 @@ export class Store {
   /** آخر [n] رسالة بترتيب زمني. */
   async recentMessages(convId, n) {
     const { results } = await this.db
-      .prepare('SELECT id, role, content FROM messages WHERE conv_id = ? ORDER BY id DESC LIMIT ?')
+      .prepare('SELECT id, role, content, created_at FROM messages WHERE conv_id = ? ORDER BY id DESC LIMIT ?')
       .bind(convId, n)
       .all();
     return results.reverse();
@@ -515,7 +523,24 @@ export class Store {
       )
       .bind(shopId, convId, platform, customerName ?? null, phone ?? null, address ?? null, JSON.stringify(items), note ?? null, nowIso())
       .first();
+    await this._changed(shopId, 'order');
     return r.id;
+  }
+
+  /** وقت آخر طلب في المحادثة (لمنع تسجيل الطلب نفسه مرتين). */
+  async lastOrderAt(convId) {
+    const r = await this.db.prepare('SELECT MAX(created_at) AS t FROM orders WHERE conv_id = ?').bind(convId).first();
+    return r?.t ?? null;
+  }
+
+  /** سلة المحادثة: آخر ما سعّره الخادم للزبون (quote_order)، أو null بعد تسجيل الطلب. */
+  async setCart(convId, cart) {
+    const c = await this.getConversation(convId);
+    const facts = { ...(c?.facts ?? {}) };
+    if (cart) facts.cart = cart;
+    else delete facts.cart;
+    await this.db.prepare('UPDATE conversations SET facts_json = ? WHERE id = ?').bind(JSON.stringify(facts), convId).run();
+    return facts;
   }
 
   async listOrders(shopId, afterId = 0, limit = 100) {
@@ -561,6 +586,7 @@ export class Store {
       .bind(c.commentId, c.platform, c.shopId, c.channelId, c.postId ?? null, c.fromId ?? null, c.fromName ?? null, c.text,
         c.productPid ?? null, c.public ?? null, c.private ?? null, c.status, c.note ?? null, c.createdAt ?? now, now)
       .first();
+    if (r && c.status === 'pending') await this._changed(c.shopId, 'comment');
     return !!r;
   }
 

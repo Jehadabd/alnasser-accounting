@@ -7,6 +7,7 @@
 //   GET|POST /webhooks/meta/s/<hookId>   نفسه لتطبيق ميتا الخاص بمحل (سرّه ورمز تحققه من meta_apps)
 //   *    /oauth/meta/...         الطريقة الثالثة: ربط ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك — انظر oauth.js
 //   *    /api/v1/...             برنامج الحاسوب (ترخيص موقَّع) — انظر api.js
+//   GET  /api/v1/live            WebSocket: حدث فوري للبرنامج عند طلب أو تعليق جديد — انظر hub.js (ربط HUB)
 //
 // الأسرار (wrangler secret put): ENC_KEY. مفاتيح ميتا يُدخلها المالك من شاشة «الخادم» (أو META_APP_ID/META_APP_SECRET/META_VERIFY_TOKEN هنا وتغلب)
 // اختياري: OWNER_LIC = رقم ترخيص المالك (يقصر شاشة الخادم عليه)
@@ -21,12 +22,16 @@ import { legalPage } from './legal.js';
 import { Store } from './store.js';
 import { HttpError, json } from './util.js';
 import { metaAppOf, webhookAuthOf } from './server_config.js';
+import { hubNotifier } from './hub.js';
+
+export { InboxHub } from './hub.js';
 
 export function makeHandler({ fetchFn } = {}) {
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
       const store = new Store(env.DB, env.ENC_KEY);
+      store.onChange = hubNotifier(env);
       const deps = { store, env, fetchFn: fetchFn ?? fetch };
       try {
         if (url.pathname === '/health') return json({ ok: true });

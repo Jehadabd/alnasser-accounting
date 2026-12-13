@@ -21,3 +21,12 @@ LICENSE_PUBLIC_KEY_HEX = "e35d89ce1ed6066e285ceab0624a19b8f42acac8eabbf29958e34a
 GRAPH_VERSION = "v21.0"
 # حدّ يومي لاستدعاءات نموذج الذكاء لكل محل (حماية الحصة المجانية)
 DAILY_LLM_CAP = "1500"
+
+# 📡 الحدث الفوري للبرنامج (WebSocket لكل محل) — انظر src/hub.js
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "InboxHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InboxHub"]
