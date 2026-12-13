@@ -2,7 +2,7 @@
 //
 // 🛍️ الموظف الذكي للمبيعات: يرد على زبائن فيسبوك وإنستغرام وواتساب من السحابة حتى والحاسبة مطفأة.
 // بشكل شاشات الإعدادات الموحّد (settings_kit): رأس كحلي، بطاقات SetCard، وتبويبات بشكل أقراص.
-// تبويبات: ربط الصفحات • المحل • المواد (أسماء أخرى وروابط) • التعلّم • تجربة.
+// تبويبات: ربط الصفحات • المحل • المواد (أسماء أخرى وروابط) • التعلّم • الأوصاف • تجربة.
 // الطلبات والتعليقات في شاشة مستقلة لها زر في الصفحة الرئيسية (sales_inbox_screen.dart).
 // الربط اليدوي (واتساب أو تطبيق ميتا خاص بالمحل) في شاشة منفصلة، لا يظهر لمن لا يحتاجه.
 
@@ -38,6 +38,7 @@ import 'sales_agent_store.dart';
 
 part 'sales_inbox_screen.dart';
 part 'sales_learning_tab.dart';
+part 'sales_notes_tab.dart';
 
 const _fbBlue = Color(0xFF1877F2);
 
@@ -70,9 +71,10 @@ class _SalesAgentScreenState extends State<SalesAgentScreen> {
           _TabLabel(Icons.storefront_rounded, 'المحل'),
           _TabLabel(Icons.inventory_2_outlined, 'المواد'),
           _TabLabel(Icons.psychology_alt_outlined, 'التعلّم'),
+          _TabLabel(Icons.description_outlined, 'الأوصاف'),
           _TabLabel(Icons.chat_bubble_outline_rounded, 'تجربة'),
         ],
-        views: const [_ChannelsTab(), _SetupTab(), _LinksTab(), _LearningTab(), _TestTab()],
+        views: const [_ChannelsTab(), _SetupTab(), _LinksTab(), _LearningTab(), _NotesTab(), _TestTab()],
       );
 }
 
@@ -354,6 +356,8 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
             Wrap(spacing: 6, runSpacing: 6, children: [
               SetStatusPill('المواد: ${s['counts']?['products'] ?? 0}', ok: true, icon: Icons.inventory_2_outlined),
               SetStatusPill('الروابط: ${s['counts']?['links'] ?? 0}', ok: true, icon: Icons.link_rounded),
+              if (((s['counts']?['uncategorized'] ?? 0) as num) > 0)
+                SetStatusPill('بلا قسم: ${s['counts']?['uncategorized']}', ok: false, icon: Icons.folder_off_outlined),
               SetStatusPill('النماذج: ${s['ai']?['models'] ?? 0}', ok: (s['ai']?['models'] ?? 0) != 0, icon: Icons.auto_awesome_rounded),
               SetStatusPill(s['telegram'] == true ? 'تيليجرام مفعّل' : 'تيليجرام غير مفعّل', ok: s['telegram'] == true, icon: Icons.notifications_active_outlined),
             ]),

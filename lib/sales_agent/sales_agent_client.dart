@@ -162,6 +162,22 @@ class SalesAgentClient {
   /// إضافة يدوية: سؤال بجوابه (kind faq)، أو اسم آخر لمادة (kind alias مع pid).
   Future<void> learningAdd(Map<String, Object?> item) => _send('POST', '/learning/add', body: item);
 
+  // ───────────── 📝 وصف المواد وأسماؤها الشائعة ─────────────
+
+  /// كل المواد بوصفها وأسمائها: items[{pid, name, category, desc, names, ai:{desc, names}, state}], stats.
+  /// state: owner (عدّلته أنت) | ai (مولَّد) | unclear (النموذج لم يفهم الاسم) | waiting (لم يُولَّد بعد).
+  Future<Map<String, dynamic>> productNotes() => _send('GET', '/product-notes');
+
+  /// تعديلك يغلب المولَّد. أرسل null للرجوع للمولَّد، واترك الحقل (لا تمرّره) ليبقى كما هو.
+  Future<Map<String, dynamic>> putProductNote(int pid, {Object? desc = keepNoteField, Object? names = keepNoteField}) => _send('PUT', '/product-notes', body: {
+        'pid': pid,
+        if (!identical(desc, keepNoteField)) 'desc': desc,
+        if (!identical(names, keepNoteField)) 'names': names,
+      });
+
+  /// «ولّد الآن»: جولة واحدة (حتى 40 مادة)، والباقي يُكمَل مع المزامنة. يعيد {done, failed, stats}.
+  Future<Map<String, dynamic>> generateProductNotes() => _send('POST', '/product-notes/generate');
+
   // ───────────── 👑 شاشة «الخادم» (حساب المالك فقط؛ الخادم نفسه يرفض غيره) ─────────────
 
   /// حالة الخادم وما يُلصق في ميتا والاستهلاك اليومي. لا يحمل App Secret أبداً.
@@ -193,3 +209,6 @@ class SalesAgentClient {
 
   void close() => _http.close();
 }
+
+/// قيمة «بلا تغيير» لحقول putProductNote (تختلف عن null التي تعني الرجوع للمولَّد).
+const Object keepNoteField = Object();
