@@ -17,7 +17,7 @@ const MAX_BODY = 2 * 1024 * 1024;
 
 /** الإعدادات المسموح بها (لا يُخزَّن غيرها) وأنواعها. */
 const SETTINGS = {
-  shopName: 'str', address: 'str', hours: 'str', delivery: 'str', extra: 'str', dialect: 'str',
+  shopName: 'str', address: 'str', hours: 'str', delivery: 'str', payment: 'str', extra: 'str', dialect: 'str',
   paused: 'bool', showQty: 'bool', lowStock: 'num', stockMode: 'stock', availMonths: 'num', suggestRelated: 'bool', handoffHours: 'num', dailyCap: 'num', debounceMs: 'num',
   comments: 'mode', commentsPerHour: 'num',
 };

@@ -73,14 +73,7 @@ export async function refreshCaptions({ store, shopId, graph = 'v21.0', fetchFn 
       const id = k.slice('facebook:'.length);
       for (const ch of fb) {
         // ريلز/فيديو ← description، صورة ← name، منشور ← message (بمعرّف الصفحة_المنشور)
-        let text = null;
-        for (const [node, field] of [[id, 'description'], [id, 'name'], [`${ch.externalId}_${id}`, 'message']]) {
-          const r = await g(node, { token: ch.token, query: { fields: field } });
-          if (r.ok && typeof r.data?.[field] === 'string' && r.data[field].trim()) {
-            text = r.data[field];
-            break;
-          }
-        }
+        const text = await fbText(g, ch, id);
         if (text) {
           got.set(k, text);
           break;
@@ -100,4 +93,80 @@ export async function productByCaption(store, shopId, text) {
   if (!hit) return null;
   const product = await store.getProduct(shopId, hit.pid);
   return product ? { key: hit.key, product } : null;
+}
+
+/** نص منشور/فيديو فيسبوك بمعرّفه: ريلز/فيديو ← description، صورة ← name، منشور ← message. */
+async function fbText(g, ch, id) {
+  for (const [node, field] of [[id, 'description'], [id, 'name'], [`${ch.externalId}_${id}`, 'message']]) {
+    const r = await g(node, { token: ch.token, query: { fields: field } });
+    if (r.ok && typeof r.data?.[field] === 'string' && r.data[field].trim()) return r.data[field];
+  }
+  return null;
+}
+
+/** رمز pfbid في روابط منشورات فيسبوك الحديثة (لا معرّف رقمي فيها). */
+export function pfbid(url) {
+  const m = /pfbid[0-9A-Za-z]{10,}/.exec(String(url ?? ''));
+  return m ? m[0] : null;
+}
+
+/**
+ * نص منشور أرسل الزبون رابطه ولم يُربط بمادة: يُجلب من صفحة المحل أو حسابه في إنستغرام ويُحفظ.
+ * [key] من linkKey (facebook:/instagram:)، أو null لرابط pfbid. يعيد {key, caption} أو null. لا يرمي.
+ */
+export async function postCaption({ store, shopId, url, key, graph = 'v21.0', fetchFn = fetch, now = Date.now() }) {
+  const pf = !key ? pfbid(url) : null;
+  const k = key ?? (pf ? `facebookpfbid:${pf}` : null);
+  if (!k || !/^(facebook|facebookpfbid|instagram):/.test(k)) return null;
+  try {
+    const old = await store.captionOf(shopId, k);
+    if (old && (old.caption ? old.fetched_at > now - STALE_MS : old.fetched_at > now - RETRY_MS)) return old.caption ? { key: k, caption: old.caption } : null;
+    const g = makeGraph({ graph, fetchFn });
+    const want = k.startsWith('instagram:') ? 'instagram' : 'facebook';
+    let caption = null;
+    for (const c of await store.listChannels(shopId)) {
+      if (c.platform !== want || caption) continue;
+      const ch = await store.channelFor(c.platform, c.external_id);
+      if (!ch?.token) continue;
+      if (want === 'instagram') {
+        const r = await g(`${ch.externalId}/media`, { token: ch.token, query: { fields: 'caption,permalink', limit: 100 } });
+        for (const m of r.ok ? r.data?.data ?? [] : []) {
+          if (typeof m?.permalink === 'string' && linkKey(m.permalink) === k && typeof m.caption === 'string') caption = m.caption;
+        }
+      } else if (pf) {
+        const r = await g(`${ch.externalId}/posts`, { token: ch.token, query: { fields: 'permalink_url,message', limit: 100 } });
+        for (const m of r.ok ? r.data?.data ?? [] : []) {
+          if (pfbid(m?.permalink_url) === pf && typeof m.message === 'string') caption = m.message;
+        }
+      } else {
+        caption = await fbText(g, ch, k.slice('facebook:'.length));
+      }
+    }
+    caption = String(caption ?? '').trim();
+    await store.putCaptions(shopId, [{ key: k, caption }], now);
+    return caption ? { key: k, caption: caption.slice(0, 2200) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * مواد المحل التي يذكرها نص المنشور: بحث بكلماته ثم ترتيب حسب نسبة كلمات اسم المادة الموجودة في النص.
+ * يعيد حتى 3 مواد (نسبة 50% فأكثر).
+ */
+export async function productsInCaption(store, shopId, caption) {
+  const text = String(caption ?? '').slice(0, 400);
+  const tokens = (x) => normalizeArabic(String(x ?? '')).replace(/[^\p{L}\p{N} ]/gu, ' ').split(' ').filter(Boolean);
+  const cw = new Set(tokens(text));
+  if (!cw.size) return [];
+  const rows = await store.searchProducts(shopId, text, 20).catch(() => []);
+  const scored = [];
+  for (const p of rows) {
+    const nw = tokens(p.name).filter((w) => w.length >= 2);
+    if (!nw.length) continue;
+    const score = nw.filter((w) => cw.has(w) || [...cw].some((c) => c.length >= 4 && w.length >= 4 && (c.startsWith(w) || w.startsWith(c)))).length / nw.length;
+    if (score >= 0.5) scored.push({ p, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 3).map((x) => x.p);
 }

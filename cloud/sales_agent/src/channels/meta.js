@@ -32,6 +32,9 @@ export function verifyChallenge(url, verifyToken) {
  * @property {string} text
  * @property {string[]} urls      روابط مشاركة (منشور/ريل) إضافة للنص
  * @property {{url?: string, waMediaId?: string}[]} images
+ * @property {{url?: string, waMediaId?: string}[]} [audios] بصمات صوتية
+ * @property {boolean} [media]   فيديو أو ملف لا نفهمه
+ * @property {'video'|'file'|'audio'} [mediaKind]
  * @property {boolean} [echo]     رسالة خرجت من الصفحة (رد بشري من صندوق ميتا أو ردّنا)
  * @property {string} [echoAppId]
  */
@@ -52,6 +55,8 @@ export function parseWebhook(body) {
         const images = [];
         const mediaIds = []; // ريلز/منشور شاركه الزبون بزر الإرسال: معرّف الوسائط يُحوَّل لاحقاً إلى رابطه الدائم
         let media = false; // مقطع فيديو أو ملف رفعه الزبون من جهازه: لا رابط له نطابقه
+        let mediaKind;
+        const audios = []; // بصمة صوتية: تُحوَّل إلى نص
         for (const a of msg.attachments ?? []) {
           const p = a?.payload ?? {};
           const id = p.reel_video_id ?? p.ig_post_media_id ?? p.media_id;
@@ -60,8 +65,14 @@ export function parseWebhook(body) {
             continue;
           }
           const u = p.url;
-          if (a.type === 'video' || a.type === 'audio' || a.type === 'file') {
+          if (a.type === 'audio') {
+            if (u) audios.push({ url: u });
+            else (media = true), (mediaKind = 'audio');
+            continue;
+          }
+          if (a.type === 'video' || a.type === 'file') {
             media = true;
+            mediaKind = a.type;
             continue;
           }
           if (!u) continue;
@@ -69,7 +80,7 @@ export function parseWebhook(body) {
           else urls.push(u); // share / reel / fallback: رابط المنشور
         }
         if (msg.reply_to?.story?.url) urls.push(msg.reply_to.story.url);
-        out.push({ platform, channelId, userId, mid: String(msg.mid), text: String(msg.text ?? ''), urls, images, mediaIds, media, echo, echoAppId: msg.app_id ? String(msg.app_id) : undefined });
+        out.push({ platform, channelId, userId, mid: String(msg.mid), text: String(msg.text ?? ''), urls, images, mediaIds, media, mediaKind, audios, echo, echoAppId: msg.app_id ? String(msg.app_id) : undefined });
       }
     }
   } else if (body?.object === 'whatsapp_business_account') {
@@ -80,8 +91,12 @@ export function parseWebhook(body) {
         const names = Object.fromEntries((v.contacts ?? []).map((c) => [c.wa_id, c.profile?.name]));
         for (const m of v.messages ?? []) {
           const images = m.type === 'image' && m.image?.id ? [{ waMediaId: m.image.id }] : [];
-          const text = m.text?.body ?? m.image?.caption ?? m.button?.text ?? m.interactive?.button_reply?.title ?? '';
-          out.push({ platform: 'whatsapp', channelId, userId: String(m.from), userName: names[m.from], mid: String(m.id), text: String(text), urls: [], images });
+          const audios = m.type === 'audio' && m.audio?.id ? [{ waMediaId: m.audio.id }] : [];
+          // فيديو أو ملف أو بصمة بلا معرّف: لا نتركه يضيع بصمت، يُحوَّل لإنسان
+          const mediaKind = m.type === 'video' ? 'video' : m.type === 'document' ? 'file' : m.type === 'audio' && !audios.length ? 'audio' : undefined;
+          const text =
+            m.text?.body ?? m.image?.caption ?? m.video?.caption ?? m.document?.caption ?? m.button?.text ?? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? '';
+          out.push({ platform: 'whatsapp', channelId, userId: String(m.from), userName: names[m.from], mid: String(m.id), text: String(text), urls: [], images, audios, media: !!mediaKind, mediaKind });
         }
       }
     }
@@ -108,9 +123,16 @@ export async function sendText({ platform, channelId, token }, userId, text, { g
 }
 
 const MAX_IMAGE = 4 * 1024 * 1024;
+export const MAX_AUDIO = 8 * 1024 * 1024;
 
 /** يحمّل صورة الزبون إلى data: URL للنموذج (حد 4 ميغا). null عند الفشل. */
 export async function fetchImage(ref, { token, graph = 'v21.0', fetchFn = fetch }) {
+  const m = await fetchMedia(ref, { token, graph, fetchFn, maxBytes: MAX_IMAGE });
+  return m ? `data:${m.type || 'image/jpeg'};base64,${m.b64}` : null;
+}
+
+/** يحمّل ملف وسائط (صورة/بصمة) من رابط ميتا أو بمعرّف واتساب. {type, b64, bytes} أو null. */
+export async function fetchMedia(ref, { token, graph = 'v21.0', fetchFn = fetch, maxBytes = MAX_AUDIO }) {
   try {
     let url = ref.url;
     const headers = {};
@@ -124,9 +146,9 @@ export async function fetchImage(ref, { token, graph = 'v21.0', fetchFn = fetch 
     const r = await fetchFn(url, { headers });
     if (!r.ok) return null;
     const buf = await r.arrayBuffer();
-    if (buf.byteLength > MAX_IMAGE) return null;
-    const type = (r.headers.get('content-type') || 'image/jpeg').split(';')[0];
-    return `data:${type};base64,${bytesToB64(buf)}`;
+    if (!buf.byteLength || buf.byteLength > maxBytes) return null;
+    const type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    return { type, b64: bytesToB64(buf), bytes: buf.byteLength };
   } catch {
     return null;
   }

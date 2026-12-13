@@ -203,6 +203,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   final _address = TextEditingController();
   final _hours = TextEditingController();
   final _delivery = TextEditingController();
+  final _payment = TextEditingController();
   final _extra = TextEditingController();
   final _tgToken = TextEditingController();
   final _tgChat = TextEditingController();
@@ -227,7 +228,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
 
   @override
   void dispose() {
-    for (final c in [_url, _shop, _address, _hours, _delivery, _extra, _tgToken, _tgChat, _availMonths]) {
+    for (final c in [_url, _shop, _address, _hours, _delivery, _payment, _extra, _tgToken, _tgChat, _availMonths]) {
       c.dispose();
     }
     super.dispose();
@@ -252,6 +253,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       _address.text = '${st['address'] ?? ''}';
       _hours.text = '${st['hours'] ?? ''}';
       _delivery.text = '${st['delivery'] ?? ''}';
+      _payment.text = '${st['payment'] ?? ''}';
       _extra.text = '${st['extra'] ?? ''}';
       _paused = st['paused'] == true;
       _commentsMode = const ['off', 'approve', 'auto'].contains(st['comments']) ? '${st['comments']}' : 'off';
@@ -282,6 +284,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
           'address': _address.text.trim(),
           'hours': _hours.text.trim(),
           'delivery': _delivery.text.trim(),
+          'payment': _payment.text.trim(),
           'extra': _extra.text.trim(),
           'paused': _paused,
           'showQty': false, // 🔒 الكمية والكلفة لا تصل للموظف الذكي أبداً
@@ -369,13 +372,20 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
         [
           TextField(controller: _shop, decoration: _dec('اسم المحل')),
           const SizedBox(height: 10),
-          TextField(controller: _address, decoration: _dec('العنوان')),
+          const Text(
+            'الموظف يجاوب الزبون عن العنوان والدوام والتوصيل والدفع من هذه الحقول فقط، وإذا كان الحقل فارغاً يحوّل السؤال لك. اكتبها كما تريد أن يسمعها الزبون.',
+            style: TextStyle(fontSize: 12, color: kSetMuted),
+          ),
+          const SizedBox(height: 10),
+          TextField(controller: _address, decoration: _dec('العنوان', hint: 'بغداد، الكرادة، شارع 62 قرب ...')),
           const SizedBox(height: 10),
           TextField(controller: _hours, decoration: _dec('أوقات الدوام', hint: 'من 9 الصبح لـ 10 بالليل، الجمعة عطلة')),
           const SizedBox(height: 10),
           TextField(controller: _delivery, decoration: _dec('التوصيل', hint: 'توصيل لكل المحافظات، بغداد 5,000')),
           const SizedBox(height: 10),
-          TextField(controller: _extra, maxLines: 3, decoration: _dec('معلومات إضافية', hint: 'الضمان، طرق الدفع، سياسة الإرجاع...')),
+          TextField(controller: _payment, decoration: _dec('طريقة الدفع', hint: 'كاش عند الاستلام، أو زين كاش')),
+          const SizedBox(height: 10),
+          TextField(controller: _extra, maxLines: 3, decoration: _dec('معلومات إضافية', hint: 'الضمان، سياسة الإرجاع، العروض...')),
           const SizedBox(height: 6),
           SetSwitch(
             title: 'إيقاف الرد الآلي مؤقتاً',

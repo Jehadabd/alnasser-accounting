@@ -4,10 +4,11 @@ import { compactMemory, reply } from './agent/agent.js';
 import { matchScreenshot, shotReply } from './agent/screenshot.js';
 import { makeLlm } from './agent/llm.js';
 import { makeGraph } from './channels/connect.js';
-import { fetchImage, sendText } from './channels/meta.js';
+import { fetchImage, fetchMedia, sendText } from './channels/meta.js';
+import { VOICE_TAG, transcribe } from './agent/voice.js';
 import { makeNotifier } from './channels/telegram.js';
 import { extractUrls, resolveLinkKey } from './links.js';
-import { productByCaption } from './captions.js';
+import { pfbid, postCaption, productByCaption, productsInCaption } from './captions.js';
 import { shopLicenseExpired } from './auth.js';
 import { clip, sleep } from './util.js';
 
@@ -51,9 +52,10 @@ export async function handleInbound(ev, deps) {
   // ريلز أو منشور شاركه الزبون من التطبيق: نسأل Graph عن رابطه الدائم ليطابق الروابط المحفوظة
   const shared = await permalinks(ev.mediaIds, { token: channel.token, graph, fetchFn });
   const urls = [...new Set([...shared, ...(ev.urls ?? []), ...extractUrls(ev.text)])].slice(0, 3);
+  const voice = ev.audios?.length ? ev.audios[0] : null;
   const shown =
     [ev.text, ...shared, ...(ev.urls ?? [])].filter(Boolean).join('\n') ||
-    (ev.images?.length ? '[صورة]' : ev.mediaIds?.length ? '[منشور مُشارَك]' : ev.media ? '[مقطع فيديو]' : '');
+    (voice ? VOICE_TAG : ev.images?.length ? '[صورة]' : ev.mediaIds?.length ? '[منشور مُشارَك]' : ev.media ? MEDIA_LABEL[ev.mediaKind ?? 'video'] : '');
   if (!shown.trim()) return { status: 'empty' };
 
   const { convId, messageId } = await store.recordInbound({
@@ -75,19 +77,30 @@ export async function handleInbound(ev, deps) {
     else return { status: 'human_mode' };
   }
 
+  const secrets = await store.shopSecrets(shop);
+  const notify = makeNotifier(secrets, fetchFn);
+
+  // بصمة صوتية: تُحوَّل إلى نص قبل الانتظار، فيراها النموذج في السجل كأنها مكتوبة
+  let text = ev.text;
+  if (voice) {
+    const heard = await hearVoice({ store, env, conv, settings, secrets, ref: voice, token: channel.token, graph, fetchFn });
+    if (!heard.text) {
+      return { status: await handToHuman({ store, conv, settings, notify, why: `بصمة صوتية لم أستطع سماعها (${heard.error})`, icon: '🎤', kind: 'بصمة صوتية', status: 'voice_human' }) };
+    }
+    text = [ev.text, heard.text].filter(Boolean).join('\n');
+    await store.setMessageText(messageId, clip(`${VOICE_TAG} ${text}`, 2000));
+  }
+
   // الزبون يكتب عادةً على دفعات: ننتظر قليلاً ونرد مرة واحدة على آخر رسالة فقط
   await sleep(deps.debounceMs ?? Number(settings.debounceMs ?? 2500));
   conv = await store.getConversation(convId);
   if (conv.latest_in !== messageId) return { status: 'superseded' };
-
-  const secrets = await store.shopSecrets(shop);
-  const notify = makeNotifier(secrets, fetchFn);
   // channelFor يعيد externalId، وsendText ينتظر channelId (كان رابط واتساب يخرج /undefined/messages)
   const to = { ...channel, channelId: channel.externalId };
 
   // مقطع رفعه الزبون من جهازه، أو منشور مُشارَك تعذّر معرفة رابطه: لا نخمّن المادة، ننتظر رد إنسان
-  if (!urls.length && !ev.images?.length && (ev.media || ev.mediaIds?.length) && !String(ev.text ?? '').trim()) {
-    const why = ev.media ? 'أرسل مقطع فيديو' : 'شارك منشوراً لم أعرف رابطه';
+  if (!voice && !urls.length && !ev.images?.length && (ev.media || ev.mediaIds?.length) && !String(ev.text ?? '').trim()) {
+    const why = ev.media ? `أرسل ${MEDIA_LABEL[ev.mediaKind ?? 'video'].slice(1, -1)}` : 'شارك منشوراً لم أعرف رابطه';
     return { status: await handToHuman({ store, conv, settings, notify, why }) };
   }
 
@@ -100,7 +113,7 @@ export async function handleInbound(ev, deps) {
     return { status: ok ? photo.status : 'send_failed', text: photo.text };
   }
 
-  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text: ev.text, token: channel.token, graph });
+  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token: channel.token, graph });
   const sent = await sendText(to, ev.userId, out.text, { graph, fetchFn });
   if (sent) await store.addMessage(convId, 'assistant', out.text);
   return { status: sent ? out.status : 'send_failed', text: out.text };
@@ -128,6 +141,18 @@ export async function answerPhoto({ store, env, conv, settings, secrets, notify,
     return toHuman(found.screenshot ? `لقطة من منشور لم أجد مادتها (بحثت عن «${found.query}»)` : 'الموظف الذكي لا يرد على الصور');
   }
   return { status: 'photo_match', text: shotReply(found.matches, settings) };
+}
+
+const MEDIA_LABEL = { video: '[مقطع فيديو]', file: '[ملف]', audio: '[بصمة صوتية]' };
+
+/** يحمّل البصمة ويحوّلها إلى نص. {text} أو {error}. يستهلك من الحد اليومي مرة واحدة. */
+export async function hearVoice({ store, env, conv, settings, secrets, ref, token, graph, fetchFn = fetch }) {
+  const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
+  if (!(secrets?.ai?.keys ?? []).some((k) => k.provider === 'gemini' && k.key)) return { error: 'لا يوجد مفتاح Gemini' };
+  if (!(await store.takeLlmQuota(conv.shop_id, cap))) return { error: 'تجاوز الحد اليومي' };
+  const audio = await fetchMedia(ref, { token, graph, fetchFn });
+  if (!audio) return { error: 'تعذّر تحميل الملف أو حجمه كبير' };
+  return transcribe(audio, secrets.ai, { fetchFn, url: ref.url });
 }
 
 /** يحوّل المحادثة لإنسان مدة handoffHours وينبّه المحل. */
@@ -164,7 +189,13 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
   const linkHits = [];
   for (const u of urls) {
     const key = await resolveLinkKey(u, fetchFn);
-    if (key) linkHits.push({ key, product: await store.productByLink(conv.shop_id, key) });
+    const product = key ? await store.productByLink(conv.shop_id, key) : null;
+    // منشور غير مربوط بمادة: نقرأ نصه من صفحة المحل ونبحث به في المواد
+    const post = product ? null : await postCaption({ store, shopId: conv.shop_id, url: u, key, graph, fetchFn });
+    if (post) {
+      const candidates = await productsInCaption(store, conv.shop_id, post.caption);
+      linkHits.push({ key: post.key, product: null, post: { caption: post.caption, candidates } });
+    } else if (key || pfbid(u)) linkHits.push({ key: key ?? `facebookpfbid:${pfbid(u)}`, product });
   }
   // بلا رابط: ربما نسخ الزبون شرح منشور مربوط بمادة
   if (!urls.length && text) {

@@ -561,6 +561,11 @@ export class Store {
     );
   }
 
+  /** نص منشور محفوظ (مربوط أو لا)، أو null إن لم نحاول بعد. */
+  async captionOf(shopId, key) {
+    return this.db.prepare('SELECT caption, fetched_at FROM post_captions WHERE shop_id = ? AND link_key = ?').bind(shopId, key).first();
+  }
+
   /** نصوص المنشورات المربوطة بمواد موجودة. */
   async linkedCaptions(shopId) {
     const { results } = await this.db
@@ -608,6 +613,11 @@ export class Store {
     const r = await this.db.prepare('SELECT * FROM conversations WHERE id = ?').bind(convId).first();
     if (!r) return null;
     return { ...r, facts: safeJson(r.facts_json) };
+  }
+
+  /** يغيّر نص رسالة واردة (بعد تحويل البصمة الصوتية إلى نص). */
+  async setMessageText(messageId, content) {
+    await this.db.prepare('UPDATE messages SET content = ? WHERE id = ?').bind(content, messageId).run();
   }
 
   async addMessage(convId, role, content) {
