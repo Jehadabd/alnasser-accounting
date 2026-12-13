@@ -93,6 +93,7 @@ class _OrdersTabState extends State<_OrdersTab> {
     final db = await DatabaseService().database;
     await SalesAgentStore.setOrderStatus(db, id, status);
     SalesAgentService.bump();
+    SalesAgentService.syncSoon();
   }
 
   /// «موافقة»: فاتورة جاهزة في نافذة فاتورة خاصة بها (لا تمس الفاتورة المفتوحة في الشاشة الرئيسية).
@@ -134,6 +135,7 @@ class _OrdersTabState extends State<_OrdersTab> {
             onSaved: (inv) async {
               await SalesAgentStore.setOrderStatus(db, id, 'done', invoiceId: inv.id);
               SalesAgentService.bump();
+              SalesAgentService.syncSoon();
             },
           ),
         ),

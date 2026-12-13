@@ -299,6 +299,31 @@ class SmartSearchDatabase {
     ''', [score, ref.toIso8601String(), idA, idB]);
   }
 
+  /// للموظف الذكي: لكل مادة أقوى [perProduct] مواد تُباع معها، بشرط أن تكون اجتمعتا في [minCount] فواتير على الأقل.
+  /// الأقوى أولاً (عدد مرات الاجتماع ثم حداثته).
+  Future<Map<int, List<int>>> strongAssociations({int minCount = 3, int perProduct = 4}) async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT product_id_a AS a, product_id_b AS b FROM product_associations
+      WHERE co_occurrence_count >= ? AND product_id_a <> product_id_b
+      ORDER BY co_occurrence_count DESC, COALESCE(recency_score, 0) DESC
+      LIMIT 20000
+    ''', [minCount]);
+    final out = <int, List<int>>{};
+    void add(int from, int to) {
+      final l = out.putIfAbsent(from, () => <int>[]);
+      if (l.length < perProduct && !l.contains(to)) l.add(to);
+    }
+    for (final r in rows) {
+      final a = (r['a'] as num?)?.toInt();
+      final b = (r['b'] as num?)?.toInt();
+      if (a == null || b == null) continue;
+      add(a, b);
+      add(b, a);
+    }
+    return out;
+  }
+
   /// جلب المنتجات المرتبطة بمنتج معين
   Future<List<ProductAssociation>> getAssociatedProducts(int productId) async {
     final db = await database;

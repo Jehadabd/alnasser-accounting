@@ -18,7 +18,7 @@ const MAX_BODY = 2 * 1024 * 1024;
 /** الإعدادات المسموح بها (لا يُخزَّن غيرها) وأنواعها. */
 const SETTINGS = {
   shopName: 'str', address: 'str', hours: 'str', delivery: 'str', extra: 'str', dialect: 'str',
-  paused: 'bool', showQty: 'bool', lowStock: 'num', stockMode: 'stock', availMonths: 'num', handoffHours: 'num', dailyCap: 'num', debounceMs: 'num',
+  paused: 'bool', showQty: 'bool', lowStock: 'num', stockMode: 'stock', availMonths: 'num', suggestRelated: 'bool', handoffHours: 'num', dailyCap: 'num', debounceMs: 'num',
   comments: 'mode', commentsPerHour: 'num',
 };
 
@@ -159,6 +159,12 @@ export async function handleApi(request, url, deps) {
     case 'POST /orders/ack': {
       const b = await body(request);
       await store.ackOrders(shopId, (b.ids ?? []).map(Number).filter(Number.isInteger).slice(0, 500));
+      return json({ ok: true });
+    }
+    case 'POST /orders/close': {
+      // صار الطلب فاتورة أو رُفض: تُفك الكمية المحجوزة له
+      const b = await body(request);
+      await store.closeOrders(shopId, (b.ids ?? []).map(Number).filter(Number.isInteger).slice(0, 500), String(b.status ?? 'invoiced'));
       return json({ ok: true });
     }
     case 'GET /comments': {

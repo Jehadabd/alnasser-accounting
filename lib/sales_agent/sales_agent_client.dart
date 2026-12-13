@@ -114,6 +114,9 @@ class SalesAgentClient {
 
   Future<void> ackOrders(List<int> ids) => _send('POST', '/orders/ack', body: {'ids': ids});
 
+  /// صار الطلب فاتورة (invoiced) أو رُفض (rejected) أو أُرجع بعد الرفض (open): يُفك حجز كميته أو يعود.
+  Future<void> closeOrders(List<int> ids, String status) => _send('POST', '/orders/close', body: {'ids': ids, 'status': status});
+
   Future<List<Map<String, dynamic>>> conversations({String? state}) async {
     final j = await _send('GET', '/conversations', query: {if (state != null) 'state': state});
     return [for (final c in (j['conversations'] as List? ?? const [])) Map<String, dynamic>.from(c as Map)];

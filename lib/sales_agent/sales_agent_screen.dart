@@ -208,6 +208,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
   final _tgChat = TextEditingController();
   final _availMonths = TextEditingController(text: '6');
   String _stockMode = 'qty';
+  bool _suggestRelated = false;
   bool _enabled = false;
   bool _paused = false;
   String _commentsMode = 'off';
@@ -255,6 +256,8 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
       _paused = st['paused'] == true;
       _commentsMode = const ['off', 'approve', 'auto'].contains(st['comments']) ? '${st['comments']}' : 'off';
       _stockMode = st['stockMode'] == 'period' ? 'period' : 'qty';
+      _suggestRelated = st['suggestRelated'] == true;
+      await SalesAgentService.setSuggestRelated(_suggestRelated);
       final months = (st['availMonths'] as num?)?.toInt();
       if (months != null && months > 0) _availMonths.text = '$months';
       _status = s;
@@ -285,6 +288,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
           'comments': _commentsMode,
           'stockMode': _stockMode,
           'availMonths': int.tryParse(_availMonths.text.trim()) ?? 0,
+          'suggestRelated': _suggestRelated,
         },
         ai: {
           'models': [for (final m in chain) {'provider': m.provider.name, 'model': m.model}],
@@ -295,6 +299,7 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
         },
         telegram: _tgToken.text.trim().isEmpty ? null : {'botToken': _tgToken.text.trim(), 'chatId': _tgChat.text.trim()},
       );
+      await SalesAgentService.setSuggestRelated(_suggestRelated);
       if (chain.isEmpty) return 'حُفظ — تنبيه: لا يوجد نموذج ذكاء مفعّل بمفتاح في «نماذج الذكاء الاصطناعي»';
       return 'حُفظ وأُرسل ${chain.length} نموذج';
     } finally {
@@ -412,9 +417,18 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
                 style: TextStyle(fontSize: 12, color: kSetMuted)),
           ] else ...[
             const SizedBox(height: 4),
-            const Text('إن طلب الزبون أكثر من الموجود يقول له الموظف «هذه الكمية غير متوفرة حالياً» دون ذكر الرقم.',
+            const Text('إن طلب الزبون أكثر من الموجود يقول له الموظف «هذه الكمية غير متوفرة حالياً» دون ذكر الرقم. '
+                'وكمية الطلبات التي لم تحوّلها لفاتورة أو ترفضها بعد تُحجز لأصحابها (حتى 3 أيام).',
                 style: TextStyle(fontSize: 12, color: kSetMuted)),
           ],
+          const SizedBox(height: 6),
+          SetSwitch(
+            title: 'اقتراح مواد مرتبطة على الزبون',
+            subtitle: 'من «البحث الذكي»: المواد التي تُباع كثيراً مع المادة المطلوبة. يقترح مادة أو اثنتين متوفرتين بسعر المفرد، مرة واحدة دون إلحاح',
+            icon: Icons.auto_awesome_motion_rounded,
+            value: _suggestRelated,
+            onChanged: (v) => setState(() => _suggestRelated = v),
+          ),
         ],
         icon: Icons.storefront_rounded,
         hint: 'الأسعار والتوفر تُقرأ من المواد مباشرة؛ هنا ما لا يوجد في المواد.',

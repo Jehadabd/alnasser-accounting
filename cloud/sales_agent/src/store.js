@@ -403,16 +403,16 @@ export class Store {
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO products (shop_id, pid, name, unit, retail, wholesale, qty, category, barcode, aliases, added_at, avail_until, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO products (shop_id, pid, name, unit, retail, wholesale, qty, category, barcode, aliases, added_at, avail_until, related, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(shop_id, pid) DO UPDATE SET name = excluded.name, unit = excluded.unit,
                retail = excluded.retail, wholesale = excluded.wholesale, qty = excluded.qty,
                category = excluded.category, barcode = excluded.barcode, aliases = excluded.aliases,
-               added_at = excluded.added_at, avail_until = excluded.avail_until,
+               added_at = excluded.added_at, avail_until = excluded.avail_until, related = excluded.related,
                updated_at = excluded.updated_at`,
           )
           .bind(shopId, pid, String(p.name).trim(), p.unit ?? null, num(p.retail), num(p.wholesale), num(p.qty),
-            p.category ?? null, p.barcode ?? null, aliases, msTime(p.addedAt), msTime(p.availUntil), t),
+            p.category ?? null, p.barcode ?? null, aliases, msTime(p.addedAt), msTime(p.availUntil), relatedIds(p.related, pid), t),
       );
       stmts.push(
         this.db
@@ -493,6 +493,17 @@ export class Store {
       if (results.length) return results;
     }
     return [];
+  }
+
+  /** عدة مواد بأرقامها (للمواد المرتبطة). */
+  async getProducts(shopId, pids) {
+    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 30);
+    if (!ids.length) return [];
+    const { results } = await this.db
+      .prepare(`SELECT * FROM products WHERE shop_id = ? AND pid IN (${ids.map(() => '?').join(',')})`)
+      .bind(shopId, ...ids)
+      .all();
+    return results ?? [];
   }
 
   async getProduct(shopId, pid) {
@@ -712,6 +723,37 @@ export class Store {
     return { last_order_id: oc.last_order_id ?? 0, pending_comments: cc.n ?? 0, comments_stamp: `${cc.n ?? 0}:${cc.last ?? 0}` };
   }
 
+  /**
+   * الكمية المحجوزة لكل مادة: طلبات لم يحوّلها المحل لفاتورة ولم يرفضها بعد (خلال آخر [days] أيام).
+   * بعد الفاتورة تنقص الكمية في البرنامج نفسه، فيُغلق الطلب هنا كي لا تُطرح مرتين.
+   */
+  async reservedQty(shopId, pids, days = RESERVE_DAYS) {
+    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 30);
+    if (!ids.length) return new Map();
+    const since = new Date(Date.now() - days * 86400e3).toISOString();
+    const { results } = await this.db
+      .prepare(
+        `SELECT CAST(json_extract(j.value, '$.id') AS INTEGER) AS pid, SUM(json_extract(j.value, '$.qty')) AS qty
+         FROM orders o, json_each(o.items_json) j
+         WHERE o.shop_id = ? AND o.status IN ('new', 'pulled') AND o.created_at > ?
+           AND CAST(json_extract(j.value, '$.id') AS INTEGER) IN (${ids.map(() => '?').join(',')})
+         GROUP BY pid`,
+      )
+      .bind(shopId, since, ...ids)
+      .all();
+    return new Map((results ?? []).map((r) => [Number(r.pid), Number(r.qty) || 0]));
+  }
+
+  /** البرنامج يبلغ أن الطلب صار فاتورة (invoiced) أو رُفض (rejected): يُفك حجز كميته. */
+  async closeOrders(shopId, ids, status) {
+    if (!ids.length) return;
+    // أُرجع بعد الرفض: يعود محجوزاً. الفاتورة نهائية.
+    const sql = status === 'open'
+      ? "UPDATE orders SET status = 'pulled' WHERE shop_id = ? AND id = ? AND status = 'rejected'"
+      : `UPDATE orders SET status = '${status === 'rejected' ? 'rejected' : 'invoiced'}' WHERE shop_id = ? AND id = ? AND status IN ('new', 'pulled')`;
+    await this._batch(ids.map((id) => this.db.prepare(sql).bind(shopId, id)));
+  }
+
   async ackOrders(shopId, ids) {
     await this._batch(ids.map((id) => this.db.prepare("UPDATE orders SET status = 'pulled' WHERE shop_id = ? AND id = ?").bind(shopId, id)));
   }
@@ -785,6 +827,16 @@ export function cleanAliases(v) {
   const out = [...new Set(list)].slice(0, 15).join('، ');
   return out ? out.slice(0, 600) : null;
 }
+
+/** أرقام المواد المرتبطة (من «البحث الذكي» في البرنامج) نصاً: أربعة على الأكثر، بلا المادة نفسها. */
+export function relatedIds(list, self) {
+  if (!Array.isArray(list)) return null;
+  const ids = [...new Set(list.map(Number).filter((n) => Number.isInteger(n) && n !== self))].slice(0, 4);
+  return ids.length ? ids.join(',') : null;
+}
+
+/** الطلب المفتوح يحجز كميته هذه المدة على الأكثر، حتى لا يحبس طلب منسي المادة إلى الأبد. */
+export const RESERVE_DAYS = 3;
 
 /** وقت بالميلي ثانية من رقم أو نص تاريخ، أو null. */
 export function msTime(v) {

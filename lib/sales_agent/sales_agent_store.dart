@@ -55,6 +55,12 @@ class SalesAgentStore {
           await db.execute('ALTER TABLE sales_agent_orders ADD COLUMN invoice_id INTEGER');
         } catch (_) {}
       }
+      // آخر حالة أُبلغ بها الخادم (invoiced / rejected / open) لفك حجز الكمية أو إعادته
+      if (!cols.any((c) => c['name'] == 'reported')) {
+        try {
+          await db.execute('ALTER TABLE sales_agent_orders ADD COLUMN reported TEXT');
+        } catch (_) {}
+      }
       _orderCols = true;
     }
     await db.execute('''
@@ -174,7 +180,8 @@ class SalesAgentStore {
 
   /// المواد كما تُرفع: الاسم، الوحدة، سعر المفرد (سعر 1)، سعر الجملة (سعر 2)، الكمية، القسم، الباركود،
   /// والأسماء الأخرى، ووقت إضافة المادة و«متاحة حتى» (لطريقة مدة التوفر). سعر الكلفة لا يُرفع أبداً.
-  static Future<List<Map<String, Object?>>> currentCatalog(DatabaseExecutor db) async {
+  /// [related]: مادة ← أقوى المواد التي تُباع معها (فقط عند تفعيل «اقتراح مواد مرتبطة»).
+  static Future<List<Map<String, Object?>>> currentCatalog(DatabaseExecutor db, {Map<int, List<int>>? related}) async {
     await ensure(db);
     _productCreatedAt ??= (await db.rawQuery('PRAGMA table_info(products)')).any((c) => c['name'] == 'created_at');
     final created = _productCreatedAt! ? 'p.created_at' : 'NULL';
@@ -195,6 +202,7 @@ class SalesAgentStore {
             if (e.key != 'created_at' && e.key != 'avail_until') e.key: e.value,
           'addedAt': DateTime.tryParse('${r['created_at'] ?? ''}')?.millisecondsSinceEpoch,
           'availUntil': r['avail_until'],
+          if (related != null && related[(r['id'] as num).toInt()] != null) 'related': related[(r['id'] as num).toInt()],
         },
     ];
   }
@@ -202,7 +210,7 @@ class SalesAgentStore {
   /// بصمة مادة: تتغير بتغيّر أي حقل يُرفع.
   static String fingerprint(Map<String, Object?> p) => jsonEncode([
         p['name'], p['unit'], p['retail'], p['wholesale'], p['qty'], p['category'], p['barcode'], p['aliases'],
-        p['addedAt'], p['availUntil'],
+        p['addedAt'], p['availUntil'], p['related'],
       ]);
 
   /// ما تغيّر منذ آخر رفع: مواد جديدة/معدّلة، ومعرّفات حُذفت.
@@ -274,6 +282,29 @@ class SalesAgentStore {
     await ensure(db);
     await db.update('sales_agent_orders', {'status': status, if (invoiceId != null) 'invoice_id': invoiceId},
         where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// الطلبات التي تغيّرت حالتها عما أُبلغ به الخادم: الحالة المطلوبة ← أرقامها.
+  /// done → invoiced، dismissed → rejected، والمُرجَع بعد الرفض → open.
+  static Future<Map<String, List<int>>> ordersToReport(DatabaseExecutor db) async {
+    await ensure(db);
+    final rows = await db.rawQuery('''
+      SELECT id, CASE status WHEN 'done' THEN 'invoiced' WHEN 'dismissed' THEN 'rejected' ELSE 'open' END AS want
+      FROM sales_agent_orders
+      WHERE (status = 'done' AND COALESCE(reported, '') <> 'invoiced')
+         OR (status = 'dismissed' AND COALESCE(reported, '') NOT IN ('rejected', 'invoiced'))
+         OR (status = 'new' AND reported = 'rejected')
+      ORDER BY id LIMIT 1000''');
+    final out = <String, List<int>>{};
+    for (final r in rows) {
+      out.putIfAbsent('${r['want']}', () => []).add((r['id'] as num).toInt());
+    }
+    return out;
+  }
+
+  static Future<void> markReported(DatabaseExecutor db, List<int> ids, String status) async {
+    if (ids.isEmpty) return;
+    await db.rawUpdate('UPDATE sales_agent_orders SET reported = ? WHERE id IN (${List.filled(ids.length, '?').join(',')})', [status, ...ids]);
   }
 
   static Future<Map<String, Object?>?> order(DatabaseExecutor db, int id) async {

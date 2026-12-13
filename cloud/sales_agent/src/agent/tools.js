@@ -127,6 +127,38 @@ export function productView(p, settings = {}) {
   return v;
 }
 
+/** يطرح من كمية كل مادة ما حجزته طلبات زبائن آخرين لم تُفوتر بعد (في نظام الكمية فقط). */
+async function withReserved(store, shopId, settings, rows) {
+  if (settings.stockMode === 'period' || !rows.length) return rows;
+  const reserved = await store.reservedQty(shopId, rows.map((p) => p.pid)).catch(() => new Map());
+  return rows.map((p) => (reserved.get(Number(p.pid)) ? { ...p, qty: Number(p.qty ?? 0) - reserved.get(Number(p.pid)) } : p));
+}
+
+/**
+ * عند تفعيل «اقتراح مواد مرتبطة»: لكل مادة من أول مادتين، مادة أو مادتان تُشتريان معها عادةً
+ * (من «البحث الذكي» في البرنامج)، متوفرتان فقط، باسمهما وسعر المفرد.
+ */
+async function attachRelated(store, shopId, settings, rows, views) {
+  if (!settings.suggestRelated || !rows.length) return views;
+  const shown = new Set(rows.map((p) => Number(p.pid)));
+  const want = new Map();
+  for (const p of rows.slice(0, 2)) {
+    const ids = String(p.related ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && !shown.has(n));
+    if (ids.length) want.set(Number(p.pid), ids);
+  }
+  if (!want.size) return views;
+  const all = await withReserved(store, shopId, settings, await store.getProducts(shopId, [...want.values()].flat()).catch(() => []));
+  const byId = new Map(all.map((p) => [Number(p.pid), p]));
+  return views.map((v) => {
+    const pick = (want.get(Number(v.id)) ?? [])
+      .map((id) => byId.get(id))
+      .filter((p) => p && Number(p.retail) > 0 && stockOf(p, settings).ok)
+      .slice(0, 2)
+      .map((p) => ({ id: p.pid, name: p.name, retail: p.retail }));
+    return pick.length ? { ...v, suggest_with: pick } : v;
+  });
+}
+
 /**
  * ينفّذ أداة. [ctx]: { store, shopId, settings, conv, platform, notify }
  * @returns {Promise<{result: any, handoff?: boolean, orderId?: number}>}
@@ -135,8 +167,8 @@ export async function runTool(name, args, ctx) {
   const { store, shopId, settings } = ctx;
   switch (name) {
     case 'search_products': {
-      const rows = await store.searchProducts(shopId, String(args?.query ?? ''), 6);
-      if (rows.length) return { result: rows.map((p) => productView(p, settings)) };
+      const rows = await withReserved(store, shopId, settings, await store.searchProducts(shopId, String(args?.query ?? ''), 6));
+      if (rows.length) return { result: await attachRelated(store, shopId, settings, rows, rows.map((p) => productView(p, settings))) };
       return {
         result: {
           found: 0,
@@ -146,7 +178,10 @@ export async function runTool(name, args, ctx) {
     }
     case 'get_product': {
       const p = await store.getProduct(shopId, args?.id);
-      return { result: p ? productView(p, settings) : { error: 'رقم مادة غير موجود' } };
+      if (!p) return { result: { error: 'رقم مادة غير موجود' } };
+      const [row] = await withReserved(store, shopId, settings, [p]);
+      const [view] = await attachRelated(store, shopId, settings, [row], [productView(row, settings)]);
+      return { result: view };
     }
     case 'save_customer_info': {
       const facts = await store.mergeFacts(ctx.conv.id, {
@@ -254,9 +289,11 @@ export async function priceItems(store, shopId, rawItems, settings = {}) {
     if (prev) prev.qty += qty;
     else byKey.set(key, { id: p.pid, name: p.name, qty, unit: p.unit || undefined, price_kind: kind, unit_price: unitPrice });
   }
-  // الكمية تُفحص في الخادم: النموذج لا يعرف الرقم، فيقول فقط إنها غير متوفرة
+  // الكمية تُفحص في الخادم: النموذج لا يعرف الرقم، فيقول فقط إنها غير متوفرة.
+  // ما طلبه زبائن آخرون ولم يُفوتر بعد محجوز ويُطرح من الموجود.
+  const reserved = settings.stockMode === 'period' ? new Map() : await store.reservedQty(shopId, [...wanted.keys()]).catch(() => new Map());
   for (const { p, qty } of wanted.values()) {
-    const st = stockOf(p, settings);
+    const st = stockOf({ ...p, qty: Number(p.qty ?? 0) - (reserved.get(Number(p.pid)) ?? 0) }, settings);
     if (!st.ok) return { error: `«${p.name}» غير متوفرة حالياً. قل للزبون إنها غير متوفرة حالياً، ولا تسجّل طلبها.`, unavailable: true };
     if (st.qty != null && qty > st.qty) {
       return {

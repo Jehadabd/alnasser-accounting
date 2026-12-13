@@ -23,6 +23,7 @@ import '../services/auth_service.dart';
 import '../services/database_service.dart';
 import '../services/license_service.dart';
 import '../services/seat_service.dart';
+import '../services/smart_search/smart_search_db.dart';
 import '../services/sync_perks.dart';
 import '../owner/owner_access.dart';
 import 'sales_agent_client.dart';
@@ -34,6 +35,7 @@ class SalesAgentService {
   static const _kUrl = 'sales_agent_url';
   static const _kEnabled = 'sales_agent_enabled';
   static const _kLastSync = 'sales_agent_last_sync';
+  static const _kSuggestRelated = 'sales_agent_suggest_related';
   static const batchSize = 400;
 
   /// الترخيص يسمح بالميزة (نفس شرط الخادم).
@@ -64,6 +66,10 @@ class SalesAgentService {
       (await SharedPreferences.getInstance()).setString(_kUrl, v.trim().replaceAll(RegExp(r'/+$'), ''));
   static Future<bool> enabled() async => (await SharedPreferences.getInstance()).getBool(_kEnabled) ?? false;
   static Future<void> setEnabled(bool v) async => (await SharedPreferences.getInstance()).setBool(_kEnabled, v);
+  /// «اقتراح مواد مرتبطة»: عند تفعيله تُرفع مع كل مادة أقوى المواد التي تُباع معها (من «البحث الذكي»).
+  static Future<bool> suggestRelated() async => (await SharedPreferences.getInstance()).getBool(_kSuggestRelated) ?? false;
+  static Future<void> setSuggestRelated(bool v) async => (await SharedPreferences.getInstance()).setBool(_kSuggestRelated, v);
+
   static Future<DateTime?> lastSync() async {
     final s = (await SharedPreferences.getInstance()).getString(_kLastSync);
     return s == null ? null : DateTime.tryParse(s);
@@ -89,7 +95,15 @@ class SalesAgentService {
     try {
       final db = await DatabaseService().database;
       await SalesAgentStore.ensure(db);
-      final current = await SalesAgentStore.currentCatalog(db);
+      Map<int, List<int>>? related;
+      if (await suggestRelated()) {
+        try {
+          related = await SmartSearchDatabase.instance.strongAssociations();
+        } catch (e) {
+          debugPrint('🛍️ المواد المرتبطة: $e');
+        }
+      }
+      final current = await SalesAgentStore.currentCatalog(db, related: related);
       final pushed = full ? <int, String>{} : await SalesAgentStore.pushedFingerprints(db);
       final d = SalesAgentStore.diff(current, pushed);
       final links = [
@@ -104,13 +118,38 @@ class SalesAgentService {
         await SalesAgentStore.markPushed(db, sent, first ? d.deleted : const [], full: first && full);
         first = false;
       }
+      // بعد رفع الكميات الجديدة فقط: الطلبات التي صارت فاتورة أو رُفضت يُفك حجزها في الخادم
+      final closed = await _reportClosed(c, db);
       final got = await _pullOrders(c, db);
       await (await SharedPreferences.getInstance()).setString(_kLastSync, DateTime.now().toIso8601String());
-      return 'رُفعت ${d.changed.length} مادة، حُذفت ${d.deleted.length}، روابط ${links.length}، طلبات جديدة $got';
+      return 'رُفعت ${d.changed.length} مادة، حُذفت ${d.deleted.length}، روابط ${links.length}، طلبات جديدة $got${closed > 0 ? '، أُغلقت $closed' : ''}';
     } finally {
       c.close();
       _running = false;
     }
+  }
+
+  /// يبلغ الخادم بالطلبات التي صارت فاتورة أو رُفضت (أو أُرجعت بعد الرفض) حتى يفك حجز كميتها.
+  static Future<int> _reportClosed(SalesAgentClient c, DatabaseExecutor db) async {
+    final pending = await SalesAgentStore.ordersToReport(db);
+    var n = 0;
+    for (final e in pending.entries) {
+      for (var i = 0; i < e.value.length; i += 200) {
+        final ids = e.value.sublist(i, (i + 200).clamp(0, e.value.length));
+        await c.closeOrders(ids, e.key);
+        await SalesAgentStore.markReported(db, ids, e.key);
+        n += ids.length;
+      }
+    }
+    return n;
+  }
+
+  /// مزامنة قريبة بعد حفظ فاتورة طلب أو رفضه (على الجهاز الرئيسي)، حتى لا يبقى الحجز حتى الدورة القادمة.
+  static Timer? _soon;
+  static void syncSoon() {
+    if (!SeatService.isPrimary) return;
+    _soon?.cancel();
+    _soon = Timer(const Duration(seconds: 4), _tick);
   }
 
   /// يسحب الطلبات الجديدة ويحفظها ويؤكد استلامها. يعيد عددها.
