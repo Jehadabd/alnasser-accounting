@@ -3,6 +3,7 @@
 //   GET  /health                 فحص
 //   GET  /webhooks/meta          تحقق ميتا عند تسجيل الرابط
 //   POST /webhooks/meta          رسائل فيسبوك/إنستغرام/واتساب (يُرد 200 فوراً، والمعالجة بعدها)
+//   GET|POST /webhooks/meta/s/<hookId>   نفسه لتطبيق ميتا الخاص بمحل (سرّه ورمز تحققه من meta_apps)
 //   *    /api/v1/...             برنامج الحاسوب (ترخيص موقَّع) — انظر api.js
 //
 // الأسرار (wrangler secret put): META_APP_SECRET, META_VERIFY_TOKEN, META_APP_ID, ENC_KEY
@@ -23,23 +24,16 @@ export function makeHandler({ fetchFn } = {}) {
         if (url.pathname === '/health') return json({ ok: true });
 
         if (url.pathname === '/webhooks/meta') {
-          if (request.method === 'GET') return verifyChallenge(url, env.META_VERIFY_TOKEN);
-          if (request.method !== 'POST') return new Response('method', { status: 405 });
-          const raw = await request.text();
-          if (!(await verifySignature(raw, request.headers.get('x-hub-signature-256'), env.META_APP_SECRET))) {
-            return new Response('bad signature', { status: 401 });
-          }
-          let events = [];
-          try {
-            events = parseWebhook(JSON.parse(raw));
-          } catch {}
-          // ميتا تريد 200 سريعاً؛ الرد على الزبون يكمل في الخلفية
-          ctx.waitUntil(
-            Promise.allSettled(events.map((e) => handleInbound(e, deps))).then(() =>
-              Math.random() < 0.02 ? store.pruneProcessed(7 * 24 * 3600e3) : null,
-            ),
-          );
-          return new Response('EVENT_RECEIVED', { status: 200 });
+          return await metaWebhook(request, ctx, deps, { secret: env.META_APP_SECRET, verifyToken: env.META_VERIFY_TOKEN });
+        }
+        const hook = url.pathname.match(/^\/webhooks\/meta\/s\/([A-Za-z0-9_-]{8,64})$/);
+        if (hook) {
+          const app = await store.metaAppByHook(hook[1]);
+          if (!app) return new Response('not found', { status: 404 });
+          return await metaWebhook(request, ctx, { ...deps, hookShopId: app.shopId, hookAppId: app.appId }, {
+            secret: app.appSecret,
+            verifyToken: app.verifyToken,
+          });
         }
 
         if (url.pathname.startsWith('/api/v1/')) return await handleApi(request, url, deps);
@@ -51,6 +45,27 @@ export function makeHandler({ fetchFn } = {}) {
       }
     },
   };
+}
+
+/** تحقق ميتا (GET) أو حدث موقَّع (POST): يُرد 200 فوراً والرد على الزبون يكمل في الخلفية. */
+async function metaWebhook(request, ctx, deps, { secret, verifyToken }) {
+  const url = new URL(request.url);
+  if (request.method === 'GET') return verifyChallenge(url, verifyToken);
+  if (request.method !== 'POST') return new Response('method', { status: 405 });
+  const raw = await request.text();
+  if (!(await verifySignature(raw, request.headers.get('x-hub-signature-256'), secret))) {
+    return new Response('bad signature', { status: 401 });
+  }
+  let events = [];
+  try {
+    events = parseWebhook(JSON.parse(raw));
+  } catch {}
+  ctx.waitUntil(
+    Promise.allSettled(events.map((e) => handleInbound(e, deps))).then(() =>
+      Math.random() < 0.02 ? deps.store.pruneProcessed(7 * 24 * 3600e3) : null,
+    ),
+  );
+  return new Response('EVENT_RECEIVED', { status: 200 });
 }
 
 export default makeHandler();

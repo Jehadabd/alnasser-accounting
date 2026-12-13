@@ -60,6 +60,21 @@ class SalesAgentClient {
   Future<void> putChannel({required String platform, required String externalId, required String token, String label = ''}) =>
       _send('PUT', '/channels', body: {'platform': platform, 'externalId': externalId, 'token': token, 'label': label});
 
+  /// تطبيق ميتا الخاص بالمحل. يعيد {appId, name, webhook, verifyToken} للصقها في لوحة التطبيق.
+  Future<Map<String, dynamic>> putMetaApp(String appId, String appSecret) async {
+    final j = await _send('PUT', '/meta-app', body: {'appId': appId, 'appSecret': appSecret});
+    return Map<String, dynamic>.from((j['metaApp'] as Map?) ?? const {});
+  }
+
+  /// ربط مُتحقَّق منه: يكفي التوكن. يعيد {ok, steps:[{ok,title,fix}], warnings, needChoice?, choices?}.
+  Future<Map<String, dynamic>> connectChannel({required String platform, required String token, String? externalId, String? pin}) =>
+      _send('POST', '/channels/connect', body: {
+        'platform': platform,
+        'token': token,
+        if (externalId != null && externalId.isNotEmpty) 'externalId': externalId,
+        if (pin != null && pin.isNotEmpty) 'pin': pin,
+      });
+
   Future<void> deleteChannel(String platform, String externalId) =>
       _send('DELETE', '/channels', query: {'platform': platform, 'externalId': externalId});
 

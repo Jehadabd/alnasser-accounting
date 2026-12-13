@@ -3,6 +3,7 @@
 import { authenticateShop } from './auth.js';
 import { think } from './pipeline.js';
 import { makeNotifier } from './channels/telegram.js';
+import { checkMetaApp, connectChannel } from './channels/connect.js';
 import { HttpError, clip, json } from './util.js';
 import { PROVIDERS } from './agent/llm.js';
 
@@ -65,7 +66,23 @@ export async function handleApi(request, url, deps) {
         ai: { models: (secrets.ai?.models ?? []).length, keys: (secrets.ai?.keys ?? []).length },
         telegram: !!(secrets.telegramBotToken && secrets.telegramChatId),
         webhook: `${url.origin}/webhooks/meta`,
+        metaApp: await metaAppView(store, shopId, url),
       });
+    }
+    case 'PUT /meta-app': {
+      // تطبيق ميتا الخاص بالمحل: نتحقق من الرقم والسرّ عند ميتا قبل الحفظ
+      const b = await body(request);
+      const appId = String(b.appId ?? '').trim();
+      const appSecret = String(b.appSecret ?? '').trim();
+      const chk = await checkMetaApp({ appId, appSecret }, { graph: graphOf(deps), fetchFn: deps.fetchFn });
+      if (!chk.ok) throw new HttpError(400, chk.why);
+      await store.putMetaApp(shopId, { appId, appSecret, name: clip(chk.name, 120) });
+      return json({ ok: true, metaApp: await metaAppView(store, shopId, url) });
+    }
+    case 'POST /channels/connect': {
+      // الربط المُتحقَّق منه: توكن (+ اختيارياً المعرّف ورمز PIN لواتساب) → تقرير خطوة بخطوة
+      const b = await body(request);
+      return json(await connectAndSave(shopId, b, url, deps));
     }
     case 'PUT /settings': {
       const b = await body(request);
@@ -82,16 +99,19 @@ export async function handleApi(request, url, deps) {
       return json({ ok: true });
     }
     case 'PUT /channels': {
+      // الواجهة القديمة (منصة + معرّف + رمز): صارت تمر بالفحص نفسه، والمعرّف يجب أن يملكه التوكن
       const b = await body(request);
       const platform = String(b.platform ?? '');
       const externalId = String(b.externalId ?? '').trim();
-      const token = String(b.token ?? '').trim();
-      if (!PLATFORMS.has(platform) || !/^[\w.-]{3,64}$/.test(externalId) || token.length < 10) {
+      if (!PLATFORMS.has(platform) || !/^[\w.@-]{3,64}$/.test(externalId) || String(b.token ?? '').trim().length < 10) {
         throw new HttpError(400, 'بيانات القناة ناقصة: المنصة، المعرّف، والرمز');
       }
-      const r = await store.putChannel(shopId, { platform, externalId, token, label: clip(b.label ?? '', 80) });
-      if (!r.ok) throw new HttpError(409, r.why);
-      return json({ ok: true });
+      const r = await connectAndSave(shopId, { ...b, platform, externalId }, url, deps);
+      if (!r.ok) {
+        const bad = r.steps.find((x) => !x.ok);
+        throw new HttpError(r.conflict ? 409 : 400, bad ? `${bad.title}. ${bad.fix ?? ''}`.trim() : 'تعذّر الربط');
+      }
+      return json(r);
     }
     case 'DELETE /channels': {
       await store.deleteChannel(shopId, url.searchParams.get('platform') ?? '', url.searchParams.get('externalId') ?? '');
@@ -145,4 +165,40 @@ export async function handleApi(request, url, deps) {
     default:
       throw new HttpError(404, 'مسار غير معروف');
   }
+}
+
+const graphOf = (deps) => deps.env.GRAPH_VERSION || 'v21.0';
+
+async function metaAppView(store, shopId, url) {
+  const a = await store.getMetaApp(shopId);
+  if (!a) return null;
+  // رمز التحقق ليس سراً حساساً: يلصقه صاحب المحل في لوحة تطبيقه
+  return { appId: a.appId, name: a.name, webhook: `${url.origin}/webhooks/meta/s/${a.hookId}`, verifyToken: a.verifyToken };
+}
+
+/** يختار التطبيق (الخاص بالمحل أولاً، ثم العام إن وُجد)، يفحص، ويحفظ القناة عند النجاح. لا يعيد التوكن أبداً. */
+async function connectAndSave(shopId, b, url, deps) {
+  const { store, env } = deps;
+  const own = await store.getMetaApp(shopId);
+  const app = own
+    ? { appId: own.appId, appSecret: own.appSecret, verifyToken: own.verifyToken, webhookUrl: `${url.origin}/webhooks/meta/s/${own.hookId}`, own: true }
+    : env.META_APP_ID && env.META_APP_SECRET
+      ? { appId: String(env.META_APP_ID), appSecret: env.META_APP_SECRET, webhookUrl: `${url.origin}/webhooks/meta`, own: false }
+      : null;
+  const r = await connectChannel(
+    { platform: String(b.platform ?? ''), token: String(b.token ?? ''), externalId: clip(String(b.externalId ?? ''), 64), pin: b.pin },
+    app,
+    { graph: graphOf(deps), fetchFn: deps.fetchFn },
+  );
+  const { token, ...view } = r;
+  if (!r.ok) return view;
+  const saved = await store.putChannel(shopId, { platform: r.platform, externalId: r.externalId, token, label: clip(r.label, 80) });
+  if (!saved.ok) {
+    view.ok = false;
+    view.conflict = true;
+    view.steps = [...view.steps, { key: 'save', ok: false, title: saved.why, fix: 'إن كانت القناة لك فعلاً فافكك ربطها من البرنامج الآخر أولاً' }];
+    return view;
+  }
+  view.steps = [...view.steps, { key: 'save', ok: true, title: 'تم الربط' }];
+  return view;
 }

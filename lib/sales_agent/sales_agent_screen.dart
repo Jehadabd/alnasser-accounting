@@ -319,14 +319,19 @@ class _ChannelsTab extends StatefulWidget {
 
 class _ChannelsTabState extends State<_ChannelsTab> {
   static const _platforms = {
-    'facebook': ('فيسبوك (صفحة)', 'معرّف الصفحة Page ID', 'رمز الصفحة Page Access Token'),
-    'instagram': ('إنستغرام', 'معرّف حساب إنستغرام IG ID', 'رمز الصفحة المرتبطة Page Access Token'),
-    'whatsapp': ('واتساب (Cloud API)', 'Phone Number ID', 'رمز دائم System User Token'),
+    'whatsapp': 'واتساب (Cloud API)',
+    'facebook': 'فيسبوك (صفحة)',
+    'instagram': 'إنستغرام',
   };
-  String _platform = 'facebook';
-  final _id = TextEditingController();
+  String _platform = 'whatsapp';
+  final _appId = TextEditingController();
+  final _appSecret = TextEditingController();
   final _token = TextEditingController();
+  final _pin = TextEditingController();
+  Map<String, dynamic>? _metaApp;
   List<Map<String, dynamic>> _channels = const [];
+  Map<String, dynamic>? _report; // آخر نتيجة ربط: الخطوات والتحذيرات والاختيارات
+  bool _busy = false;
 
   @override
   void initState() {
@@ -336,8 +341,9 @@ class _ChannelsTabState extends State<_ChannelsTab> {
 
   @override
   void dispose() {
-    _id.dispose();
-    _token.dispose();
+    for (final c in [_appId, _appSecret, _token, _pin]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -347,46 +353,166 @@ class _ChannelsTabState extends State<_ChannelsTab> {
       final s = await c.status();
       c.close();
       _channels = [for (final x in (s['channels'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
+      _metaApp = s['metaApp'] == null ? null : Map<String, dynamic>.from(s['metaApp'] as Map);
+      if (_metaApp != null && _appId.text.isEmpty) _appId.text = '${_metaApp!['appId']}';
     } catch (_) {}
     if (mounted) setState(() {});
   }
 
+  Future<void> _connect({String? externalId}) async {
+    setState(() => _busy = true);
+    try {
+      final c = await SalesAgentService.client();
+      try {
+        _report = await c.connectChannel(platform: _platform, token: _token.text.trim(), externalId: externalId, pin: _pin.text.trim());
+      } finally {
+        c.close();
+      }
+      if (_report?['ok'] == true) {
+        _token.clear();
+        _pin.clear();
+        await _reload();
+      }
+    } catch (e) {
+      _report = {
+        'ok': false,
+        'steps': [
+          {'ok': false, 'title': '$e'}
+        ]
+      };
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Widget _copyRow(String label, String value) => ListTile(
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        title: Text(label),
+        subtitle: SelectableText(value, textDirection: TextDirection.ltr),
+        trailing: IconButton(
+          tooltip: 'نسخ',
+          icon: const Icon(Icons.copy_rounded),
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: value));
+            _toast(context, 'نُسخ');
+          },
+        ),
+      );
+
+  Widget _reportView() {
+    final r = _report;
+    if (r == null) return const SizedBox.shrink();
+    final steps = [for (final x in (r['steps'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
+    final warnings = [for (final w in (r['warnings'] as List? ?? const [])) '$w'];
+    final choices = [for (final x in (r['choices'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SizedBox(height: 12),
+      for (final s in steps)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          leading: Icon(s['ok'] == true ? Icons.check_circle_rounded : Icons.cancel_rounded,
+              color: s['ok'] == true ? Colors.green.shade700 : Colors.red.shade700),
+          title: Text('${s['title']}'),
+          subtitle: s['fix'] == null ? null : Text('الحل: ${s['fix']}'),
+        ),
+      for (final w in warnings)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          leading: Icon(Icons.warning_amber_rounded, color: Colors.orange.shade800),
+          title: Text(w),
+        ),
+      if (choices.isNotEmpty) ...[
+        const Text('التوكن يصل إلى أكثر من واحد، اختر:'),
+        for (final ch in choices)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: const Icon(Icons.radio_button_unchecked_rounded),
+            title: Text('${ch['label']}'),
+            onTap: _busy ? null : () => _connect(externalId: '${ch['id']}'),
+          ),
+      ],
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final p = _platforms[_platform]!;
+    final app = _metaApp;
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-      _section('ربط قناة', [
-        DropdownButtonFormField<String>(
-          initialValue: _platform,
-          decoration: _dec('المنصة'),
-          items: [for (final e in _platforms.entries) DropdownMenuItem(value: e.key, child: Text(e.value.$1))],
-          onChanged: (v) => setState(() => _platform = v ?? 'facebook'),
-        ),
+      _section('1) تطبيق ميتا الخاص بالمحل', [
+        TextField(controller: _appId, textDirection: TextDirection.ltr, decoration: _dec('App ID')),
         const SizedBox(height: 8),
-        TextField(controller: _id, textDirection: TextDirection.ltr, decoration: _dec(p.$2)),
-        const SizedBox(height: 8),
-        TextField(controller: _token, textDirection: TextDirection.ltr, obscureText: true, decoration: _dec(p.$3)),
+        TextField(
+            controller: _appSecret,
+            textDirection: TextDirection.ltr,
+            obscureText: true,
+            decoration: _dec('App Secret', hint: app == null ? null : 'محفوظ. اتركه فارغاً لعدم التغيير')),
         const SizedBox(height: 10),
         FilledButton.icon(
           onPressed: () async {
+            if (_appSecret.text.trim().isEmpty && app != null) return;
             final ok = await _run(context, () async {
               final c = await SalesAgentService.client();
               try {
-                await c.putChannel(platform: _platform, externalId: _id.text.trim(), token: _token.text.trim(), label: p.$1);
+                await c.putMetaApp(_appId.text.trim(), _appSecret.text.trim());
               } finally {
                 c.close();
               }
-              return 'رُبطت القناة';
+              return 'حُفظ التطبيق وتحققت منه ميتا';
             });
             if (ok) {
-              _token.clear();
+              _appSecret.clear();
               await _reload();
             }
           },
-          icon: const Icon(Icons.add_link_rounded),
-          label: const Text('ربط'),
+          icon: const Icon(Icons.verified_rounded),
+          label: const Text('تحقق واحفظ'),
         ),
-      ], hint: 'الرمز يُرسل مشفّراً إلى الخادم ولا يُحفظ في هذا الجهاز. تيك توك يُضاف بعد موافقة تيك توك على صلاحية الرسائل.'),
+        if (app != null) ...[
+          const SizedBox(height: 8),
+          Text('التطبيق: ${app['name'] ?? app['appId']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+          _copyRow('رابط الويب هوك (Callback URL)', '${app['webhook']}'),
+          _copyRow('رمز التحقق (Verify token)', '${app['verifyToken']}'),
+        ],
+      ], hint: 'مرة واحدة: أنشئ تطبيقاً في developers.facebook.com والصق رقمه وسرّه. بعدها الصق الرابط والرمز أدناه في إعداد Webhooks داخل التطبيق.'),
+      _section('2) ربط قناة', [
+        DropdownButtonFormField<String>(
+          initialValue: _platform,
+          decoration: _dec('المنصة'),
+          items: [for (final e in _platforms.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+          onChanged: (v) => setState(() {
+            _platform = v ?? 'whatsapp';
+            _report = null;
+          }),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+            controller: _token,
+            textDirection: TextDirection.ltr,
+            obscureText: true,
+            decoration: _dec('توكن مستخدم النظام (System User Token)')),
+        if (_platform == 'whatsapp') ...[
+          const SizedBox(height: 8),
+          TextField(
+              controller: _pin,
+              textDirection: TextDirection.ltr,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              obscureText: true,
+              decoration: _dec('رمز PIN من 6 أرقام (يُطلب فقط إن لم يكن الرقم مفعّلاً)')),
+        ],
+        const SizedBox(height: 10),
+        FilledButton.icon(
+          onPressed: _busy ? null : () => _connect(),
+          icon: _busy
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.add_link_rounded),
+          label: const Text('افحص واربط'),
+        ),
+        _reportView(),
+      ], hint: 'الصق التوكن فقط: البرنامج يجد الرقم أو الصفحة بنفسه، يفعّله، ويخبرك بالخطوة الناقصة إن وُجدت. التوكن يُرسل مشفّراً ولا يُحفظ في هذا الجهاز.'),
       _section('القنوات المربوطة', [
         if (_channels.isEmpty) const Text('لا توجد قنوات بعد'),
         for (final ch in _channels)

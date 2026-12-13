@@ -21,10 +21,13 @@ export async function handleInbound(ev, deps) {
 
   const channel = await store.channelFor(ev.platform, ev.channelId);
   if (!channel) return { status: 'unknown_channel' };
+  // ويب هوك تطبيق محل معيّن: لا يُقبل منه حدث لقناة محل آخر (تطبيقه يوقّع ما يشاء)
+  if (deps.hookShopId && channel.shopId !== deps.hookShopId) return { status: 'foreign_channel' };
+  const ownAppId = deps.hookAppId ?? env.META_APP_ID;
 
   if (ev.echo) {
     // رسالة خرجت من الصفحة: إن لم تكن من تطبيقنا فقد رد صاحب المحل بنفسه → نسكت ونتركه
-    if (ev.echoAppId && env.META_APP_ID && ev.echoAppId === String(env.META_APP_ID)) return { status: 'own_echo' };
+    if (ev.echoAppId && ownAppId && ev.echoAppId === String(ownAppId)) return { status: 'own_echo' };
     const convId = `${channel.shopId}|${ev.platform}|${ev.userId}`;
     const conv = await store.getConversation(convId);
     if (!conv) return { status: 'echo_no_conv' };
@@ -69,7 +72,8 @@ export async function handleInbound(ev, deps) {
   const notify = makeNotifier(secrets, fetchFn);
   const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, imageRefs: ev.images ?? [], token: channel.token, graph });
 
-  const sent = await sendText(channel, ev.userId, out.text, { graph, fetchFn });
+  // channelFor يعيد externalId، وsendText ينتظر channelId (كان رابط واتساب يخرج /undefined/messages)
+  const sent = await sendText({ ...channel, channelId: channel.externalId }, ev.userId, out.text, { graph, fetchFn });
   if (sent) await store.addMessage(convId, 'assistant', out.text);
   return { status: sent ? out.status : 'send_failed', text: out.text };
 }

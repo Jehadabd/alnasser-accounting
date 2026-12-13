@@ -3,6 +3,12 @@
 import { decryptJson, decryptText, encryptJson, encryptText } from './secrets.js';
 import { ftsQuery, normalizeArabic, nowIso } from './util.js';
 
+/** معرّف عشوائي آمن (base64url). */
+function randomId(bytes) {
+  const b = crypto.getRandomValues(new Uint8Array(bytes));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 const MAX_BATCH = 90; // D1: أقل من 100 عبارة في الدفعة الواحدة
 
 export class Store {
@@ -98,6 +104,41 @@ export class Store {
       .bind(shopId)
       .all();
     return results;
+  }
+
+  // ───────────────────────── تطبيق ميتا الخاص بالمحل ─────────────────────────
+
+  /** يحفظ App ID و App Secret. رابط الويب هوك ورمز التحقق يبقيان كما هما عند التحديث. */
+  async putMetaApp(shopId, { appId, appSecret, name }) {
+    const old = await this.getMetaApp(shopId);
+    const hookId = old?.hookId ?? randomId(18);
+    const verifyToken = old?.verifyToken ?? randomId(24);
+    const t = nowIso();
+    await this.db
+      .prepare(
+        `INSERT INTO meta_apps (shop_id, hook_id, app_id, secrets_enc, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(shop_id) DO UPDATE SET app_id = excluded.app_id, secrets_enc = excluded.secrets_enc, name = excluded.name, updated_at = excluded.updated_at`,
+      )
+      .bind(shopId, hookId, String(appId), await encryptJson({ appSecret, verifyToken }, this.encKey), name ?? null, t, t)
+      .run();
+    return { hookId, verifyToken };
+  }
+
+  async getMetaApp(shopId) {
+    const r = await this.db.prepare('SELECT * FROM meta_apps WHERE shop_id = ?').bind(shopId).first();
+    return r ? this._metaApp(r) : null;
+  }
+
+  /** الويب هوك الخاص: /webhooks/meta/s/<hookId> → المحل وسرّ تطبيقه. */
+  async metaAppByHook(hookId) {
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(hookId ?? ''))) return null;
+    const r = await this.db.prepare('SELECT * FROM meta_apps WHERE hook_id = ?').bind(hookId).first();
+    return r ? this._metaApp(r) : null;
+  }
+
+  async _metaApp(r) {
+    const s = await decryptJson(r.secrets_enc, this.encKey);
+    return { shopId: r.shop_id, hookId: r.hook_id, appId: r.app_id, name: r.name, appSecret: s.appSecret, verifyToken: s.verifyToken };
   }
 
   /** القناة التي وصلت إليها الرسالة → المحل ورمزها. */

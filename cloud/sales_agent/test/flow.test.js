@@ -154,7 +154,9 @@ test('الواجهة: ترخيص، إعدادات، كاتالوج، قناة، 
   const { db } = freshStore();
   const k = await licenseKit();
   const llm = llmScript([{ role: 'assistant', content: 'أهلاً من التجربة' }]);
-  const f = fakeFetch([['generativelanguage', llm], ['graph.facebook.com', () => ({})]]);
+  // التوكن الملصوق يُفحص عند ميتا: توكن صفحة P999 صادر لتطبيق الخادم (99)
+  const pageDbg = { data: { app_id: '99', type: 'PAGE', profile_id: 'P999', is_valid: true, expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata'] } };
+  const f = fakeFetch([['generativelanguage', llm], ['/debug_token', () => pageDbg], [/\/P999\?fields/, () => ({ id: 'P999', name: 'صفحة' })], ['graph.facebook.com', () => ({})]]);
   const app = makeHandler({ fetchFn: f });
   const waits = [];
   const ctx = { waitUntil: (p) => waits.push(p) };
@@ -171,10 +173,10 @@ test('الواجهة: ترخيص، إعدادات، كاتالوج، قناة، 
   assert.equal((await call('GET', '/api/v1/status', null, await k.sign({ lic: 'S9', unl: ['upload'] }))).status, 403);
   assert.equal((await call('PUT', '/api/v1/settings', { settings: { shopName: 'محل' }, ai: AI }, good)).status, 200);
   assert.equal((await call('PUT', '/api/v1/catalog', { products: PRODUCTS, full: true }, good)).json.counts.products, 3);
-  assert.equal((await call('PUT', '/api/v1/channels', { platform: 'facebook', externalId: 'P999', token: 'TOKEN_TOKEN_9' }, good)).status, 200);
-  assert.equal((await call('PUT', '/api/v1/channels', { platform: 'facebook', externalId: 'P999', token: 'TOKEN_TOKEN_9' }, await k.sign({ lic: 'OTHER', own: 1 }))).status, 409, 'قناة محل آخر');
+  assert.equal((await call('PUT', '/api/v1/channels', { platform: 'facebook', externalId: 'P999', token: 'TOKEN_TOKEN_9_PAGE_LONG_ENOUGH' }, good)).status, 200);
+  assert.equal((await call('PUT', '/api/v1/channels', { platform: 'facebook', externalId: 'P999', token: 'TOKEN_TOKEN_9_PAGE_LONG_ENOUGH' }, await k.sign({ lic: 'OTHER', own: 1 }))).status, 409, 'قناة محل آخر');
   const st = (await call('GET', '/api/v1/status', null, good)).json;
-  assert.deepEqual([st.counts.products, st.ai.keys, st.channels[0].external_id, JSON.stringify(st).includes('TOKEN_TOKEN_9')], [3, 2, 'P999', false]);
+  assert.deepEqual([st.counts.products, st.ai.keys, st.channels[0].external_id, JSON.stringify(st).includes('TOKEN_TOKEN_9_PAGE_LONG_ENOUGH')], [3, 2, 'P999', false]);
   assert.equal((await call('POST', '/api/v1/test-chat', { text: 'هلا' }, good)).json.reply, 'أهلاً من التجربة');
 
   // ويب هوك: تحقق ميتا، توقيع خاطئ، توقيع صحيح
