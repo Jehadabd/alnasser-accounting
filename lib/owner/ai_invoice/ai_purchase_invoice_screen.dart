@@ -250,7 +250,7 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
       final products = (await DatabaseService().getAllProducts()).where((p) => p.id != null && !p.isDeleted).toList();
       final learned = await AiAliasStore.count();
       // «مُعدّ» = نموذج مفعّل له مفتاح (مفتاح بلا نموذج مفعّل لا يقرأ شيئاً)
-      final hasKeys = (await AiModelsStore.usableChain()).isNotEmpty;
+      final hasKeys = (await AiModelsStore.visionChain()).isNotEmpty;
       if (!mounted) return;
       setState(() {
         _hasKeys = hasKeys;
@@ -640,7 +640,7 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
   Future<void> _openModelsSettings() async {
     if (!await AdminUnlocks.confirm(context, AdminUnlocks.ai) || !mounted) return; // 🔓
     await Navigator.push(context, MaterialPageRoute(builder: (_) => const AiModelsSettingsScreen()));
-    final hasKeys = (await AiModelsStore.usableChain()).isNotEmpty;
+    final hasKeys = (await AiModelsStore.visionChain()).isNotEmpty;
     if (mounted) setState(() => _hasKeys = hasKeys);
   }
 

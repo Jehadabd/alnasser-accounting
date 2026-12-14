@@ -8,7 +8,7 @@ import { checkMetaApp, connectChannel } from './channels/connect.js';
 import { HttpError, clip, json } from './util.js';
 import { originOf } from './oauth.js';
 import { handleOwner, metaAppOf } from './server_config.js';
-import { PROVIDERS, makeLlm } from './agent/llm.js';
+import { PROVIDERS, endpointFor, makeLlm } from './agent/llm.js';
 import { NOTES, NoteError, enrichNotes, listNotes, setOwnerNote } from './product_notes.js';
 import { COMMENT_MODES, approveComment } from './comments.js';
 import { openLive } from './hub.js';
@@ -40,9 +40,9 @@ export function cleanSettings(input) {
 }
 
 export function cleanAi(ai) {
-  const models = (ai?.models ?? []).filter((m) => PROVIDERS[m?.provider] && m?.model).slice(0, 8)
+  const models = (ai?.models ?? []).filter((m) => PROVIDERS[m?.provider] && m?.model).slice(0, 16)
     .map((m) => ({ provider: m.provider, model: String(m.model).slice(0, 120) }));
-  const keys = (ai?.keys ?? []).filter((k) => PROVIDERS[k?.provider] && k?.key).slice(0, 12)
+  const keys = (ai?.keys ?? []).filter((k) => endpointFor(k?.provider, String(k?.key ?? '').trim())).slice(0, 24)
     .map((k) => ({ provider: k.provider, key: String(k.key).trim().slice(0, 300) }));
   return { models, keys };
 }

@@ -1,6 +1,7 @@
 // lib/services/ai_models/ai_vision_client.dart
 //
 // 🤖 الاتصال بنماذج تقرأ الصور: Google Gemini، Groq، OpenRouter — بطلب واحد موحّد.
+//   • Cloudflare Workers AI: للموظف الذكي فقط (نص وأدوات) — اختباره استدعاء أداة لا قراءة فاتورة.
 //
 //   • Gemini: generateContent مع inline_data (صور، أو PDF مباشرة).
 //   • Groq و OpenRouter: صيغة OpenAI (chat/completions) مع image_url بصيغة data:.
@@ -93,6 +94,13 @@ class AiVisionClient {
   static const groqBase = 'https://api.groq.com/openai/v1';
   static const openRouterBase = 'https://openrouter.ai/api/v1';
 
+  /// Cloudflare: عنوان حساب المستخدم وتوكنه من مفتاح «الحساب:التوكن».
+  static ({String base, String token}) cloudflareAuth(String apiKey) {
+    final p = cloudflareKeyParts(apiKey);
+    if (p == null) throw AiCallException(AiErrorKind.auth, 'مفتاح Cloudflare يجب أن يكون «معرّف الحساب:التوكن»');
+    return (base: 'https://api.cloudflare.com/client/v4/accounts/${p.account}/ai', token: p.token);
+  }
+
   /// طلب واحد: تعليمات + صور (أو PDF لـ Gemini فقط). يُرجع نص الرد.
   static Future<String> complete({
     required AiProvider provider,
@@ -154,10 +162,17 @@ class AiVisionClient {
             },
             body: jsonEncode(openAiBody(model, prompt, files)),
           ),
+        AiProvider.cloudflare => _post(
+            Uri.parse('${cloudflareAuth(apiKey).base}/v1/chat/completions'),
+            headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${cloudflareAuth(apiKey).token}'},
+            body: jsonEncode(openAiBody(model, prompt, files)),
+          ),
       };
       res = await req.timeout(timeout);
     } on TimeoutException {
       throw AiCallException(AiErrorKind.timeout, 'انتهت المهلة');
+    } on AiCallException {
+      rethrow;
     } catch (e) {
       throw AiCallException(AiErrorKind.network, 'تعذّر الاتصال ($e)');
     }
@@ -336,15 +351,88 @@ class AiVisionClient {
         AiProvider.gemini => _get(Uri.parse('$geminiBase/models?pageSize=200'), headers: {'X-goog-api-key': apiKey}),
         AiProvider.groq => _get(Uri.parse('$groqBase/models'), headers: {'Authorization': 'Bearer $apiKey'}),
         AiProvider.openrouter => _get(Uri.parse('$openRouterBase/models'), headers: {'Authorization': 'Bearer $apiKey'}),
+        AiProvider.cloudflare => _get(Uri.parse('${cloudflareAuth(apiKey).base}/models/search?task=Text%20Generation&per_page=100'),
+            headers: {'Authorization': 'Bearer ${cloudflareAuth(apiKey).token}'}),
       };
       res = await req.timeout(const Duration(seconds: 40));
     } on TimeoutException {
       throw AiCallException(AiErrorKind.timeout, 'انتهت المهلة');
+    } on AiCallException {
+      rethrow;
     } catch (e) {
       throw AiCallException(AiErrorKind.network, 'تعذّر الاتصال ($e)');
     }
     if (res.statusCode != 200) throw classify(res.statusCode, utf8.decode(res.bodyBytes, allowMalformed: true));
     return parseModels(provider, utf8.decode(res.bodyBytes, allowMalformed: true));
+  }
+
+  /// اختبار نموذج للموظف الذكي: يُطلب منه استدعاء أداة بحث بسؤال عربي قصير.
+  /// يُرجع اسم ما بحث عنه (فارغ إن ردّ نصاً بلا أداة). يرمي AiCallException.
+  static Future<String> toolPing(AiProvider provider, String model, String apiKey,
+      {Duration timeout = const Duration(seconds: 60)}) async {
+    final cf = provider == AiProvider.cloudflare ? cloudflareAuth(apiKey) : null;
+    final url = switch (provider) {
+      AiProvider.cloudflare => '${cf!.base}/v1/chat/completions',
+      AiProvider.gemini => '$geminiBase/openai/chat/completions',
+      AiProvider.groq => '$groqBase/chat/completions',
+      AiProvider.openrouter => '$openRouterBase/chat/completions',
+    };
+    final http.Response res;
+    try {
+      res = await _post(
+        Uri.parse(url),
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${cf?.token ?? apiKey}'},
+        body: jsonEncode({
+          'model': model,
+          'max_tokens': 200,
+          'temperature': 0,
+          'messages': [
+            {'role': 'system', 'content': 'أنت موظف مبيعات في متجر مواد كهربائية. ابحث في المواد بالأداة قبل أن تجيب.'},
+            {'role': 'user', 'content': 'عدكم وايرات 2.5؟'},
+          ],
+          'tools': [
+            {
+              'type': 'function',
+              'function': {
+                'name': 'search_items',
+                'description': 'يبحث في مواد المتجر',
+                'parameters': {
+                  'type': 'object',
+                  'properties': {'query': {'type': 'string'}},
+                  'required': ['query'],
+                },
+              },
+            },
+          ],
+          'tool_choice': 'auto',
+        }),
+      ).timeout(timeout);
+    } on TimeoutException {
+      throw AiCallException(AiErrorKind.timeout, 'انتهت المهلة');
+    } catch (e) {
+      throw AiCallException(AiErrorKind.network, 'تعذّر الاتصال ($e)');
+    }
+    final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+    if (res.statusCode != 200) throw classify(res.statusCode, body, headers: res.headers);
+    return toolPingQuery(body);
+  }
+
+  /// نص البحث من أول استدعاء أداة في الرد (فارغ إن لا استدعاء).
+  @visibleForTesting
+  static String toolPingQuery(String body) {
+    try {
+      final d = jsonDecode(body);
+      final calls = d is Map ? (((d['choices'] as List?)?.first as Map?)?['message'] as Map?)?['tool_calls'] : null;
+      if (calls is! List || calls.isEmpty) return '';
+      final f = (calls.first as Map)['function'] as Map?;
+      if (f?['name'] != 'search_items') return '';
+      final args = f?['arguments'];
+      final a = args is String ? jsonDecode(args) : args;
+      final q = a is Map ? '${a['query'] ?? ''}'.trim() : '';
+      return q.isEmpty ? '?' : q;
+    } catch (_) {
+      return '';
+    }
   }
 
   /// OpenRouter لا يتحقق من المفتاح في قائمة النماذج — نتحقق منه هنا (رصيد/حدود المفتاح).
@@ -428,6 +516,29 @@ class AiVisionClient {
             contextLength: (m['context_length'] as num?)?.toInt(),
           ));
         }
+      case AiProvider.cloudflare:
+        // نتيجة /ai/models/search: نماذج النصوص؛ لا يُعرض إلا ما يدعم استدعاء الأدوات (يحتاجه البحث).
+        final cList = d is Map ? d['result'] : null;
+        if (cList is! List) return out;
+        for (final m in cList) {
+          if (m is! Map) continue;
+          final id = '${m['name'] ?? ''}';
+          if (!id.startsWith('@cf/')) continue;
+          final props = <String, Object?>{
+            for (final p in (m['properties'] is List ? m['properties'] as List : const []))
+              if (p is Map) '${p['property_id']}': p['value'],
+          };
+          if ('${props['function_calling']}' != 'true') continue;
+          if (props['planned_deprecation_date'] != null) continue;
+          out.add(AiModelInfo(
+            provider: provider,
+            id: id,
+            name: id.split('/').last,
+            vision: null, // لا يُختبر بالصور
+            free: true, // ضمن الحصة المجانية اليومية
+            contextLength: int.tryParse('${props['context_window'] ?? ''}'),
+          ));
+        }
     }
     return out;
   }
@@ -461,6 +572,15 @@ class AiVisionClient {
       return 40;
     }
     if (m.provider == AiProvider.groq) return m.vision == true ? 72 : 35;
+    if (m.provider == AiProvider.cloudflare) {
+      final i = AiModelsConfig.cloudflareDefaults.indexOf(m.id);
+      if (i >= 0) return 90 - i;
+      if (id.contains('gpt-oss-120b')) return 80;
+      if (id.contains('llama-4-scout')) return 75;
+      if (id.contains('mistral-small')) return 72;
+      if (id.contains('glm-4.7-flash')) return 70;
+      return 40;
+    }
     // OpenRouter
     if (id.startsWith('google/gemma-4-31b')) return 66;
     if (id.contains('nemotron') && id.contains('vl')) return 64;

@@ -26,12 +26,14 @@ Color _providerColor(AiProvider p) => switch (p) {
       AiProvider.gemini => const Color(0xFF1A73E8),
       AiProvider.groq => const Color(0xFFF55036),
       AiProvider.openrouter => const Color(0xFF6D28D9),
+      AiProvider.cloudflare => const Color(0xFFF38020),
     };
 
 IconData _providerIcon(AiProvider p) => switch (p) {
       AiProvider.gemini => Icons.auto_awesome_rounded,
       AiProvider.groq => Icons.bolt_rounded,
       AiProvider.openrouter => Icons.hub_rounded,
+      AiProvider.cloudflare => Icons.cloud_rounded,
     };
 
 class AiModelsSettingsScreen extends StatefulWidget {
@@ -48,6 +50,7 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
   List<AiKey> _envKeys = const [];
   int _learned = 0;
   final Map<AiProvider, TextEditingController> _add = {for (final p in AiProvider.values) p: TextEditingController()};
+  final _cfAccount = TextEditingController(); // معرّف حساب Cloudflare (يُضم للتوكن: «الحساب:التوكن»)
   AiProvider? _testing;
   String _testStatus = '';
   String? _probing; // معرّف نموذج يُختبر وحده
@@ -63,6 +66,7 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
     for (final c in _add.values) {
       c.dispose();
     }
+    _cfAccount.dispose();
     super.dispose();
   }
 
@@ -99,13 +103,22 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
   // ───────────────────────── المفاتيح ─────────────────────────
 
   Future<void> _addKey(AiProvider p) async {
-    final raw = _add[p]!.text.trim();
+    var raw = _add[p]!.text.trim();
     if (raw.length < 12 || raw.contains(' ')) {
       setToast(context, 'المفتاح غير مكتمل — انسخه كاملاً من موقع ${p.label}', error: true);
       return;
     }
+    if (p == AiProvider.cloudflare) {
+      // يقبل التوكن وحده مع خانة الحساب، أو «الحساب:التوكن» ملصوقاً معاً
+      if (cloudflareKeyParts(raw) == null) raw = '${_cfAccount.text.trim()}:$raw';
+      if (cloudflareKeyParts(raw) == null) {
+        setToast(context, 'أدخل معرّف الحساب (32 خانة من لوحة Cloudflare) والتوكن كاملاً', error: true);
+        return;
+      }
+    }
     final k = await AiModelsStore.addKey(p, raw);
     _add[p]!.clear();
+    if (p == AiProvider.cloudflare) _cfAccount.clear();
     await _load();
     if (!mounted) return;
     await _test(p, k);
@@ -309,6 +322,7 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
       AiProvider.gemini => 'الأقوى بين المجانيات، ويقرأ الـ PDF مباشرة. تسجيل بإيميل Google.',
       AiProvider.groq => 'سريع جداً. Qwen 3.8 يقرأ الصور (3 صور في الطلب). تسجيل بالإيميل.',
       AiProvider.openrouter => 'نماذج مجانية متعددة تتبدل (Gemma، Nemotron…). 50 طلباً يومياً. تسجيل بالإيميل.',
+      AiProvider.cloudflare => 'للموظف الذكي فقط (نص وأدوات بحث). 10,000 Neuron مجاناً يومياً. يحتاج معرّف الحساب والتوكن.',
     };
     return SetCard(
       title: p.label,
@@ -358,6 +372,22 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
             ]),
           ),
         const SizedBox(height: 4),
+        if (p == AiProvider.cloudflare)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: TextField(
+              controller: _cfAccount,
+              enableSuggestions: false,
+              autocorrect: false,
+              textDirection: TextDirection.ltr,
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'Account ID — معرّف الحساب (32 خانة)',
+                prefixIcon: const Icon(Icons.badge_outlined, size: 19),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ),
         Row(children: [
           Expanded(
             child: TextField(
@@ -526,7 +556,7 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
     final options = <DropdownMenuItem<String>>[
       const DropdownMenuItem(value: '', child: Text('تلقائي (حسب الترتيب)')),
       for (final m in _cfg.models)
-        if (m.enabled) DropdownMenuItem(value: m.id, child: Text('${m.shownName} — ${m.provider.label}', overflow: TextOverflow.ellipsis)),
+        if (m.enabled && m.provider.readsInvoices) DropdownMenuItem(value: m.id, child: Text('${m.shownName} — ${m.provider.label}', overflow: TextOverflow.ellipsis)),
     ];
     String valid(String v) => options.any((o) => o.value == v) ? v : '';
     return SetCard(
@@ -641,10 +671,14 @@ class _TestResultsDialogState extends State<_TestResultsDialog> {
                   const SizedBox(height: 8),
                   for (var i = 0; i < widget.results.length; i++) _resultCard(i, widget.results[i], c),
                   const SizedBox(height: 6),
-                  const _NoteCard(
-                    note: _GuideNote(Icons.info_outline_rounded,
-                        'الدرجة = كم رقماً قرأه النموذج صحيحاً من فاتورة تجريبية فيها 3 أسطر ومجموع (10 أرقام). '
-                        'المختارة تُضاف إلى «ترتيب النماذج» بهذا الترتيب، والفاشلة تُعطَّل.'),
+                  _NoteCard(
+                    note: _GuideNote(
+                        Icons.info_outline_rounded,
+                        widget.provider.readsInvoices
+                            ? 'الدرجة = كم رقماً قرأه النموذج صحيحاً من فاتورة تجريبية فيها 3 أسطر ومجموع (10 أرقام). '
+                                'المختارة تُضاف إلى «ترتيب النماذج» بهذا الترتيب، والفاشلة تُعطَّل.'
+                            : 'الاختبار: سؤال زبون قصير، والناجح يستدعي أداة البحث في المواد (10/10). '
+                                'المختارة تُضاف آخر «ترتيب النماذج» (أو مكان نماذج Cloudflare فيه)، وتُستعمل لردود الموظف الذكي فقط.'),
                   ),
                 ]),
               ),
@@ -927,6 +961,7 @@ class _AddModelDialogState extends State<_AddModelDialog> {
       AiProvider.gemini => 'gemini-3.8-flash',
       AiProvider.groq => 'qwen/qwen3.8-27b',
       AiProvider.openrouter => 'google/gemma-4-31b-it:free',
+      AiProvider.cloudflare => '@cf/qwen/qwen3.8-27b',
     };
     return AlertDialog(
       title: const Text('إضافة نموذج يدوياً'),
@@ -1080,6 +1115,29 @@ class _Guide {
               _GuideNote(Icons.picture_as_pdf_outlined,
                   'لا يُرسل البرنامج ملف PDF إلى OpenRouter أبداً (يقرؤه بخدمة مدفوعة) — يحوّل الصفحات إلى صور بنفسه.',
                   warn: true),
+            ],
+          ),
+        AiProvider.cloudflare => const _Guide(
+            title: 'مفتاح Cloudflare Workers AI',
+            tagline: 'للموظف الذكي: نماذج تدعم أدوات البحث، بحصة مجانية يومية',
+            badges: ['بالإيميل فقط', 'بلا بطاقة', '10,000 Neuron يومياً'],
+            links: [
+              _GuideLink('لوحة Cloudflare', 'https://dash.cloudflare.com', Icons.home_rounded),
+              _GuideLink('صفحة التوكنات', 'https://dash.cloudflare.com/profile/api-tokens', Icons.key_rounded),
+              _GuideLink('الحصة المجانية', 'https://developers.cloudflare.com/workers-ai/platform/pricing/', Icons.receipt_long_rounded),
+            ],
+            steps: [
+              _GuideStep('أنشئ حساباً', 'سجّل في Cloudflare بالإيميل. الخطة المجانية تكفي.',
+                  links: [_GuideLink('افتح Cloudflare', 'https://dash.cloudflare.com')]),
+              _GuideStep('انسخ معرّف الحساب', 'من صفحة Workers AI في اللوحة، أو من رابط اللوحة نفسه: 32 خانة من أرقام وحروف (a-f).'),
+              _GuideStep('أنشئ التوكن', 'من صفحة التوكنات: Create Token ثم القالب «Workers AI» (صلاحية Workers AI: Read)، ثم Create.',
+                  links: [_GuideLink('صفحة التوكنات', 'https://dash.cloudflare.com/profile/api-tokens')]),
+              _GuideStep('الصقهما واختبر', 'معرّف الحساب في خانته، والتوكن في الخانة الثانية، ثم «حفظ واختبار»: يختبر البرنامج أفضل النماذج التي تستدعي أدوات البحث.'),
+            ],
+            notes: [
+              _GuideNote(Icons.autorenew_rounded, 'الحصة المجانية 10,000 Neuron يومياً لكل النماذج معاً، وتتجدد الساعة 3 فجراً بتوقيت بغداد. بعد نفادها ينتقل الموظف للنموذج التالي.'),
+              _GuideNote(Icons.receipt_long_rounded, 'نماذج Cloudflare لا تُستعمل لقراءة الفواتير في البرنامج، فقط لردود الموظف الذكي.'),
+              _GuideNote(Icons.lock_outline_rounded, 'اجعل صلاحية التوكن Workers AI فقط، لا صلاحيات أخرى على حسابك.', warn: true),
             ],
           ),
       };

@@ -710,4 +710,62 @@ void main() {
     expect(AiModelProbe.score(misread), 8);
     expect(AiModelProbe.score('ليس JSON'), 0);
   });
+
+  group('Cloudflare Workers AI', () {
+    const acc = '0123456789abcdef0123456789ABCDEF';
+    const token = 'cfTokenAAAAAAAAAAAAAAAAAAAAAAAA';
+
+    test('المفتاح «الحساب:التوكن» فقط', () {
+      final p = cloudflareKeyParts('$acc:$token');
+      expect(p?.account, acc.toLowerCase());
+      expect(p?.token, token);
+      expect(cloudflareKeyParts(token), isNull);
+      expect(cloudflareKeyParts('xyz:$token'), isNull);
+      expect(cloudflareKeyParts('$acc:short'), isNull);
+      expect(AiProvider.cloudflare.readsInvoices, isFalse);
+      expect(AiProvider.gemini.readsInvoices, isTrue);
+    });
+
+    test('قائمة النماذج: ما يدعم الأدوات فقط، وأفضل نموذجين أولاً', () {
+      final body = jsonEncode({
+        'result': [
+          {'name': '@cf/meta/llama-guard-3-8b', 'properties': []},
+          {'name': '@cf/openai/gpt-oss-120b', 'properties': [{'property_id': 'function_calling', 'value': 'true'}]},
+          {'name': '@cf/google/gemma-4-26b-a4b-it', 'properties': [{'property_id': 'function_calling', 'value': 'true'}, {'property_id': 'context_window', 'value': '256000'}]},
+          {'name': '@cf/qwen/qwen3.8-27b', 'properties': [{'property_id': 'function_calling', 'value': 'true'}]},
+          {'name': '@cf/old/model', 'properties': [{'property_id': 'function_calling', 'value': 'true'}, {'property_id': 'planned_deprecation_date', 'value': '2027-01-01'}]},
+        ],
+      });
+      final c = AiVisionClient.candidates(AiVisionClient.parseModels(AiProvider.cloudflare, body));
+      expect(c.map((m) => m.id).toList(), ['@cf/qwen/qwen3.8-27b', '@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b']);
+      expect(c[1].contextLength, 256000);
+    });
+
+    test('اختبار الأداة: نص البحث من أول استدعاء', () {
+      String reply(Object? msg) => jsonEncode({'choices': [{'message': msg}]});
+      expect(
+          AiVisionClient.toolPingQuery(reply({
+            'tool_calls': [
+              {'type': 'function', 'function': {'name': 'search_items', 'arguments': '{"query":"واير 2.5"}'}},
+            ],
+          })),
+          'واير 2.5');
+      expect(AiVisionClient.toolPingQuery(reply({'content': 'نعم عندنا'})), '');
+      expect(AiVisionClient.toolPingQuery('ليس JSON'), '');
+    });
+
+    test('سلسلة قراءة الفواتير بلا Cloudflare', () async {
+      SharedPreferences.setMockInitialValues({});
+      AiModelsStore.memorySecureForTest = {};
+      AiModelsStore.resetForTest();
+      await AiModelsStore.saveConfig(AiModelsConfig(models: AiModelsConfig.defaults()));
+      await AiModelsStore.addKey(AiProvider.cloudflare, '$acc:$token');
+      await AiModelsStore.addKey(AiProvider.groq, 'gsk_test_0123456789');
+      final all = await AiModelsStore.usableChain();
+      expect(all.map((m) => m.model), containsAll(AiModelsConfig.cloudflareDefaults));
+      final vision = await AiModelsStore.visionChain();
+      expect(vision.where((m) => m.provider == AiProvider.cloudflare), isEmpty);
+      expect(vision.map((m) => m.provider), contains(AiProvider.groq));
+    });
+  });
 }

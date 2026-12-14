@@ -63,7 +63,7 @@ class AiInvoiceEngine {
   }) async {
     final cfg = await AiModelsStore.config();
     final keys = await AiModelsStore.keysByProvider();
-    final chain = await AiModelsStore.usableChain();
+    final chain = await AiModelsStore.visionChain();
     final file = AiBlob(bytes, mimeType);
     // 🗜️ صور الهاتف الكبيرة تُصغَّر قبل الرفع (أكبر سبب للبطء على إنترنت متوسط)
     final rawImages = file.isPdf ? const <AiBlob>[] : [file, ...moreImages.where((b) => !b.isPdf)];

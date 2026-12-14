@@ -2,7 +2,8 @@
 //
 // 🤖 إعداد نماذج الذكاء الاصطناعي (الإعدادات ← النظام والأدوات ← نماذج الذكاء الاصطناعي).
 //
-//   • المزوّدون: Google Gemini (مباشرة)، Groq، OpenRouter — لكلٍّ مفاتيح متعددة.
+//   • المزوّدون: Google Gemini (مباشرة)، Groq، OpenRouter، Cloudflare Workers AI — لكلٍّ مفاتيح متعددة.
+//     Cloudflare: المفتاح «معرّف الحساب:التوكن»، ونماذجه للموظف الذكي (نص وأدوات) لا لقراءة الفواتير.
 //   • النماذج: قائمة مرتّبة بالأولوية، كل نموذج يتبع مزوّداً، يُفعَّل/يُعطَّل، ومعه نتيجة
 //     آخر اختبار (قراءة فاتورة تجريبية).
 //   • التعاون بين نموذجين: نموذج يقرأ الفاتورة، وآخر يطابق موادها (اختياري: «تلقائي»).
@@ -21,14 +22,18 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum AiProvider { gemini, groq, openrouter }
+enum AiProvider { gemini, groq, openrouter, cloudflare }
 
 extension AiProviderInfo on AiProvider {
   String get label => switch (this) {
         AiProvider.gemini => 'Google Gemini',
         AiProvider.groq => 'Groq',
         AiProvider.openrouter => 'OpenRouter',
+        AiProvider.cloudflare => 'Cloudflare Workers AI',
       };
+
+  /// يقرأ صور الفواتير في البرنامج (Cloudflare: للموظف الذكي فقط، نص وأدوات).
+  bool get readsInvoices => this != AiProvider.cloudflare;
 
   /// يقرأ ملف PDF مباشرة (غيره: تُحوَّل صفحات الـ PDF إلى صور قبل الإرسال).
   bool get nativePdf => this == AiProvider.gemini;
@@ -38,6 +43,7 @@ extension AiProviderInfo on AiProvider {
         AiProvider.gemini => 16,
         AiProvider.groq => 3,
         AiProvider.openrouter => 4,
+        AiProvider.cloudflare => 1,
       };
 
   /// رابط إنشاء المفتاح.
@@ -45,7 +51,15 @@ extension AiProviderInfo on AiProvider {
         AiProvider.gemini => 'https://aistudio.google.com/app/apikey',
         AiProvider.groq => 'https://console.groq.com/keys',
         AiProvider.openrouter => 'https://openrouter.ai/settings/keys',
+        AiProvider.cloudflare => 'https://dash.cloudflare.com/profile/api-tokens',
       };
+}
+
+/// مفتاح Cloudflare: «معرّف الحساب (32 خانة):التوكن». null إن كانت الصيغة خاطئة.
+({String account, String token})? cloudflareKeyParts(String key) {
+  final m = RegExp(r'^([0-9a-fA-F]{32}):(\S{20,})$').firstMatch(key.trim());
+  if (m == null) return null;
+  return (account: m.group(1)!.toLowerCase(), token: m.group(2)!);
 }
 
 AiProvider? aiProviderByName(String? n) {
@@ -173,7 +187,12 @@ class AiModelsConfig {
         AiModelEntry(provider: AiProvider.groq, model: 'qwen/qwen3.8-27b', label: 'Qwen 3.8 27B (Groq)'),
         AiModelEntry(provider: AiProvider.openrouter, model: 'google/gemma-4-31b-it:free', label: 'Gemma 4 31B (مجاني)'),
         AiModelEntry(provider: AiProvider.openrouter, model: 'nvidia/nemotron-3.5-super-vl:free', label: 'Nemotron 3.5 Super VL (مجاني)'),
+        AiModelEntry(provider: AiProvider.cloudflare, model: cloudflareDefaults[0], label: 'Qwen 3.8 27B (Cloudflare)'),
+        AiModelEntry(provider: AiProvider.cloudflare, model: cloudflareDefaults[1], label: 'Gemma 4 26B (Cloudflare)'),
       ];
+
+  /// أفضل نموذجين في Cloudflare يدعمان الأدوات (ضمن الحصة المجانية اليومية: 10,000 Neuron).
+  static const cloudflareDefaults = ['@cf/qwen/qwen3.8-27b', '@cf/google/gemma-4-26b-a4b-it'];
 
   AiModelEntry? byId(String id) {
     for (final m in models) {
@@ -326,6 +345,10 @@ class AiModelsStore {
   }
 
   static Future<bool> hasAnyKey() async => (await keysByProvider()).values.any((l) => l.isNotEmpty);
+
+  /// النماذج المفعّلة التي تقرأ الفواتير ولمزوّدها مفتاح، بالترتيب (بلا Cloudflare).
+  static Future<List<AiModelEntry>> visionChain() async =>
+      [for (final m in await usableChain()) if (m.provider.readsInvoices) m];
 
   /// النماذج المفعّلة التي لمزوّدها مفتاح، بالترتيب.
   static Future<List<AiModelEntry>> usableChain() async {

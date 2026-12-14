@@ -144,6 +144,7 @@ class AiModelProbe {
 
   /// يختبر نموذجاً واحداً.
   static Future<AiProbeResult> probe(AiProvider provider, String model, String apiKey, {String name = ''}) async {
+    if (!provider.readsInvoices) return probeTools(provider, model, apiKey, name: name);
     final png = await testInvoicePng();
     final sw = Stopwatch()..start();
     try {
@@ -175,6 +176,30 @@ class AiModelProbe {
     }
   }
 
+  /// نماذج الموظف الذكي (Cloudflare): هل يستدعي أداة البحث بسؤال عربي؟ ناجح = 10/10، ردّ نصاً بلا أداة = 0.
+  static Future<AiProbeResult> probeTools(AiProvider provider, String model, String apiKey, {String name = ''}) async {
+    final sw = Stopwatch()..start();
+    try {
+      final q = await AiVisionClient.toolPing(provider, model, apiKey);
+      sw.stop();
+      return AiProbeResult(
+        provider: provider,
+        model: model,
+        name: name,
+        score: q.isEmpty ? 0 : maxScore,
+        ms: sw.elapsedMilliseconds,
+        ok: q.isNotEmpty,
+        note: q.isEmpty ? 'لم يستدعِ أداة البحث' : 'استدعى أداة البحث («$q»)',
+      );
+    } on AiCallException catch (e) {
+      sw.stop();
+      return AiProbeResult(provider: provider, model: model, name: name, ms: sw.elapsedMilliseconds, note: e.message);
+    } catch (e) {
+      sw.stop();
+      return AiProbeResult(provider: provider, model: model, name: name, ms: sw.elapsedMilliseconds, note: '$e');
+    }
+  }
+
   /// ترتيب النتائج: الأعلى درجة، ثم الأسرع، والفاشل آخراً.
   static List<AiProbeResult> rank(List<AiProbeResult> r) => List.of(r)
     ..sort((a, b) {
@@ -193,12 +218,14 @@ class AiModelProbe {
       }
       onStatus?.call('جلب قائمة النماذج…');
       final all = await AiVisionClient.listModels(provider, apiKey);
-      final cands = AiVisionClient.candidates(all).take(top).toList();
+      final cands = AiVisionClient.candidates(all).take(provider == AiProvider.cloudflare ? 3 : top).toList();
       if (cands.isEmpty) {
         return AiProviderTest(const [],
-            error: provider == AiProvider.openrouter
-                ? 'لا يوجد الآن نموذج مجاني يقرأ الصور في OpenRouter'
-                : 'لم أجد نموذجاً يقرأ الصور لهذا المفتاح');
+            error: switch (provider) {
+              AiProvider.openrouter => 'لا يوجد الآن نموذج مجاني يقرأ الصور في OpenRouter',
+              AiProvider.cloudflare => 'لم أجد في حسابك على Cloudflare نموذجاً يدعم أدوات البحث',
+              _ => 'لم أجد نموذجاً يقرأ الصور لهذا المفتاح',
+            });
       }
       final results = <AiProbeResult>[];
       for (var i = 0; i < cands.length; i++) {

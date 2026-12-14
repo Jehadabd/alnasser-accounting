@@ -1,5 +1,5 @@
 // 🤖 عميل نماذج موحّد بصيغة OpenAI (chat/completions + tools) لكل المزوّدين:
-//   Gemini (واجهة Google المتوافقة مع OpenAI)، Groq، OpenRouter — كما في إعدادات البرنامج.
+//   Gemini (واجهة Google المتوافقة مع OpenAI)، Groq، OpenRouter، Cloudflare Workers AI — كما في إعدادات البرنامج.
 // قائمة النماذج بالأولوية؛ عند حد الطلبات (429) أو عطل (5xx) أو مهلة ننتقل للمفتاح/النموذج التالي.
 // إضافة مزوّد جديد = سطر واحد في PROVIDERS.
 
@@ -7,7 +7,20 @@ export const PROVIDERS = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  // Cloudflare Workers AI: لكل مستخدم حسابه؛ المفتاح «معرّف الحساب:التوكن» (32 خانة hex ثم توكن API).
+  cloudflare: 'https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions',
 };
+
+const CF_KEY = /^([0-9a-f]{32}):(\S{20,})$/i;
+
+/** عنوان الطلب والتوكن لمفتاح مزوّد؛ null إن كان المفتاح بصيغة لا يقبلها المزوّد. */
+export function endpointFor(provider, key) {
+  const base = PROVIDERS[provider];
+  if (!base || !key) return null;
+  if (provider !== 'cloudflare') return { url: base, token: key };
+  const m = CF_KEY.exec(String(key).trim());
+  return m ? { url: base.replace('{account}', m[1].toLowerCase()), token: m[2] } : null;
+}
 
 /** retryable: فشل عابر (حد الطلبات، عطل المزوّد، مهلة، انقطاع، نفاد وقت الرسالة) قد ينجح بعد قليل؛
  *  لا يُعاد ما سببه الإعداد (مفتاح مرفوض) أو طلب خاطئ (400). */
@@ -30,7 +43,11 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {})
   const attempts = [];
   for (const m of cfg?.models ?? []) {
     if (!PROVIDERS[m.provider]) continue;
-    for (const k of cfg?.keys ?? []) if (k.provider === m.provider && k.key) attempts.push({ ...m, key: k.key });
+    for (const k of cfg?.keys ?? []) {
+      if (k.provider !== m.provider) continue;
+      const ep = endpointFor(m.provider, k.key);
+      if (ep) attempts.push({ ...m, url: ep.url, key: ep.token });
+    }
   }
 
   /**
@@ -59,7 +76,7 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {})
           body.tools = tools;
           body.tool_choice = toolChoice ?? 'auto';
         }
-        const r = await fetchFn(PROVIDERS[a.provider], {
+        const r = await fetchFn(a.url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${a.key}` },
           body: JSON.stringify(body),
