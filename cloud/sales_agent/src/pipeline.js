@@ -17,6 +17,17 @@ import { logError } from './agent_errors.js';
 
 export const FALLBACK_TEXT = 'أهلاً بك 🌹 سيرد عليك أحد موظفينا قريباً.';
 
+// ⏳ طابور الانتظار: بعد الرد على ميتا لا يبقى للخادم إلا 30 ثانية (حد waitUntil في Cloudflare).
+// إن رفضت كل النماذج (حد الطلبات/عطل/بطء) أو نفد الوقت، لا نرد «سيرد عليك موظف» فوراً:
+// تُحفظ الرسالة في غرفة المحل (InboxHub) ويُعاد الرد بمنبّه بعد 20 ثانية، ثم دقيقة، ثم دقيقتين، ثم 5 دقائق.
+// بعد آخر محاولة فقط تذهب المحادثة لموظف.
+/** وقت معالجة الرسالة من لحظة الرد على ميتا (يبقى هامش للإرسال ضمن الـ30 ثانية). */
+export const LIVE_BUDGET_MS = 23000;
+/** متى تُعاد المحاولة، محسوباً من لحظة الفشل الأول. */
+export const RETRY_AT = Object.freeze([20e3, 60e3, 120e3, 300e3]);
+/** وقت كل إعادة من الطابور (منبّه Durable Object يتحمل حتى 15 دقيقة). */
+export const RETRY_BUDGET_MS = 120e3;
+
 /**
  * @param {import('./channels/meta.js').InboundEvent} ev
  * @param {{store: import('./store.js').Store, env: any, fetchFn?: typeof fetch, debounceMs?: number}} deps
@@ -130,6 +141,28 @@ export async function handleInbound(ev, deps) {
     return { status: ok ? photo.status : 'send_failed', text: photo.text };
   }
 
+  const queue =
+    deps.startedAt && deps.enqueue
+      ? () => {
+          const now = Date.now();
+          const item = { convId, messageId, platform: ev.platform, channelId: ev.channelId, userId: ev.userId, mid: ev.mid, text, urls };
+          return deps.enqueue(channel.shopId, { ...item, attempt: 0, firstAt: now, due: now + RETRY_AT[0] });
+        }
+      : null;
+  return answerAndSend({
+    store, env, conv, settings, secrets, notify, fetchFn, graph, to, typeNow, text, urls, queue,
+    userId: ev.userId,
+    token: channel.token,
+    until: deps.startedAt ? deps.startedAt + LIVE_BUDGET_MS : undefined,
+  });
+}
+
+/**
+ * يفكر ثم يرسل الرد (مشترك بين الرسالة الواردة وإعادتها من الطابور).
+ * queue: يحفظ الرسالة للإعادة إن فشلت كل النماذج فشلاً عابراً؛ final: آخر محاولة (بعدها لموظف).
+ * stillCurrent: قبل الإرسال، هل ما زالت هذه آخر رسالة للزبون؟ (الإعادة المتأخرة لا ترد على رسالة قديمة)
+ */
+async function answerAndSend({ store, env, conv, settings, secrets, notify, fetchFn, graph, to, typeNow, text, urls, queue, userId, token, until, final = false, skipQuota = false, stillCurrent }) {
   // النموذج قد يبحث بنفسه عدة جولات: نجدد «يكتب...» كل 8 ثوانٍ على الأقل (يختفي عند الزبون بعد نحو 20 ثانية)
   let typedAt = Date.now();
   const onRound = () => {
@@ -137,20 +170,28 @@ export async function handleInbound(ev, deps) {
     typedAt = Date.now();
     return typeNow().catch(() => false);
   };
-  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token: channel.token, graph, onRound });
+  let out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token, graph, onRound, until, queue: !!queue, final, skipQuota });
+  if (out.status === 'queued') {
+    try {
+      return { status: 'queued', next: await queue() };
+    } catch (e) {
+      out = await giveUp({ store, conv, notify, detail: `تعذّر حفظ الرسالة في طابور الانتظار: ${clip(e?.message, 150)}` });
+    }
+  }
+  if (stillCurrent && !(await stillCurrent())) return { status: 'superseded' };
   // رد طويل (قائمة كل الأنواع) يُرسل على رسائل متتالية بدل أن يقطعه ماسنجر
   const parts = splitMessage(out.text);
   let delivered = 0;
   for (const part of parts) {
-    if (!(await sendText(to, ev.userId, part, { graph, fetchFn }))) break;
+    if (!(await sendText(to, userId, part, { graph, fetchFn }))) break;
     delivered++;
   }
   const sent = delivered > 0;
   if (sent && delivered < parts.length) {
-    await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: `وصل ${delivered} من ${parts.length} أجزاء الرد` });
+    await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'send_failed', detail: `وصل ${delivered} من ${parts.length} أجزاء الرد` });
   }
-  if (sent) await store.addMessage(convId, 'assistant', out.text);
-  else await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: `حالة الرد ${out.status}` });
+  if (sent) await store.addMessage(conv.id, 'assistant', out.text);
+  else await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'send_failed', detail: `حالة الرد ${out.status}` });
   // تلخيص الذاكرة (طلب نموذج إضافي) بعد إرسال الرد لا قبله: الزبون لا ينتظره
   await out.after?.().catch(() => {});
   return { status: sent ? out.status : 'send_failed', text: out.text };
@@ -218,7 +259,7 @@ export async function permalinks(ids, { token, graph, fetchFn = fetch }) {
 }
 
 /** قلب الرد (مشترك بين القنوات وتجربة المحادثة من البرنامج). */
-export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph, onRound }) {
+export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph, onRound, until, queue = false, final = false, skipQuota = false }) {
   // سؤال عن العنوان/الدوام/التوصيل/الدفع/الرقم وجوابه مكتوب: رد فوري بلا نموذج
   if (!urls.length && !imageRefs.length) {
     const { turn, prevBot } = lastTurn(await store.recentMessages(conv.id, KEEP).catch(() => []));
@@ -228,8 +269,9 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
     if (quick) return { text: quick, status: 'quick' };
   }
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
-  const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
-  if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) {
+  const llm = makeLlm(secrets?.ai ?? {}, fetchFn, { until });
+  // الإعادة من الطابور لا تُحسب مرة ثانية من الحد اليومي: الرسالة نفسها
+  if (!llm.available || (!skipQuota && !(await store.takeLlmQuota(conv.shop_id, cap)))) {
     const why = llm.available ? 'تجاوز الحد اليومي' : 'لا يوجد نموذج بمفتاح';
     await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_off', detail: why });
     await store.setState(conv.id, 'human', new Date(Date.now() + 3600e3).toISOString());
@@ -273,12 +315,62 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
     };
     return { text: r.text, status: r.orderId ? 'order' : r.handoff ? 'handoff' : 'replied', after };
   } catch (e) {
-    // التفاصيل التقنية لشاشة المالك فقط؛ المحل يعرف فقط أن زبوناً ينتظر
-    await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_failed', detail: clip(e?.message, 300) });
-    await store.setState(conv.id, 'human', new Date(Date.now() + 3600e3).toISOString());
-    await notify(`⚠️ الموظف الذكي لم يستطع الرد الآن. زبون ينتظر على ${conv.platform}: ${conv.user_name ?? ''}، رد عليه بنفسك.`);
-    return { text: FALLBACK_TEXT, status: 'fallback' };
+    // فشل عابر وهناك طابور: الزبون ينتظر قليلاً بدل أن يُحوَّل لموظف فوراً
+    if (queue && !final && e?.retryable) {
+      await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_queued', detail: clip(e?.message, 300) });
+      return { text: null, status: 'queued' };
+    }
+    return giveUp({ store, conv, notify, detail: clip(e?.message, 300) });
   }
+}
+
+/** لا رد من النموذج: المحادثة لموظف ساعة، وتنبيه المحل. التفاصيل التقنية لشاشة المالك فقط. */
+export async function giveUp({ store, conv, notify, detail }) {
+  await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_failed', detail });
+  await store.setState(conv.id, 'human', new Date(Date.now() + 3600e3).toISOString());
+  await notify(`⚠️ الموظف الذكي لم يستطع الرد الآن. زبون ينتظر على ${conv.platform}: ${conv.user_name ?? ''}، رد عليه بنفسك.`);
+  return { text: FALLBACK_TEXT, status: 'fallback' };
+}
+
+/**
+ * إعادة رسالة من طابور الانتظار (يستدعيها منبّه InboxHub). {status, next?}: next = المحاولة التالية إن فشلت هذه أيضاً.
+ * لا تُعاد إن كتب الزبون بعدها (رسالته الجديدة تُعالج وحدها) أو رد صاحب المحل أو أُوقف الموظف.
+ */
+export async function retryQueued(item, { store, env, fetchFn = fetch }) {
+  const graph = env.GRAPH_VERSION || 'v21.0';
+  const current = async () => (await store.getConversation(item.convId))?.latest_in === item.messageId;
+  let conv = await store.getConversation(item.convId);
+  if (!conv || conv.latest_in !== item.messageId) return { status: 'superseded' };
+  if (conv.state === 'human') {
+    if (conv.state_until && Date.parse(conv.state_until) < Date.now()) await store.setState(conv.id, 'bot');
+    else return { status: 'human_mode' };
+  }
+  const channel = await store.channelFor(item.platform, item.channelId);
+  if (!channel) return { status: 'unknown_channel' };
+  const shop = await store.getShop(channel.shopId);
+  if (shopLicenseExpired(shop)) return { status: 'license_expired' };
+  const settings = shop?.settings ?? {};
+  if (settings.paused) return { status: 'paused' };
+  const secrets = await store.shopSecrets(shop);
+  const notify = makeNotifier(secrets, fetchFn);
+  const to = { ...channel, channelId: channel.externalId };
+  const typeNow = () => sendTyping(to, item.userId, { graph, fetchFn, mid: item.mid });
+  await typeNow().catch(() => false);
+  const attempt = Number(item.attempt) || 0;
+  const final = attempt >= RETRY_AT.length - 1;
+  const next = { ...item, attempt: attempt + 1, due: Number(item.firstAt) + (RETRY_AT[attempt + 1] ?? RETRY_AT.at(-1)) };
+  return answerAndSend({
+    store, env, conv, settings, secrets, notify, fetchFn, graph, to, typeNow,
+    text: item.text ?? '',
+    urls: Array.isArray(item.urls) ? item.urls : [],
+    userId: item.userId,
+    token: channel.token,
+    until: Date.now() + RETRY_BUDGET_MS,
+    final,
+    skipQuota: true,
+    queue: final ? null : async () => next,
+    stillCurrent: current,
+  });
 }
 
 /**

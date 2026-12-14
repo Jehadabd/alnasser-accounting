@@ -9,13 +9,24 @@ export const PROVIDERS = {
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
 };
 
-export class LlmError extends Error {}
+/** retryable: فشل عابر (حد الطلبات، عطل المزوّد، مهلة، انقطاع، نفاد وقت الرسالة) قد ينجح بعد قليل؛
+ *  لا يُعاد ما سببه الإعداد (مفتاح مرفوض) أو طلب خاطئ (400). */
+export class LlmError extends Error {
+  constructor(message, { retryable = false } = {}) {
+    super(message);
+    this.retryable = retryable;
+  }
+}
 
 /**
  * @param {{models: {provider: string, model: string}[], keys: {provider: string, key: string}[]}} cfg
  * @param {typeof fetch} fetchFn
  */
-export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
+/**
+ * until: لحظة (ms) يجب أن ينتهي عندها كل شيء (وقت الرسالة كلها: بعد الرد على ميتا لا يبقى للخادم إلا 30 ثانية).
+ *   بعدها لا تبدأ محاولة جديدة، وكل محاولة تُقطع عندها؛ والخطأ عابر فيُعاد لاحقاً من الطابور.
+ */
+export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {}) {
   const attempts = [];
   for (const m of cfg?.models ?? []) {
     if (!PROVIDERS[m.provider]) continue;
@@ -30,12 +41,14 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
    */
   async function chat({ messages, tools, toolChoice, maxTokens = 400, temperature = 0.3, deadlineMs }) {
     if (!attempts.length) throw new LlmError('لا يوجد نموذج ذكاء بمفتاح صالح');
-    const end = deadlineMs ? Date.now() + deadlineMs : Infinity;
+    const end = Math.min(deadlineMs ? Date.now() + deadlineMs : Infinity, until ?? Infinity);
     let last;
+    let transient = false;
     for (const a of attempts) {
       const left = end - Date.now();
       if (left <= 0) {
-        last = new LlmError(`انتهت المهلة (${deadlineMs} ms)`);
+        transient = true;
+        last = new LlmError(until && Date.now() >= until ? 'انتهى وقت الرسالة' : `انتهت المهلة (${deadlineMs} ms)`);
         break;
       }
       const ctl = new AbortController();
@@ -53,6 +66,7 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
           signal: ctl.signal,
         });
         if (r.status === 429 || r.status >= 500 || r.status === 401 || r.status === 403) {
+          if (r.status === 429 || r.status >= 500) transient = true;
           last = new LlmError(`${a.provider}/${a.model}: HTTP ${r.status}`);
           continue;
         }
@@ -63,17 +77,21 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
         }
         const message = j?.choices?.[0]?.message;
         if (!message) {
+          transient = true;
           last = new LlmError(`${a.provider}/${a.model}: رد فارغ`);
           continue;
         }
         return { message, usage: j.usage, finish: j?.choices?.[0]?.finish_reason, model: `${a.provider}/${a.model}` };
       } catch (e) {
+        // مهلة (abort) أو انقطاع شبكة أو رد ليس JSON: عابر
+        transient = true;
         last = e;
       } finally {
         clearTimeout(timer);
       }
     }
-    throw last ?? new LlmError('فشلت كل النماذج');
+    const err = new LlmError(last?.message ?? 'فشلت كل النماذج', { retryable: transient });
+    throw err;
   }
 
   return { chat, available: attempts.length > 0 };

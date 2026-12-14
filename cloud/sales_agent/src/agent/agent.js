@@ -242,7 +242,11 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
   let checks = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     if (round > 0) await Promise.resolve(onRound?.()).catch(() => null);
-    const res = await llm.chat({ messages, tools: round < MAX_TOOL_ROUNDS ? TOOL_SPECS : undefined });
+    const res = await llm.chat({ messages, tools: round < MAX_TOOL_ROUNDS ? TOOL_SPECS : undefined }).catch((e) => {
+      // سُجّل طلب أو حُوّل الزبون قبل الفشل: إعادة الرسالة من أولها قد تكرر الطلب، فلا تُعاد
+      if (orderId || handoff) e.retryable = false;
+      throw e;
+    });
     model = res.model;
     const msg = res.message;
     const calls = msg.tool_calls ?? [];

@@ -22,7 +22,7 @@ import { legalPage } from './legal.js';
 import { Store } from './store.js';
 import { HttpError, json } from './util.js';
 import { metaAppOf, webhookAuthOf } from './server_config.js';
-import { hubNotifier } from './hub.js';
+import { enqueueRetry, hubNotifier } from './hub.js';
 import { pruneLearning } from './learning.js';
 import { pruneErrors } from './agent_errors.js';
 
@@ -84,6 +84,8 @@ async function metaWebhook(request, ctx, deps, { secret, verifyToken }) {
     return new Response('bad signature', { status: 401 });
   }
   ctx.waitUntil(deps.store.bumpUsage('webhook'));
+  // وقت المعالجة يُحسب من هنا (يُرد على ميتا بعد قليل، ثم 30 ثانية فقط)، والفشل العابر يذهب لطابور الغرفة
+  deps = { ...deps, startedAt: Date.now(), enqueue: deps.env?.HUB ? (shopId, item) => enqueueRetry(deps.env, shopId, item) : null };
   let events = [];
   let comments = [];
   try {
