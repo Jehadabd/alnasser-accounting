@@ -199,7 +199,7 @@ test('ما في الصورة الرابعة: «ومواد اوليه» وعند�
   conv = await convWith(store, [['user', 'ومواد اوليه']]);
   llm = fakeLlm([ASK]);
   out = await reply({ store, llm, conv, settings: {} });
-  assert.match(out.text, /- مادة أولية أ بـ 1 دينار\n- مادة أولية ب بـ 1 دينار\nأي وحدة تقصد؟/);
+  assert.match(out.text, /- مادة أولية أ\n- مادة أولية ب\nأي وحدة تقصد؟/, 'القائمة بالأسماء فقط بلا أسعار (طلب صاحب المحل)');
 
   // طلب بيانات محفوظة أصلاً يُعاد توليده
   const facts = { name: 'جهاد', phone: '0770', address: 'القيارة' };
@@ -277,7 +277,7 @@ async function manySwitches() {
   return store;
 }
 
-test('«عدكم بلك سويج» و36 نوعاً: البحث يعطي كل الأنواع لا أول 5، والرمز يصير القائمة الكاملة بأسعارها', async () => {
+test('«عدكم بلك سويج» و36 نوعاً: البحث يعطي كل الأنواع لا أول 5، والرمز يصير القائمة الكاملة بالأسماء', async () => {
   const store = await manySwitches();
   const conv = await convWith(store, [['user', 'عدكم بلك سويچ']]);
   const g = await groundTurn({ store, shopId: 'S1', settings: { sellOutOfStock: true }, history: await store.recentMessages(conv.id, 8) });
@@ -290,7 +290,7 @@ test('«عدكم بلك سويج» و36 نوعاً: البحث يعطي كل ا�
   const llm = fakeLlm([`أكو عيوني، عدنا 36 نوع بلك سويج:\n${LIST.MARK}\nأي نوع تريده؟`]);
   const out = await reply({ store, llm, conv, settings: { sellOutOfStock: true } });
   assert.equal(out.text.split('\n').filter((l) => l.startsWith('- بلك سويج')).length, 36);
-  assert.match(out.text, /— 1,633/, 'السعر من قاعدة البيانات مقرّباً للدينار');
+  assert.doesNotMatch(out.text, /\d,\d{3}|دينار/, 'القائمة بالأسماء فقط؛ السعر حين يختار نوعاً');
   assert.doesNotMatch(out.text, /\{\{/);
 });
 
@@ -326,5 +326,56 @@ test('رد أطول من حد ماسنجر يُقسم على رسائل عند �
   assert.deepEqual(splitMessage('قصير'), ['قصير']);
   const long = 'كلمة '.repeat(600).trim();
   assert.ok(splitMessage(long, 1900).every((p) => p.length <= 1900));
-  assert.equal(listLines([{ name: 'بلك  سويج  A', retail: 1433.36 }, { name: 'ب', retail: 0 }], true).split('\n').length, 3);
+  assert.equal(listLines([{ name: 'بلك  سويج  A', retail: 1433.36 }, { name: 'ب', retail: 0 }], true), '- بلك سويج A\n- ب\n- وأنواع ثانية بعد، اكتبلي الماركة أو الأمبير وأدزلك أسعارها');
+});
+
+// الحالة الحقيقية (14 ديسمبر، 11:04): بعد قائمة البلك سويجات كتب الزبون «فنار رصاصي»، فبحث الموظف في كل المحل
+// وعرض سوكت دش وسويجات فنار رصاصي مع «عذراً». الصحيح: «فنار رصاصي» اختيار من القائمة نفسها.
+import { listedNames, matchListed } from '../src/agent/agent.js';
+
+const SHOWN = 'أكو عيوني، عدنا أكثر من نوع:\n\n- بلك سويج 13A فنار رصاصي — 3,100\n- بلك سويج 13A ريفال — 1,433\n- بلك سويج 13A كورلن — 1,550\n- بلك سويج GOLD 13A — 5,000\n- بلك سويج حماية BG — 13,000\n\nأي نوع تقصده؟';
+
+test('أسماء قائمة الرد السابق بلا أسعار، ومطابقة جواب الزبون عليها', () => {
+  assert.deepEqual(listedNames(SHOWN), ['بلك سويج 13A فنار رصاصي', 'بلك سويج 13A ريفال', 'بلك سويج 13A كورلن', 'بلك سويج GOLD 13A', 'بلك سويج حماية BG']);
+  const names = listedNames(SHOWN);
+  assert.deepEqual(matchListed(names, 'فنار رصاصي'), ['بلك سويج 13A فنار رصاصي']);
+  assert.deepEqual(matchListed(names, 'اريد الفنار الرصاصي'), ['بلك سويج 13A فنار رصاصي'], '«الـ» والحشو لا يمنعان');
+  assert.deepEqual(matchListed(names, 'gold'), ['بلك سويج GOLD 13A']);
+  assert.deepEqual(matchListed(names, 'عدكم بلك سويج'), [], 'إعادة سؤاله العام ليست اختياراً');
+  assert.deepEqual(matchListed(names, 'عدكم كيبل'), []);
+  assert.deepEqual(matchListed(['بلك سويج 13Aفنار رصاصي', 'بلك سويج 16A جوكر فنار رصاصي', 'بلك سويج 13A كورلن'], 'فنار رصاصي').length, 2, 'بلا مسافة بعد 13A');
+});
+
+async function fanarShop() {
+  const { store } = freshStore();
+  await store.ensureShop('S1');
+  const names = ['بلك سويج 13Aفنار رصاصي', 'بلك سويج 13A ريفال', 'بلك سويج  13A كورلن', 'بلك سويج GOLD 13A', 'بلك سويج حماية BG',
+    'سوكت دش فنار رصاصي', 'سويج واحد خط فنار رصاصي', 'سويج اثنين خط فنار رصاصي', 'بلك سويج 16A جوكر فنار رصاصي'];
+  await store.syncCatalog('S1', { products: names.map((name, i) => ({ id: i + 1, name, retail: 3100 + i * 100, qty: 0 })), full: true });
+  return store;
+}
+
+test('«فنار رصاصي» بعد القائمة ← المادة الوحيدة المطابقة من القائمة نفسها، يؤكدها ثم يسأل كم قطعة', async () => {
+  const store = await fanarShop();
+  const conv = await convWith(store, [['user', 'عدكم بلك سويج'], ['assistant', SHOWN], ['user', 'فنار رصاصي']]);
+  const history = await store.recentMessages(conv.id, 8);
+  const g = await groundTurn({ store, shopId: 'S1', settings: { sellOutOfStock: true }, history });
+  assert.deepEqual(g.picked.map((o) => o.name), ['بلك سويج 13Aفنار رصاصي'], 'لا سوكت الدش ولا السويجات ولا جوكر 16A (لم يكن في القائمة)');
+  assert.match(g.note, /يختار من القائمة التي في ردك السابق/);
+  assert.match(g.note, /كم قطعة/);
+  assert.doesNotMatch(g.note, /سوكت دش/);
+
+  // النموذج أصر على قائمة أخرى ← الرد الآمن: سؤال التأكيد بالاسم والسعر
+  const llm = fakeLlm(['عذراً، بالنسبة لـ «فنار رصاصي» المتوفر عندنا هو هاي الأنواع:\n- سوكت دش فنار رصاصي\n- سويج واحد خط فنار رصاصي\nأي نوع تقصده؟']);
+  const out = await reply({ store, llm, conv, settings: { sellOutOfStock: true } });
+  assert.equal(out.text, 'تقصد «بلك سويج 13Aفنار رصاصي»؟ سعرها 3,100 دينار.');
+});
+
+test('جواب يطابق نوعين من القائمة ← الاثنين بالأسماء فقط', async () => {
+  const store = await fanarShop();
+  const shown = '- بلك سويج 13A فنار رصاصي\n- بلك سويج 16A جوكر فنار رصاصي\n- بلك سويج 13A كورلن\nأي نوع تريده؟';
+  const conv = await convWith(store, [['user', 'عدكم بلك سويج'], ['assistant', shown], ['user', 'الفنار']]);
+  const g = await groundTurn({ store, shopId: 'S1', settings: { sellOutOfStock: true }, history: await store.recentMessages(conv.id, 8) });
+  assert.deepEqual(g.picked.map((o) => o.name).sort(), ['بلك سويج 13Aفنار رصاصي', 'بلك سويج 16A جوكر فنار رصاصي'].sort());
+  assert.match(g.note, /أسماءها فقط/);
 });
