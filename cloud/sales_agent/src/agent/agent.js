@@ -284,7 +284,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
         return { text, handoff, orderId, model };
       }
       if (handoff || orderId) return { text, handoff, orderId, model };
-      const fix = await enforceOrder({ store, llm, conv, history, messages, used, text, contact, ctx });
+      const fix = await enforceOrder({ store, llm, conv, history, messages, used, text, contact, ctx, ground: g });
       return { text: fix?.text ?? text, handoff, orderId: fix?.orderId, model };
     }
     messages.push({ role: 'assistant', content: msg.content ?? '', tool_calls: calls });
@@ -596,6 +596,36 @@ const PRICED = /دينار|مجموع|المجموع/;
 const YES = /^(?:اي|ايه|إي|إيه|ايي|نعم|اوك|اوكي|ok|okay|تمام|زين|ماشي|موافق|ثبت|ثبته|ثبتها|سجل|سجله|سجلها|اكيد|أكيد|يلا|بلي|بلى|صح|خلاص)(?=\s|$|[.!،,؟?])/i;
 const NEED = [['name', 'اسمك'], ['phone', 'رقمك'], ['address', 'منطقتك']];
 
+const SIZE_UNIT = new Set(['ملم', 'مم', 'ملي', 'mm', 'سم', 'cm', 'انج', 'انش', 'امبير', 'امب', 'واط', 'وات', 'فولت', 'kw', 'kv']);
+const DIM = /[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?\s*[x×*]\s*[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/gi;
+
+/**
+ * هل حدد الزبون كمية فعلاً؟ الأرقام التي هي جزء من اسم المادة لا تُعد كمية:
+ * «6 ملم اردني» قياس لا كمية، و«قاطع 32» من القائمة اسم لا كمية، و«4×4» مقاس.
+ * names: أسماء المواد التي أمامه (قائمة رد المحل السابق ونتيجة البحث).
+ */
+export function statedQty(turn, names = []) {
+  const toks = normalizeArabic(String(turn ?? '').replace(DIM, ' ')).split(' ').filter(Boolean);
+  const nameToks = names.map((n) => normalizeArabic(n).split(' ').filter(Boolean));
+  const inName = (a, b) => nameToks.some((t) => t.some((x, i) => x === a && t[i + 1] === b));
+  const kept = toks.filter((w, i) => {
+    if (!/^\d+$/.test(w)) return true;
+    const next = toks[i + 1];
+    const prev = toks[i - 1];
+    if (next && SIZE_UNIT.has(next)) return false;
+    if ((next && inName(w, next)) || (prev && inName(prev, w))) return false;
+    return true;
+  });
+  return QTY.test(kept.join(' '));
+}
+
+/** أسماء المواد التي أمام الزبون: سطور «- » في رد المحل السابق، ومواد البحث التلقائي. */
+function namesInView(prevBot, ground) {
+  const lines = String(prevBot?.content ?? '').split('\n').filter((l) => /^\s*-\s+/.test(l)).map((l) => l.replace(/^\s*-\s+/, ''));
+  const g = [...(ground?.picked ?? []), ...(ground?.options ?? []), ...(ground?.list ?? [])].map((o) => o?.name).filter(Boolean);
+  return [...lines, ...g];
+}
+
 /** آخر دور للزبون (رسائله المتتالية) والرسالة التي قبله من المحل. */
 export function lastTurn(history) {
   let i = history.length;
@@ -611,7 +641,7 @@ export function lastTurn(history) {
  * المواد تُستخرج من المحادثة باستدعاء مُلزَم لأداة واحدة (لا نص حر)، وتُسعَّر من أسعار المحل الحيّة.
  * @returns {Promise<{text: string, orderId?: number}|null>}
  */
-export async function enforceOrder({ store, llm, conv, history, messages, used, text, contact, ctx }) {
+export async function enforceOrder({ store, llm, conv, history, messages, used, text, contact, ctx, ground }) {
   if (used.has('create_order')) return null;
   const { turn, prevBot } = lastTurn(history);
   if (!turn) return null;
@@ -640,7 +670,9 @@ export async function enforceOrder({ store, llm, conv, history, messages, used, 
     }
   }
 
-  if (!used.has('quote_order') && QTY.test(turn) && PRICED.test(text)) {
+  // الكمية: إما رد النموذج ذكر سعراً، أو الزبون يصحح كمية سلة سبق تسعيرها («لا اريد ١٠٠ متر» بعد «أثبتلك الطلب؟»)
+  const quotedBefore = !!prevBot && PRICED.test(String(prevBot.content ?? '')) && askedOrder;
+  if (!used.has('quote_order') && statedQty(turn, namesInView(prevBot, ground)) && (PRICED.test(text) || quotedBefore)) {
     const items = await extractItems(llm, messages, 'quote_order');
     if (items?.length) {
       const out = await runTool('quote_order', { items }, ctx);
@@ -665,7 +697,8 @@ async function extractItems(llm, messages, tool) {
           role: 'system',
           content:
             `استدعِ ${tool} بالمواد والكميات التي اختارها الزبون في هذه المحادثة. لكل مادة: id إن كان أمامك، وإلا name كما ذُكر حرفياً. ` +
-            'لا تضف مادة لم يطلبها.',
+            'لا تضف مادة لم يطلبها. الكمية فقط كما كتبها الزبون صراحةً (والأحدث تغلب: «لا اريد 100» تعني 100)؛ الرقم الذي في اسم المادة أو قياسها (6 ملم، 4×4) ليس كمية، ' +
+            'وإن لم يكتب كمية لمادة فضع qty: 0 ولا تفترض 1.',
         },
       ],
       tools: [spec],

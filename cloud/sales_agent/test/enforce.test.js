@@ -104,3 +104,53 @@ test('اسم مادة يطابق مادتين لا يُخمَّن', async () => 
   r = await step(store, r.convId, '5', fakeLlm([say('5 بـ 5 دينار')], { quote_order: { items: [{ name: 'مادة أولية', qty: 5 }] } }));
   assert.equal(r.text, '5 بـ 5 دينار', 'لا استبدال حين لا تتحدد المادة');
 });
+
+// ── الحادثة 14 ديسمبر: «6 ملم اردني» من القائمة صار طلب متر واحد، ثم «لا اريد ١٠٠ متر» ضاع ──
+async function wires() {
+  const { store } = freshStore();
+  await store.ensureShop('S1');
+  await store.syncCatalog('S1', {
+    products: [
+      { id: 11, name: 'سلك 6 ملم اردني', retail: 400, qty: 5000, unit: 'meter' },
+      { id: 12, name: 'سلك 10 ملم اردني', retail: 700, qty: 5000, unit: 'meter' },
+      { id: 13, name: 'سلك 6 ملم تركي', retail: 350, qty: 5000, unit: 'meter' },
+    ],
+    full: true,
+  });
+  const r0 = await store.recordInbound({ shopId: 'S1', platform: 'messenger', channelId: 'P', userId: 'U1', text: 'عدكم اسلاك' });
+  await store.mergeFacts(r0.convId, { name: 'جهاد', phone: '07705252906', address: 'القيارة' });
+  await store.addMessage(r0.convId, 'assistant', 'عندنا 3 أنواع:\n- سلك 6 ملم اردني\n- سلك 10 ملم اردني\n- سلك 6 ملم تركي\nشنو القياس أو المنشأ اللي تريده بالضبط؟');
+  return { store, convId: r0.convId };
+}
+
+test('اختيار «6 ملم اردني» من القائمة ليس كمية: لا يُفترض متر واحد', async () => {
+  const { store, convId } = await wires();
+  const r = await step(store, convId, '6 ملم اردني', fakeLlm([say('«سلك 6 ملم اردني» سعر المتر 400 دينار. شكد متر تريد؟')], {
+    quote_order: { items: [{ id: 11, qty: 1 }] },
+  }));
+  assert.equal(r.text, '«سلك 6 ملم اردني» سعر المتر 400 دينار. شكد متر تريد؟');
+});
+
+test('«لا اريد ١٠٠ متر» بعد التسعير: تعديل للكمية للمادة نفسها حتى لو تاه النموذج', async () => {
+  const { store, convId } = await wires();
+  await store.addMessage(convId, 'user', '6 ملم اردني');
+  await store.addMessage(convId, 'assistant', 'طلبت متر واحد من «سلك 6 ملم اردني» بـ 400، المجموع 400 دينار بدون أجور التوصيل. أثبتلك الطلب؟');
+  const llm = fakeLlm([say('ممكن توضحلي شنو تحتاج بالضبط؟')], { quote_order: { items: [{ id: 11, qty: 100 }] } });
+  const r = await step(store, convId, 'لا اريد ١٠٠ متر', llm);
+  assert.match(r.text, /^طلبت 100 متر من «سلك 6 ملم اردني»، المتر بـ 400، المجموع 40,000 دينار بدون أجور التوصيل\. أثبتلك الطلب؟$/);
+  assert.equal(r.orderId, undefined, '«لا» ليست موافقة: لا طلب قبل تأكيده');
+});
+
+test('statedQty: القياس واسم المادة ليسا كمية، والأرقام العربية والكلمات كمية', async () => {
+  const { statedQty } = await import('../src/agent/agent.js');
+  const names = ['سلك 6 ملم اردني', 'قاطع 32 امبير', 'كيبل 4×4 فنار'];
+  assert.equal(statedQty('6 ملم اردني', names), false);
+  assert.equal(statedQty('سلك 6 ملم', []), false);
+  assert.equal(statedQty('قاطع 32', names), false);
+  assert.equal(statedQty('كيبل 4×4 فنار', names), false);
+  assert.equal(statedQty('لا اريد ١٠٠ متر', names), true);
+  assert.equal(statedQty('١٠', names), true);
+  assert.equal(statedQty('10 من سلك 6 ملم اردني', names), true);
+  assert.equal(statedQty('اريد عشرين متر', names), true);
+  assert.equal(statedQty('كيبل 4×4 فنار 10 امتار', names), true);
+});

@@ -93,7 +93,9 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {})
           continue;
         }
         const message = j?.choices?.[0]?.message;
-        if (!message) {
+        // نماذج التفكير قد تضع تفكيرها في المحتوى، أو تستهلك الحد كله فيه فتعيد محتوى فارغاً بلا أدوات
+        if (message && typeof message.content === 'string') message.content = message.content.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
+        if (!message || (!message.tool_calls?.length && !String(message.content ?? '').trim() && !toolChoice)) {
           transient = true;
           last = new LlmError(`${a.provider}/${a.model}: رد فارغ`);
           continue;

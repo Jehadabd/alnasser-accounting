@@ -53,3 +53,19 @@ test('makeLlm: مفتاح Cloudflare بلا معرّف حساب لا يُجرَ�
   const llm = makeLlm({ models: [{ provider: 'cloudflare', model: 'x' }], keys: [{ provider: 'cloudflare', key: TOKEN }] }, async () => assert.fail('لا طلب'));
   assert.equal(llm.available, false);
 });
+
+test('رد فارغ بلا أدوات (نموذج تفكير استهلك الحد) ← النموذج التالي، و<think> يُحذف', async () => {
+  const { makeLlm } = await import('../src/agent/llm.js');
+  const seen = [];
+  const fetchFn = async (url, init) => {
+    const m = JSON.parse(init.body).model;
+    seen.push(m);
+    const content = m === 'a' ? '' : m === 'b' ? '<think>أفكر…</think>' : '<think>x</think>هلا بيك';
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'length' }] }), { status: 200 });
+  };
+  const llm = makeLlm({ models: [{ provider: 'groq', model: 'a' }, { provider: 'groq', model: 'b' }, { provider: 'groq', model: 'c' }], keys: [{ provider: 'groq', key: 'gsk_x' }] }, fetchFn);
+  const r = await llm.chat({ messages: [{ role: 'user', content: 'هلا' }] });
+  assert.deepEqual(seen, ['a', 'b', 'c']);
+  assert.equal(r.message.content, 'هلا بيك');
+  assert.equal(r.model, 'groq/c');
+});
