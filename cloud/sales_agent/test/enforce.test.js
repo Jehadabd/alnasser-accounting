@@ -154,3 +154,24 @@ test('statedQty: القياس واسم المادة ليسا كمية، والأ
   assert.equal(statedQty('اريد عشرين متر', names), true);
   assert.equal(statedQty('كيبل 4×4 فنار 10 امتار', names), true);
 });
+
+test('التدفق كما يريده صاحب المحل: قائمة ← «6 ملم اردني» ← سؤال الكمية ← «10 متر» ← 4,000 ← «ثبت الطلب» يسجّل', async () => {
+  const { store, convId } = await wires();
+  // يختار من القائمة: النموذج يحدد المادة ويسأل عن الكمية، والخادم لا يفترض متراً واحداً
+  let r = await step(store, convId, '6 ملم اردني', fakeLlm([say('«سلك 6 ملم اردني» المتر بـ 400 دينار. شكد متر تريد؟')], {
+    quote_order: { items: [{ id: 11, qty: 1 }] },
+  }));
+  assert.equal(r.text, '«سلك 6 ملم اردني» المتر بـ 400 دينار. شكد متر تريد؟');
+  // يكتب الكمية: النموذج ذكر مجموعاً من عنده، والخادم يحسبه من سعر المحل
+  r = await step(store, convId, '10 متر', fakeLlm([say('تمام، 10 متر بـ 4000 دينار. نثبت الطلب؟')], {
+    quote_order: { items: [{ id: 11, qty: 10 }] },
+  }));
+  assert.equal(r.text, 'طلبت 10 أمتار من «سلك 6 ملم اردني»، المتر بـ 400، المجموع 4,000 دينار بدون أجور التوصيل. أثبتلك الطلب؟');
+  assert.equal((await store.listOrders('S1')).length, 0, 'لا طلب قبل الموافقة');
+  // يوافق: الطلب يُسجَّل فعلاً
+  r = await step(store, convId, 'ثبت الطلب', fakeLlm([say('تمام')]));
+  assert.ok(r.orderId);
+  assert.match(r.text, /^تم تسجيل طلبك يا جهاد\.\nطلبت 10 أمتار من «سلك 6 ملم اردني»، المتر بـ 400، المجموع 4,000 دينار/);
+  const [o] = await store.listOrders('S1');
+  assert.deepEqual(o.items.map((i) => [i.name, i.qty, i.unit_price]), [['سلك 6 ملم اردني', 10, 400]]);
+});
