@@ -326,7 +326,7 @@ test('رد أطول من حد ماسنجر يُقسم على رسائل عند �
   assert.deepEqual(splitMessage('قصير'), ['قصير']);
   const long = 'كلمة '.repeat(600).trim();
   assert.ok(splitMessage(long, 1900).every((p) => p.length <= 1900));
-  assert.equal(listLines([{ name: 'بلك  سويج  A', retail: 1433.36 }, { name: 'ب', retail: 0 }], true), '- بلك سويج A\n- ب\n- وأنواع ثانية بعد، اكتبلي الماركة أو الأمبير وأدزلك أسعارها');
+  assert.equal(listLines([{ name: 'بلك  سويج  A', retail: 1433.36 }, { name: 'ب', retail: 0 }], true), '- بلك سويج A\n- ب\n- وأنواع ثانية بعد، اكتبلي الماركة أو المقاس وأدزلك أسعارها');
 });
 
 // الحالة الحقيقية (14 ديسمبر، 11:04): بعد قائمة البلك سويجات كتب الزبون «فنار رصاصي»، فبحث الموظف في كل المحل

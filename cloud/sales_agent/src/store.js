@@ -15,7 +15,7 @@ const MAX_BATCH = 90; // D1: أقل من 100 عبارة في الدفعة الو
 export const FTS_V = 2;
 
 // المادة مع وصفها وأسمائها الشائعة (product_notes.js): تعديل صاحب المحل يغلب المولَّد
-const P_NOTES = `p.*, COALESCE(n.owner_desc, n.gen_desc) AS about, COALESCE(n.owner_names, n.gen_names) AS ai_names`;
+const P_NOTES = `p.*, COALESCE(n.owner_desc, n.gen_desc) AS about, COALESCE(n.owner_names, n.gen_names) AS ai_names, n.owner_names AS owner_names`;
 const J_NOTES = 'LEFT JOIN product_notes n ON n.shop_id = p.shop_id AND n.pid = p.pid';
 
 /** أسماء JSON مخزّنة ← نص للفهرس. */
@@ -587,6 +587,12 @@ export class Store {
     return results ?? [];
   }
 
+  /** رقم واسم كل مواد المحل (لتجميعها بأنواعها في البحث الذكي). */
+  async allNames(shopId) {
+    const { results } = await this.db.prepare('SELECT pid, name FROM products WHERE shop_id = ?').bind(shopId).all();
+    return results ?? [];
+  }
+
   /** عينة من المواد (الأحدث تعديلاً أولاً) لنظرة عامة على ما يبيعه المحل. */
   async catalogSample(shopId, limit = 300) {
     const { results } = await this.db
@@ -597,15 +603,21 @@ export class Store {
   }
 
   /** عدة مواد بأرقامها (للمواد المرتبطة). */
-  async getProducts(shopId, pids) {
-    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 30);
-    if (!ids.length) return [];
-    const { results } = await this.db
-      .prepare(`SELECT ${P_NOTES} FROM products p ${J_NOTES} WHERE p.shop_id = ? AND p.pid IN (${ids.map(() => '?').join(',')})`)
-      .bind(shopId, ...ids)
-      .all();
-    return results ?? [];
+  async getProducts(shopId, pids, max = 30) {
+    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, max);
+    const out = [];
+    // D1 يقبل حتى 100 قيمة في الطلب الواحد
+    for (let i = 0; i < ids.length; i += 90) {
+      const part = ids.slice(i, i + 90);
+      const { results } = await this.db
+        .prepare(`SELECT ${P_NOTES} FROM products p ${J_NOTES} WHERE p.shop_id = ? AND p.pid IN (${part.map(() => '?').join(',')})`)
+        .bind(shopId, ...part)
+        .all();
+      out.push(...(results ?? []));
+    }
+    return out;
   }
+
 
   async getProduct(shopId, pid) {
     return this.db.prepare(`SELECT ${P_NOTES} FROM products p ${J_NOTES} WHERE p.shop_id = ? AND p.pid = ?`).bind(shopId, Number(pid)).first();
@@ -849,21 +861,26 @@ export class Store {
    * بعد الفاتورة تنقص الكمية في البرنامج نفسه، فيُغلق الطلب هنا كي لا تُطرح مرتين.
    */
   async reservedQty(shopId, pids, days = RESERVE_DAYS) {
-    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 90);
-    if (!ids.length) return new Map();
+    const ids = [...new Set(pids.map(Number).filter(Number.isInteger))].slice(0, 300);
+    const out = new Map();
     const since = new Date(Date.now() - days * 86400e3).toISOString();
-    const { results } = await this.db
-      .prepare(
-        `SELECT CAST(json_extract(j.value, '$.id') AS INTEGER) AS pid, SUM(json_extract(j.value, '$.qty')) AS qty
-         FROM orders o, json_each(o.items_json) j
-         WHERE o.shop_id = ? AND o.status IN ('new', 'pulled') AND o.created_at > ?
-           AND CAST(json_extract(j.value, '$.id') AS INTEGER) IN (${ids.map(() => '?').join(',')})
-         GROUP BY pid`,
-      )
-      .bind(shopId, since, ...ids)
-      .all();
-    return new Map((results ?? []).map((r) => [Number(r.pid), Number(r.qty) || 0]));
+    for (let i = 0; i < ids.length; i += 90) {
+      const part = ids.slice(i, i + 90);
+      const { results } = await this.db
+        .prepare(
+          `SELECT CAST(json_extract(j.value, '$.id') AS INTEGER) AS pid, SUM(json_extract(j.value, '$.qty')) AS qty
+           FROM orders o, json_each(o.items_json) j
+           WHERE o.shop_id = ? AND o.status IN ('new', 'pulled') AND o.created_at > ?
+             AND CAST(json_extract(j.value, '$.id') AS INTEGER) IN (${part.map(() => '?').join(',')})
+           GROUP BY pid`,
+        )
+        .bind(shopId, since, ...part)
+        .all();
+      for (const r of results ?? []) out.set(Number(r.pid), Number(r.qty) || 0);
+    }
+    return out;
   }
+
 
   /** البرنامج يبلغ أن الطلب صار فاتورة (invoiced) أو رُفض (rejected): يُفك حجز كميته. */
   async closeOrders(shopId, ids, status) {

@@ -196,3 +196,127 @@ test('حد استدعاءات النموذج في الدور: بعد نفاده 
   assert.equal((await smartSearch({ store, llm, budget, shopId: id, text: 'شي يبرد شوية' })).smart, false);
   assert.equal(llm.calls.length, 1);
 });
+
+// ── «عدكم وايرات»: القائمة من أنواع المواد، لا من الأسماء المولَّدة ──
+import { TYPE_PROMPT, typeKey, strongMatch, parseTypes } from '../src/agent/smart_search.js';
+import { iraqiOpening } from '../src/agent/agent.js';
+
+/** مواد حقيقية من محل كهربائيات: أسلاك بأسماء كثيرة، وملحقات وُلّد لها خطأً اسم «واير». */
+const WIRES = [
+  { id: 3, name: 'سيمنس 3×2,5 بيرلي', retail: 1, qty: 9 },
+  { id: 9, name: 'سيمنس 2×1,5 فنار', retail: 1, qty: 9 },
+  { id: 34, name: 'كيبل 4×10 فنار', retail: 1, qty: 9 },
+  { id: 36, name: 'كيبل 4×10 اردني', retail: 1, qty: 9 },
+  { id: 71, name: 'حامل كيبل 6 ملم', retail: 1, qty: 9 },
+  { id: 72, name: 'حامل كيبل 8 ملم', retail: 1, qty: 9 },
+  { id: 79, name: 'واير كاميرا بيرلي 0.22', retail: 1, qty: 9 },
+  { id: 81, name: 'واير دش فنار', retail: 1, qty: 9 },
+  { id: 214, name: 'تري كيبل 16×16', retail: 1, qty: 9 },
+  { id: 264, name: 'سلك 6 ملم تركي', retail: 1, qty: 9 },
+  { id: 310, name: 'بوتلس 4 ملم', retail: 1, qty: 9 },
+  { id: 395, name: 'بوتلس 1,5', retail: 1, qty: 9 },
+  { id: 406, name: 'سيمنس 1,5x2 بيرلي', retail: 1, qty: 9 },
+  { id: 437, name: 'سنكل 1,5 ملم فنار اسود', retail: 1, qty: 9 },
+  { id: 454, name: 'فلكس 2×0.75 بيرلي', retail: 1, qty: 9 },
+  { id: 500, name: 'بلك سويج 13A فنار', retail: 1, qty: 9 },
+];
+/** أسماء مولَّدة كما في المحل الحقيقي: بعضها صحيح (سنكل = واير) وبعضها خطأ (حامل كيبل وبوتلس = واير). */
+const GEN = {
+  71: ['علاكة واير 6', 'كلبس واير'], 72: ['كلبس واير 8'], 310: ['نهايات وايرات 4', 'كبس واير'],
+  395: ['سلك', 'واير'], 406: ['واير 1.5', 'سلك سيمنس'], 437: ['واير 1.5 فنار', 'سلك اسود'], 454: ['سلك مرن', 'واير مرن'],
+};
+
+async function wireShop() {
+  const { store, id } = await shop(WIRES);
+  for (const [pid, names] of Object.entries(GEN)) {
+    await store.db
+      .prepare('INSERT INTO product_notes (shop_id, pid, src, gen_desc, gen_names, tried_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0)')
+      .bind(id, Number(pid), WIRES.find((w) => w.id === Number(pid)).name, 'وصف', JSON.stringify(names))
+      .run();
+  }
+  await store.reindexProducts(id, Object.keys(GEN));
+  return { store, id };
+}
+
+/** حكم أنواع مزيف: يختار الأنواع التي هي أسلاك فعلاً من أسطر «رقم: نوع (...)». */
+function typeJudge(wanted = /^(سيمنس|كيبل|سلك|واير|سنكل|فلكس)( |$)/) {
+  const calls = [];
+  return {
+    calls,
+    available: true,
+    async chat({ messages }) {
+      calls.push(messages);
+      assert.equal(messages[0].content, TYPE_PROMPT);
+      const types = [...messages[1].content.matchAll(/^(\d+): ([^(]+?) \(/gm)].filter((m) => wanted.test(m[2])).map((m) => Number(m[1]));
+      return { model: 'm', message: { role: 'assistant', content: JSON.stringify({ types }) } };
+    },
+  };
+}
+
+test('typeKey: الكلمات قبل أول رقم، كلمتان على الأكثر', () => {
+  assert.equal(typeKey('سيمنس 1,5x2 بيرلي'), 'سيمنس');
+  assert.equal(typeKey('كيبل 4×10 اردني'), 'كيبل');
+  assert.equal(typeKey('حامل كيبل 6 ملم'), 'حامل كيبل');
+  assert.equal(typeKey('بلك سويج 13Aفنار رصاصي'), 'بلك سويج');
+  assert.equal(typeKey('واير كاميرا بيرلي 0.22'), 'واير كاميرا');
+  assert.equal(parseTypes('{"types":[2,"3",2,9]}', 3).join(), '2,3');
+  assert.equal(parseTypes('لا', 3), null);
+});
+
+test('strongMatch: الاسم والمرادفات فقط، لا الأسماء المولَّدة', () => {
+  assert.equal(strongMatch({ name: 'واير دش فنار' }, 'عدكم وايرات'), true);
+  assert.equal(strongMatch({ name: 'حامل كيبل 6 ملم', ai_names: '["كلبس واير"]' }, 'عدكم وايرات'), false);
+  assert.equal(strongMatch({ name: 'حامل كيبل 6 ملم', owner_names: '["واير"]' }, 'وايرات'), true);
+});
+
+test('«عدكم وايرات»: كل السيمنس والكيبل والسلك والسنكل في القائمة، بلا حامل كيبل ولا بوتلس ولا تري', async () => {
+  const { store, id } = await wireShop();
+  const llm = typeJudge();
+  const r = await smartSearch({ store, llm, shopId: id, text: 'عدكم وايرات' });
+  assert.equal(llm.calls.length, 1);
+  assert.equal(r.typed, true);
+  const pids = r.all.map((p) => p.pid);
+  for (const want of [3, 9, 406, 34, 36, 79, 81, 264, 437, 454]) assert.ok(pids.includes(want), `ناقصة ${want}`);
+  for (const no of [71, 72, 310, 395, 214, 500]) assert.ok(!pids.includes(no), `دخلت ${no}`);
+  // سيمنس 3 و 9 لا وصف لهما ولا «واير» في اسميهما: دخلا لأن نوعهما «سيمنس»
+  const prompt = llm.calls[0][1].content;
+  assert.match(prompt, /حامل كيبل \(2 مادة/);
+  assert.match(prompt, /سيمنس \(3 مادة/);
+
+  // القائمة التي يكتبها الخادم: مرتبة بالنوع (السيمنسات معاً)
+  const { convId } = await store.recordInbound({ shopId: id, platform: 'messenger', channelId: 'P', userId: 'U', text: 'عدكم وايرات' });
+  const g = await groundTurn({ store, llm, shopId: id, settings: {}, history: await store.recentMessages(convId, 8) });
+  const names = g.list.map((o) => o.name);
+  assert.ok(!names.some((n) => /حامل|بوتلس|تري/.test(n)));
+  const firstSiemens = names.findIndex((n) => n.startsWith('سيمنس'));
+  assert.deepEqual(names.slice(firstSiemens, firstSiemens + 3).map((n) => n.split(' ')[0]), ['سيمنس', 'سيمنس', 'سيمنس']);
+});
+
+test('نوع واحد طابق باسمه («بلك سويج»)، أو مقاس محدد («كيبل 4×10»): لا يُستدعى حكم الأنواع', async () => {
+  const { store, id } = await wireShop();
+  const llm = typeJudge();
+  const a = await smartSearch({ store, llm, shopId: id, text: 'بلك سويج' });
+  const b = await smartSearch({ store, llm, shopId: id, text: 'كيبل 4×10' });
+  assert.equal(llm.calls.length, 0);
+  assert.equal(a.typed, undefined);
+  assert.deepEqual(b.all.map((p) => p.pid).sort(), [34, 36]);
+});
+
+test('حكم الأنواع يعيد قائمة فارغة أو يتعطل: نتيجة البحث بالكلمات كما كانت', async () => {
+  const { store, id } = await wireShop();
+  const empty = typeJudge(/^$/);
+  const r = await smartSearch({ store, llm: empty, shopId: id, text: 'وايرات' });
+  assert.equal(r.typed, undefined);
+  assert.ok(r.all.length > 0);
+  const broken = { available: true, chat: async () => { throw new Error('x'); } };
+  const r2 = await smartSearch({ store, llm: broken, shopId: id, text: 'وايرات' });
+  assert.equal(r2.typed, undefined);
+});
+
+test('افتتاحية فصحى رسمية ← «هلا بيك»، و«أهلاً» وحدها أو «اهلين» تبقى', () => {
+  assert.equal(iraqiOpening('أهلاً بك يا أستاذ جهاد. عدنا هواية وايرات:'), 'هلا بيك، عدنا هواية وايرات:');
+  assert.equal(iraqiOpening('أهلاً وسهلاً! شلونك'), 'هلا بيك، شلونك');
+  assert.equal(iraqiOpening('أهلاً من التجربة'), 'أهلاً من التجربة');
+  assert.equal(iraqiOpening('اهلين عيوني'), 'اهلين عيوني');
+  assert.equal(iraqiOpening('هلا بيك عيوني'), 'هلا بيك عيوني');
+});

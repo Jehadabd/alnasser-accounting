@@ -7,7 +7,7 @@
 //   • الرابط المسجّل يُطابق بلا نموذج، ويُعطى للنموذج كنتيجة جاهزة (بلا جولة أداة إضافية).
 
 import { TOOL_SPECS, attachRelated, browse, fmt, markClose, productView, runTool, stockOf, withReserved } from './tools.js';
-import { MAX_EXACT, smartSearch } from './smart_search.js';
+import { MAX_EXACT, TYPES, smartSearch } from './smart_search.js';
 import { clip, normalizeArabic, parseContact, searchTerms } from '../util.js';
 import { VOICE_TAG } from './voice.js';
 import { approvedFaq, examplesFor } from '../learning.js';
@@ -28,7 +28,7 @@ const LIST_RE = /\{\{\s*(?:القائمة|القائمه|قائمة|LIST)\s*\}\}
 /** سطور القائمة الكاملة: الأسماء فقط (السعر حين يختار الزبون مادة وحدة)، بترتيب صاحب المحل (رقم المادة). */
 export function listLines(list, more) {
   const lines = list.map((o) => `- ${String(o.name).replace(/\s+/g, ' ').trim()}`);
-  if (more) lines.push('- وأنواع ثانية بعد، اكتبلي الماركة أو الأمبير وأدزلك أسعارها');
+  if (more) lines.push('- وأنواع ثانية بعد، اكتبلي الماركة أو المقاس وأدزلك أسعارها');
   return lines.join('\n');
 }
 
@@ -42,6 +42,18 @@ export function expandList(text, ground) {
     .replace(LIST_RE, () => (done ? '' : ((done = true), full)))
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+const FORMAL_OPEN = /^\s*(?:أ|ا)هلاً?(?=[\s،,.!]|$)\s*(?:و\s*سهلاً?\s*)?(?:(?:بك|بيك)(?=[\s،,.!]|$))?(?:\s*يا\s*(?:أ|ا)ستاذ(?:\s+[^\s،,.!؟\n]+)?)?\s*[،,.!]?\s*/;
+
+/** افتتاحية فصحى رسمية («أهلاً بك يا أستاذ جهاد.») ← «هلا بيك،» كما يقولها البائع العراقي. */
+export function iraqiOpening(text) {
+  const t = String(text ?? '');
+  const m = t.match(FORMAL_OPEN);
+  // «أهلاً» وحدها تُترك؛ التحويل لـ«أهلاً بك / وسهلاً / يا أستاذ»
+  if (!m || !/بك|بيك|سهل|ستاذ/.test(m[0])) return t;
+  const rest = t.slice(m[0].length);
+  return rest ? `هلا بيك، ${rest}` : 'هلا بيك 🌹';
 }
 
 /** @param {{faq?: {question: string, answer: string}[]}} [learned] أجوبة صاحب المحل المعتمدة (learning.js) */
@@ -102,6 +114,7 @@ export const IRAQI_GUIDE = [
   'اللهجة العراقية البغدادية الدارجة:',
   '• استعمل: شلونك، هلا بيك، تدلل، عيوني، اكو / ماكو، شكد / بيش (كم السعر)، هواية (كثير)، شوية، زين، خوش، هسه (الآن)، باچر (غداً)، ويانا، اريد، شنو، ليش، وين، يمعود، الله يخليك، تأمر.',
   '• لا تستعمل أبداً كلمات غير عراقية: تبي، تبغى، عشان، هون، هيك، شو، إيش، وش، ليه، كده، دلوقتي، أبشّرك، يا هلا والله، حياك.',
+  '• لا تبدأ بـ«أهلاً بك» أو «أهلاً وسهلاً» أو «مرحباً» ولا تنادِ الزبون «أستاذ» أو باسمه الرسمي: قل «هلا بيك» أو «هلا عيوني» أو «تدلل».',
   '• أمثلة:',
   '  زبون: بيش مادت البيع واحد؟ ← أنت: هلا بيك عيوني، «مادة البيع 1» سعرها 5,000 دينار وموجودة. تريد اسجلك وحدة؟',
   '  زبون: عدكم شاحن سامسونك؟ ← أنت: اكو عيوني، عدنا «شاحن سامسونج 25 واط» و«شاحن سامسونج 45 واط». يا واحد تريد؟',
@@ -211,7 +224,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
     const calls = msg.tool_calls ?? [];
     if (!calls.length) {
       // القائمة الكاملة تُوضع بعد قص رد النموذج: طولها من قاعدة البيانات لا من النموذج
-      const text = expandList(clip(String(msg.content ?? '').trim(), 1500), ground) || 'لحظة، خلي أتأكد وأرجعلك 🌹';
+      const text = expandList(iraqiOpening(clip(String(msg.content ?? '').trim(), 1500)), ground) || 'لحظة، خلي أتأكد وأرجعلك 🌹';
       // مراجعة الرد قبل إرساله: تكرار حرفي لرد سابق، أو «ماكو» لمادة البحث يقول إنها موجودة
       const problem = !handoff && !orderId && replyProblem({ text, history, ground, used, facts: conv.facts ?? {} });
       const repeat = !!problem && problem.startsWith('ردك هذا مكرر');
@@ -330,7 +343,7 @@ export async function groundTurn({ store, llm, budget, shopId, settings, history
   const views = await attachRelated(store, shopId, settings, rows, rows.map((p) => markClose(productView(p, settings), found.close)));
   // البدائل القريبة (similar_not_exact) لا تجعل «ماكو» خطأ: قد لا يكون ما طلبه بالضبط عندنا
   const exact = rows.filter((p) => !found.close?.has(Number(p.pid)));
-  const list = await fullList(store, shopId, settings, found.all);
+  const list = await fullList(store, shopId, settings, found.all, found.typed);
   return {
     anyOk: exact.some((p) => stockOf(p, settings).ok) || !!list,
     options: exact.filter((p) => stockOf(p, settings).ok).map((p) => ({ name: String(p.name), retail: p.retail })),
@@ -403,15 +416,18 @@ async function pickFromList(store, shopId, settings, prevBot, turn) {
 }
 
 /**
- * كل الأنواع المتوفرة المطابقة لكلام الزبون بالضبط، إن كانت أكثر من LIST.MIN، بترتيب رقم المادة.
+ * كل الأنواع المتوفرة المطابقة لكلام الزبون بالضبط، إن كانت أكثر من LIST.MIN، بترتيب رقم المادة
+ * (أو بترتيب أنواعها إن جاءت من اختيار الأنواع: [typed]، فتبقى السيمنسات معاً والكيبلات معاً).
  * @returns {Promise<{list: {pid: number, name: string, retail: number}[], more: boolean}|null>}
  */
-async function fullList(store, shopId, settings, all) {
+async function fullList(store, shopId, settings, all, typed = false) {
   if (!Array.isArray(all) || all.length <= LIST.MIN) return null;
-  const more = all.length > MAX_EXACT;
-  const ok = (await withReserved(store, shopId, settings, all.slice(0, MAX_EXACT))).filter((p) => stockOf(p, settings).ok);
+  const cap = typed ? TYPES.MAX_LIST : MAX_EXACT;
+  const more = all.length > cap;
+  const ok = (await withReserved(store, shopId, settings, all.slice(0, cap))).filter((p) => stockOf(p, settings).ok);
   if (ok.length <= LIST.MIN) return null;
-  const list = ok.map((p) => ({ pid: Number(p.pid), name: String(p.name), retail: p.retail })).sort((a, b) => a.pid - b.pid);
+  const list = ok.map((p) => ({ pid: Number(p.pid), name: String(p.name), retail: p.retail }));
+  if (!typed) list.sort((a, b) => a.pid - b.pid);
   return { list, more };
 }
 
