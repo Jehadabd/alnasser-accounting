@@ -29,11 +29,12 @@ const cache = new Map();
  * الأسماء المولَّدة قد تضع «واير» على حامل الكيبل أو البوتلس، وقد تغيب عن سيمنس لم يُولَّد وصفه بعد،
  * فالنموذج يختار الأنواع التي هي المطلوب نفسه، ثم تدخل القائمةَ كل مواد تلك الأنواع.
  */
-export const TYPES = Object.freeze({ MAX_KEYS: 60, EXAMPLES: 2, CATALOG_MS: 5 * 60e3, MAX_LIST: 120 });
+export const TYPES = Object.freeze({ MAX_KEYS: 60, EXAMPLES: 2, CATALOG_MS: 5 * 60e3, MAX_LIST: 120, MAX_ALL: 200 });
 
 export const TYPE_PROMPT = [
   'أنت تفهم طلب زبون في محل بالعراق. الزبون يسأل عن نوع مواد، وأمامك أنواع المواد في المحل بأرقام، مع عدد موادها ومثال منها.',
-  'اختر الأنواع التي هي نفسها ما يطلبه الزبون، بكل أسمائها في السوق العراقي (مثلاً «وايرات» تشمل الواير والسلك والكيبل والسيمنس).',
+  'اختر الأنواع التي هي نفسها ما يطلبه الزبون، بكل أسمائها في السوق العراقي (مثلاً «وايرات» تشمل الواير والسلك والسنكل والفلكس والكيبل والسيمنس).',
+  'الأنواع الأولى (بأمثلة) هي الأقرب لكلامه بالبحث، والباقي كل أنواع المحل: فكّر فيها كلها، فقد يكون ما يطلبه باسم آخر لا يشبه كلمته.',
   'لا تختر ملحقات النوع ولا ما يُركَّب معه أو يُستعمل له: من يطلب «وايرات» لا يقصد حامل الكيبل ولا البوتلس ولا الشريط العازل.',
   'إن كان يطلب مادة محددة واحدة لا نوعاً، أو لا يوجد نوع مناسب، فأعد قائمة فارغة.',
   'أعد JSON فقط بهذا الشكل: {"types": [أرقام]}',
@@ -99,64 +100,166 @@ async function catalogTypes(store, shopId) {
   return out;
 }
 
+/** هيكل الكلمة بلا حروف العلة والهاء: «سيمنس» و«سمنز» هيكلاهما «سمنس» و«سمنز». */
+const skel = (w) => w.replace(/[اويه]/g, '');
+
+/** مسافة التحرير (Levenshtein)، تتوقف مبكراً حين تتجاوز [max]. */
+export function editDistance(a, b, max = 3) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      best = Math.min(best, cur[j]);
+    }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
 /**
- * القائمة الكاملة لنوع عام: null = نُبقي نتيجة البحث بالكلمات (نوع واحد طابق باسمه، أو لا نموذج، أو خطأ).
+ * هل كلمة الزبون قريبة من كلمة في اسم نوع؟ (مطبّعتان)
+ * تطابق، أو بداية مشتركة («وايره»/«واير»)، أو إملاء آخر بحرف واحد بعد حذف حروف العلة
+ * («سمنز» = «سيمنس»، «كابل» = «كيبل»). الكلمات القصيرة (3 حروف) بالتطابق فقط: «بلك» ليست «سلك».
+ */
+export function nearWord(a, b) {
+  if (a === b) return true;
+  if (a.length < 4 || b.length < 4) return false;
+  if ((a.startsWith(b) || b.startsWith(a)) && Math.abs(a.length - b.length) <= 2) return true;
+  const sa = skel(a);
+  const sb = skel(b);
+  if (sa.length >= 3 && sb.length >= 3 && editDistance(sa, sb, 1) <= 1) return true;
+  return a.length >= 5 && b.length >= 5 && editDistance(a, b, 1) <= 1;
+}
+
+/**
+ * أنواع المحل القريبة من كلام الزبون، بلا نموذج: by = name (كلمة منه قريبة من اسم النوع، أقوى دليل)،
+ * أو search (مواد طابقت كلماته بالاسم أو الأسماء المولَّدة: تلميح فقط، قد يكون خطأ)، أو meaning (الأقرب بالمعنى).
+ * @returns {Promise<{type: string, count: number, examples: string[], by: 'name'|'search'|'meaning'}[]>}
+ */
+export async function findTypes({ store, shopId, text, limit = TYPES.MAX_KEYS }) {
+  if (typeof store.allNames !== 'function') return Object.assign([], { onlyTypes: false });
+  const { types, keyOf } = await catalogTypes(store, shopId);
+  const groups = searchTerms(text).filter((g) => !g.every((f) => f.exact));
+  if (!groups.length) return Object.assign([], { onlyTypes: false });
+  const out = new Map();
+  const add = (k, by) => k && types.has(k) && !out.has(k) && out.size < limit && out.set(k, by);
+  let named = 0;
+  for (const g of groups) {
+    let hit = false;
+    for (const k of types.keys()) {
+      const kw = k.split(' ');
+      if (g.some(({ t }) => kw.some((w) => nearWord(t, w)))) {
+        hit = true;
+        add(k, 'name');
+      }
+    }
+    if (hit) named++;
+  }
+  const { rows } = await store.searchLevels(shopId, text, 40).catch(() => ({ rows: [] }));
+  for (const p of rows) add(keyOf.get(Number(p.pid)) ?? typeKey(p.name), 'search');
+  if (store.ai) {
+    const sem = await semanticSearch(store, store.ai, shopId, text, 30, { loose: true }).catch(() => []);
+    for (const x of sem) add(keyOf.get(Number(x.pid)), 'meaning');
+  }
+  const list = [...out].map(([type, by]) => {
+    const t = types.get(type);
+    return { type, count: t.pids.length, examples: t.examples, by };
+  });
+  // كل كلمات الزبون أسماء أنواع («وايرات وسمنزات»): سؤال عن أنواع، لا عن مادة محددة («سماعه بلوتوث اكس ناين»)
+  return Object.assign(list, { onlyTypes: named === groups.length });
+}
+
+/** أنواع المحل الأكثر مواداً: تلميح للنموذج عما يبيعه المحل. */
+export async function topTypes(store, shopId, n = 40) {
+  if (typeof store.allNames !== 'function') return [];
+  const { types } = await catalogTypes(store, shopId);
+  return [...types].sort((a, b) => b[1].pids.length - a[1].pids.length).slice(0, n).map(([k, t]) => ({ type: k, count: t.pids.length }));
+}
+
+/**
+ * مواد الأنواع المعطاة بترتيب الأنواع ثم رقم المادة، حتى TYPES.MAX_LIST + 1 (لنعرف أن هناك أكثر).
+ * الأسماء تُطابق أنواع المحل بعد التطبيع؛ ما لا يطابق نوعاً يُهمل ويُعاد في unknown.
+ */
+export async function typeItems(store, shopId, wanted) {
+  const { types } = await catalogTypes(store, shopId);
+  const keys = [];
+  const unknown = [];
+  for (const raw of Array.isArray(wanted) ? wanted.slice(0, 30) : []) {
+    const k = normalizeArabic(String(raw ?? '')).trim();
+    if (!k) continue;
+    if (types.has(k)) {
+      if (!keys.includes(k)) keys.push(k);
+    } else unknown.push(String(raw));
+  }
+  const pids = [];
+  for (const k of keys) for (const pid of [...types.get(k).pids].sort((a, b) => a - b)) pids.push(pid);
+  const ids = pids.slice(0, TYPES.MAX_LIST + 1);
+  const full = new Map((await store.getProducts(shopId, ids, ids.length)).map((p) => [Number(p.pid), p]));
+  return { keys, unknown, rows: ids.map((id) => full.get(id)).filter(Boolean) };
+}
+
+/**
+ * القائمة الكاملة لنوع عام: null = نُبقي نتيجة البحث (نوع واحد طابق باسمه، أو مقاس محدد، أو لا نموذج، أو خطأ).
+ * [rows]: ما طابق البحث بالكلمات (قد يكون فارغاً إن كتب الزبون الاسم بإملاء آخر: «سمنزات»).
  * @returns {Promise<any[]|null>} مواد الأنواع المختارة (حتى TYPES.MAX_LIST + 1) بترتيب الأنواع ثم رقم المادة.
  */
-export async function typeList({ store, llm, shopId, text, rows, budget }) {
-  if (!llm?.available || !rows?.length || typeof store.allNames !== 'function') return null;
+export async function typeList({ store, llm, shopId, text, rows = [], budget, found }) {
+  if (!llm?.available || typeof store.allNames !== 'function') return null;
   // رقم في كلامه = مقاس أو موديل محدد («كيبل 4×10»)، لا سؤال عن النوع كله
   if (/\d/.test(normalizeArabic(text))) return null;
   const rowKeys = new Set(rows.map((p) => typeKey(p.name)).filter(Boolean));
-  if (rowKeys.size < 2 && rows.every((p) => strongMatch(p, text))) return null;
+  if (rows.length && rowKeys.size < 2 && rows.every((p) => strongMatch(p, text))) return null;
 
-  const { types, keyOf } = await catalogTypes(store, shopId);
+  const { types } = await catalogTypes(store, shopId);
   // أنواع المرشحين (النموذج يرفض الغريب منها، فالزيادة لا تضر والنقص يُسقط نوعاً كاملاً):
-  //   • أنواع ما طابق البحث
-  //   • كل نوع اسمه يطابق كلام الزبون (قد لا يصل للبحث إن كثرت المطابقات)
+  //   • الأنواع القريبة من كلامه بالاسم (ولو بإملاء آخر أو جمع أو «و» قبلها)، ثم ما طابق البحث، ثم الأقرب بالمعنى
+  //   • أنواع ما طابق البحث بالكلمات
   //   • كل كلمة في أسماء المطابقات وأسمائها الشائعة هي نوع في المحل («سلك سيمنس» ← سيمنس، «حامل كيبل» ← كيبل)
-  //   • أنواع الأقرب بالمعنى، إن وُجد ربط AI
-  const keys = [...rowKeys];
+  const keys = [];
   const add = (k) => k && types.has(k) && !keys.includes(k) && keys.length < TYPES.MAX_KEYS && keys.push(k);
-  for (const k of types.keys()) if (strongMatch({ name: k }, text)) add(k);
+  for (const t of found ?? (await findTypes({ store, shopId, text }))) add(t.type);
+  for (const k of rowKeys) add(k);
   for (const p of rows) for (const w of indexText(p.name, readNames(p.ai_names).join(' ')).split(' ')) add(w);
-  if (store.ai) {
-    const sem = await semanticSearch(store, store.ai, shopId, text, 30, { loose: true }).catch(() => []);
-    for (const x of sem) add(keyOf.get(Number(x.pid)));
+  if (!keys.length) return null;
+  // بعدها كل أنواع المحل (بلا أمثلة): الأسماء المولَّدة قد لا تربط «وايرات» بالسيمنس، والنموذج يعرف السوق
+  const near = keys.length;
+  for (const k of [...types.keys()].sort((a, b) => types.get(b).pids.length - types.get(a).pids.length)) {
+    if (keys.length >= TYPES.MAX_ALL) break;
+    if (!keys.includes(k)) keys.push(k);
   }
-  const shown = keys.filter((k) => types.has(k)).slice(0, TYPES.MAX_KEYS);
-  if (!shown.length) return null;
 
-  const key = `${shopId}\u0000${String(text).trim()}\u0000${shown.join('|')}`;
+  const key = `${shopId}\u0000${String(text).trim()}\u0000${keys.join('|')}`;
   let chosen = typeCache.get(key);
   if (!chosen || Date.now() - chosen.at >= CACHE_MS) {
     if (budget && budget.left <= 0) return null;
     if (budget) budget.left--;
-    const lines = shown.map((k, i) => {
+    const lines = keys.map((k, i) => {
       const t = types.get(k);
-      return `${i + 1}: ${k} (${t.pids.length} مادة، مثل: ${t.examples.map((e) => clip(e, 50)).join('، ')})`;
+      return i < near
+        ? `${i + 1}: ${k} (${t.pids.length} مادة، مثل: ${t.examples.map((e) => clip(e, 50)).join('، ')})`
+        : `${i + 1}: ${k} (${t.pids.length} مادة)`;
     });
     const r = await llm.chat({
       messages: [
         { role: 'system', content: TYPE_PROMPT },
         { role: 'user', content: `رسالة الزبون: «${clip(String(text), 300)}»\nالأنواع:\n${lines.join('\n')}` },
       ],
-      maxTokens: 120,
+      maxTokens: 200,
       temperature: 0,
       deadlineMs: JUDGE_DEADLINE_MS,
     });
-    const picked = parseTypes(r?.message?.content, shown.length);
+    const picked = parseTypes(r?.message?.content, keys.length);
     if (!picked) return null;
-    chosen = { at: Date.now(), keys: picked.map((i) => shown[i - 1]) };
+    chosen = { at: Date.now(), keys: picked.map((i) => keys[i - 1]) };
     typeCache.set(key, chosen);
     if (typeCache.size > 300) typeCache.delete(typeCache.keys().next().value);
   }
   if (!chosen.keys.length) return null;
-  const pids = [];
-  for (const k of chosen.keys) for (const pid of [...types.get(k).pids].sort((a, b) => a - b)) pids.push(pid);
-  const ids = pids.slice(0, TYPES.MAX_LIST + 1);
-  const full = new Map((await store.getProducts(shopId, ids, ids.length)).map((p) => [Number(p.pid), p]));
-  const out = ids.map((id) => full.get(id)).filter(Boolean);
+  const { rows: out } = await typeItems(store, shopId, chosen.keys);
   return out.length ? out : null;
 }
 
@@ -196,12 +299,19 @@ export async function smartSearch({ store, llm, shopId, text, limit = 6, budget 
   const kw = await store.searchLevels(shopId, text, MAX_EXACT + 1);
   const exact = kw.level === 'alias' || kw.level === 'all';
   const plain = { rows: kw.rows.slice(0, limit), close: new Set(), smart: false, level: kw.level, ...(exact ? { all: kw.rows } : {}) };
+  // سؤال عن نوع عام: القائمة من أنواع المواد التي يقصدها الزبون، لا من كل ما طابق الكلمة.
+  // بلا تطابق دقيق أيضاً، إن كانت كلمة منه قريبة من اسم نوع في المحل: «وايرات وسمنزات»، «سيمنزات»
+  const typedOf = (rows) => ({ rows: rows.slice(0, limit), close: new Set(), smart: true, level: kw.level, all: rows, typed: true });
   if (exact) {
-    // سؤال عن نوع عام: القائمة من أنواع المواد التي يقصدها الزبون، لا من كل ما طابق الكلمة
     const typed = await typeList({ store, llm, shopId, text, rows: kw.rows, budget }).catch(() => null);
-    return typed ? { rows: typed.slice(0, limit), close: new Set(), smart: true, level: kw.level, all: typed, typed: true } : plain;
+    return typed ? typedOf(typed) : plain;
   }
   if (!llm?.available || !String(text ?? '').trim()) return plain;
+  const near = await findTypes({ store, shopId, text }).catch(() => []);
+  if (near.onlyTypes) {
+    const typed = await typeList({ store, llm, shopId, text, rows: kw.rows, budget, found: near }).catch(() => null);
+    if (typed) return typedOf(typed);
+  }
 
   const key = `${shopId}\u0000${String(text).trim()}`;
   const hit = cache.get(key);

@@ -127,15 +127,20 @@ const STOP = new Set(
   `بيش بيشه بيشها بشكد بكم بجم شكد شكثر كم سعر سعره سعرها اسعار الاسعار السعر اكو ماكو عندكم عدكم عندك عدك عندي
    موجود موجوده متوفر متوفره يتوفر تتوفر توفر هذا هذه هاي هذي هاذا هذاك ذاك اريد اريده اريدها ابي ابغي ابا اطلب
    شنو شني شلون هل من في على عن لو او يا اخي اخوي عيني حبيبي حجي مرحبا هلا هلو السلام سلام عليكم ممكن رجاء لطفا
-   شكو جم اشتري اخذ نريد تريد عدنا وياكم منكم الكم لكم بس يعني زين`.split(/\s+/).map((w) => normalizeArabic(w)),
+   شكو جم اشتري اخذ نريد تريد عدنا وياكم منكم الكم لكم بس يعني زين الي اللي ايش شو شي شيء شنوهي شنهي تبيعون تبيع
+   المواد مواد البضاعه انواع نوع انواعها اشكال وشنو`.split(/\s+/).map((w) => normalizeArabic(w)),
 );
 
 /** كلمات البحث وصيغها البديلة: [[صيغ كلمة1], [صيغ كلمة2] ...]. */
 export function searchTerms(text) {
   const words = normalizeArabic(text).split(' ').filter(Boolean);
-  const useful = words.filter((w) => !STOP.has(w) && !STOP.has(w.replace(AL, '')));
+  const stop = (w) => STOP.has(w) || STOP.has(w.replace(AL, ''));
+  // «و» العطف لا تُعرف إلا بموقعها: بعد كلمة مادة («وايرات وسمنزات») هي «و»، وفي أول الكلام جزء من الاسم («وايرات»)
+  const useful = words
+    .map((w, i) => ({ w, joined: i > 0 && !stop(words[i - 1]) && /^و[^و]/.test(w) && w.length >= 4 }))
+    .filter(({ w }) => !stop(w) && !(w.startsWith('و') && stop(w.slice(1))));
   const out = [];
-  for (const w of useful.slice(0, 8)) {
+  for (const { w, joined } of useful.slice(0, 8)) {
     if (/^\d+$/.test(w)) {
       out.push([{ t: w, exact: true }]);
       continue;
@@ -146,7 +151,10 @@ export function searchTerms(text) {
     add(w);
     const bare = w.replace(AL, '');
     if (bare !== w) add(bare);
-    for (const x of [w, bare]) {
+    // «و» عطف محتمل: الصيغة بلاها بديل لا بدل («وسمنزات» ← «سمنزات»، و«وسادة» تبقى «وسادة» أيضاً)
+    const unjoined = joined && !NUMBER_WORDS[w] ? w.slice(1) : '';
+    if (unjoined) add(unjoined);
+    for (const x of [w, bare, unjoined].filter(Boolean)) {
       if (x.length >= 5 && x.endsWith('ات')) {
         add(x.slice(0, -2) + 'ه'); // «سماعات» ← «سماعه»
         add(x.slice(0, -2));

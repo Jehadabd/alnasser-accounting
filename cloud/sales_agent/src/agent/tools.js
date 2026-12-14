@@ -3,7 +3,7 @@
 
 import { asciiDigits, extractIraqiPhone, normalizeArabic } from '../util.js';
 import { addOpenQuestion, learnFromOrder, noteMiss } from '../learning.js';
-import { smartSearch } from './smart_search.js';
+import { TYPES, findTypes, smartSearch, typeItems } from './smart_search.js';
 import { readNames } from '../product_notes.js';
 
 /** أقصى عدد طلبات مفتوحة (محجوزة) لمحادثة واحدة. */
@@ -36,6 +36,36 @@ export const TOOL_SPECS = [
         type: 'object',
         properties: { query: { type: 'string', description: 'كلمات المادة، مثل: شاحن سامسونج 25 واط' } },
         required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'find_types',
+      description:
+        'اعرف أنواع المواد التي في المحل والقريبة من كلمة الزبون، ولو كتبها بإملاء آخر أو بالجمع أو بالعامية («سمنزات» = سيمنس، «كابلات» = كيبل). ' +
+        'استعمله حين يسأل عن نوع عام («عدكم وايرات؟»، «شنو الموجود من السويجات») ولم يصلك بحث تلقائي فيه قائمة، أو حين لا تفهم كلمة. ' +
+        'يعيد كل نوع باسمه وعدد مواده ومثالين، وطريقة العثور عليه: name (الاسم نفسه قريب، أقوى دليل)، search أو meaning (تلميح قد يخطئ: تأكد من المثال). ' +
+        'بعدها فكّر: أي الأنواع هي نفسها ما يطلبه الزبون؟ لا تختر ملحقاته ولا ما يُركّب معه، ثم استدعِ list_type_items بها.',
+      parameters: {
+        type: 'object',
+        properties: { words: { type: 'string', description: 'كلمات النوع كما كتبها الزبون أو بصيغة أخرى تفكر بها، مثل: وايرات سمنزات' } },
+        required: ['words'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_type_items',
+      description:
+        'كل المواد المتوفرة من أنواع اخترتها (بأسماء الأنواع كما أعادها find_types)، مرتبة بالنوع. ' +
+        'لا يعيد لك الأسماء كلها: اكتب في ردك سطراً قصيراً فيه العدد، ثم الرمز {{القائمة}} وحده في سطر، ثم اسأله أي نوع يريد، والنظام يضع مكانه القائمة الكاملة بالأسماء.',
+      parameters: {
+        type: 'object',
+        properties: { types: { type: 'array', items: { type: 'string' }, description: 'أسماء الأنواع، مثل: ["سيمنس", "كيبل", "سلك"]' } },
+        required: ['types'],
       },
     },
   },
@@ -249,6 +279,35 @@ export async function runTool(name, args, ctx) {
         result: {
           found: 0,
           hint: 'لا نتيجة بهذه الكلمات. جرّب صيغة أخرى (المفرد، كلمة أساسية واحدة، الماركة بلغة أخرى، اسم شائع آخر) قبل أن تقول للزبون إنها غير موجودة.',
+        },
+      };
+    }
+    case 'find_types': {
+      const words = String(args?.words ?? args?.word ?? args?.query ?? '').slice(0, 200);
+      const types = await findTypes({ store, shopId, text: words, limit: 30 });
+      if (!types.length) {
+        return { result: { found: 0, hint: 'لا نوع قريب من هذه الكلمات. جرّب المفرد أو اسماً آخر للمادة، أو search_products.' } };
+      }
+      return { result: { types, hint: 'اختر الأنواع التي هي نفسها ما يطلبه الزبون (لا ملحقاتها) ثم list_type_items بها.' } };
+    }
+    case 'list_type_items': {
+      const { keys, unknown, rows } = await typeItems(store, shopId, args?.types);
+      const all = await withReserved(store, shopId, settings, rows.slice(0, TYPES.MAX_LIST));
+      const ok = all.filter((p) => stockOf(p, settings).ok);
+      if (!ok.length) {
+        return { result: { found: 0, unknown, hint: unknown.length ? 'أسماء الأنواع يجب أن تكون كما أعادها find_types.' : 'لا مواد متوفرة من هذه الأنواع حالياً.' } };
+      }
+      const list = ok.map((p) => ({ pid: Number(p.pid), name: String(p.name), retail: p.retail }));
+      const more = rows.length > TYPES.MAX_LIST;
+      ctx.list = { list, more, types: keys };
+      return {
+        result: {
+          count: list.length,
+          more,
+          types: keys,
+          ...(unknown.length ? { unknown } : {}),
+          sample: list.slice(0, 4).map((o) => o.name),
+          hint: `اكتب سطراً قصيراً فيه العدد (${list.length}${more ? ' أو أكثر' : ''} نوع)، ثم الرمز {{القائمة}} وحده في سطر، ثم اسأله أي نوع يريد. لا تكتب الأسماء بنفسك ولا الأسعار.`,
         },
       };
     }
