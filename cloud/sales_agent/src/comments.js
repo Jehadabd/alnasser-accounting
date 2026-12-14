@@ -12,7 +12,7 @@
 import { makeGraph } from './channels/connect.js';
 import { makeNotifier } from './channels/telegram.js';
 import { makeLlm } from './agent/llm.js';
-import { fmt, productView } from './agent/tools.js';
+import { fmt, productView, stockOf } from './agent/tools.js';
 import { linkKey } from './links.js';
 import { shopLicenseExpired } from './auth.js';
 import { clip } from './util.js';
@@ -181,11 +181,14 @@ export async function suggestFor(store, shopId, query) {
   const rows = await store.searchProducts(shopId, query, 6);
   if (!rows.length) return '';
   const urls = await store.postLinks(shopId, rows.map((p) => p.pid));
+  // التوفر بطريقة المحل نفسها (كمية، أو مدة، أو بيع بلا متابعة كمية)
+  const settings = (await store.getShop(shopId).catch(() => null))?.settings ?? {};
+  const ok = (p) => stockOf(p, settings).ok;
   // المتوفر أولاً، ثم ما له منشور
-  const score = (p) => (Number(p.qty ?? 0) > 0 ? 2 : 0) + (urls.has(Number(p.pid)) ? 1 : 0);
+  const score = (p) => (ok(p) ? 2 : 0) + (urls.has(Number(p.pid)) ? 1 : 0);
   const pick = [...rows].sort((a, b) => score(b) - score(a)).slice(0, 3);
   const line = (p, i) => {
-    const out = Number(p.qty ?? 0) <= 0 ? ' (غير متوفرة حالياً)' : p.retail > 0 ? ` بـ ${fmt(p.retail)} دينار` : '';
+    const out = !ok(p) ? ' (غير متوفرة حالياً)' : p.retail > 0 ? ` بـ ${fmt(p.retail)} دينار` : '';
     return [`${i + 1}) «${p.name}»${out}`, urls.get(Number(p.pid))].filter(Boolean).join('\n');
   };
   const lines = pick.map(line);

@@ -4,6 +4,8 @@
 // (تصميم القائمة: الاسم، العنوان، الهواتف، ووصف النشاط). مصدر واحد للحقيقة: من يغيّرها في
 // الإعدادات تتغير عند الموظف مع المزامنة القادمة، بلا حقول مكررة يُنسى تحديثها.
 // ما ليس في معلومات الشركة (الدوام، التوصيل، الدفع، معلومات إضافية) يبقى في شاشة الموظف.
+// ومعها «السماح ببيع المنتجات النافذة» (الفاتورة والطباعة): المحل الذي يبيع بلا متابعة كمية
+// لا يقول موظفه «ماكو» لمادة كميتها 0.
 
 import 'dart:convert';
 
@@ -13,17 +15,27 @@ import '../models/app_settings.dart';
 import '../services/settings_manager.dart';
 
 class CompanyInfo {
-  const CompanyInfo({required this.shopName, required this.address, required this.phones, required this.about});
+  const CompanyInfo({
+    required this.shopName,
+    required this.address,
+    required this.phones,
+    required this.about,
+    this.sellOutOfStock = false,
+  });
 
   final String shopName;
   final String address;
   final String phones;
   final String about;
 
+  /// «السماح ببيع المنتجات النافذة»: كل مادة تُعتبر متوفرة عند الموظف مهما كانت كميتها.
+  final bool sellOutOfStock;
+
   static const _kSig = 'sales_agent_company_sig';
 
   /// الحقول كما تُرسل للخادم (نفس أسماء إعدادات الموظف).
-  Map<String, String> toSettings() => {'shopName': shopName, 'address': address, 'phones': phones, 'about': about};
+  Map<String, Object> toSettings() =>
+      {'shopName': shopName, 'address': address, 'phones': phones, 'about': about, 'sellOutOfStock': sellOutOfStock};
 
   bool get isEmpty => shopName.isEmpty && address.isEmpty && phones.isEmpty && about.isEmpty;
 
@@ -37,6 +49,7 @@ class CompanyInfo {
       address: clean(d.companyAddress),
       phones: phones.map(clean).where((p) => p.isNotEmpty).join('، '),
       about: clean(s.companyDescription),
+      sellOutOfStock: s.allowNegativeStock,
     );
   }
 

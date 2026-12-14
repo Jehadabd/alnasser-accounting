@@ -222,3 +222,41 @@ test('النموذج استدعى browse_products بنفسه ثم اخترع أ�
   const BAD = 'هلا بيك 🌹 عدنا أقسام: إكسسوارات، أدوات منزلية، أدوات مكتبية.\n\nشنو تحتاج بالضبط؟';
   assert.match(replyProblem({ text: BAD, history: [{ role: 'user', content: 'شنو المواد الي عدكم' }], ground, used: new Set(['browse_products']) }), /لم يقسّم/);
 });
+
+// الحالة الحقيقية (14 ديسمبر): زبون كتب «عدكم بلك سويچ» بالچ، والمواد كلها كميتها 0 لأن المحل
+// يبيع بلا متابعة كمية («السماح ببيع المنتجات النافذة»)، فقال الموظف «ماكو».
+async function noStockShop() {
+  const { store } = freshStore();
+  await store.ensureShop('S1');
+  const names = ['بلك سويج 13A OTG  ابيض', 'بلك سويج  16A جوكر كورلن', 'بلك سويج 13A أسيا أسود', 'سويج واحد خط فنار ابيض', 'سيمنس 3×2,5 بيرلي'];
+  await store.syncCatalog('S1', { products: names.map((name, i) => ({ id: i + 1, name, retail: 1500 + i, qty: 0 })), full: true });
+  return store;
+}
+
+test('بلا متابعة كمية: «عدكم بلك سويچ» (بالچ) يجد البلكات متوفرة، وبدون الإعداد تبقى «غير متوفر»', async () => {
+  const store = await noStockShop();
+  const conv = await convWith(store, [['user', 'عدكم بلك سويچ']]);
+  const history = await store.recentMessages(conv.id, 8);
+  const off = await groundTurn({ store, shopId: 'S1', settings: {}, history });
+  assert.equal(off.anyOk, false, 'الكمية 0 في طريقة الكمية = غير متوفر (السلوك القديم)');
+  assert.match(off.note, /بلك سويج 13A OTG/, 'البحث وجدها رغم الچ: المشكلة لم تكن في البحث');
+
+  const on = await groundTurn({ store, shopId: 'S1', settings: { sellOutOfStock: true }, history });
+  assert.equal(on.anyOk, true);
+  assert.deepEqual(on.options.map((o) => o.name).sort(), ['بلك سويج  16A جوكر كورلن', 'بلك سويج 13A OTG  ابيض', 'بلك سويج 13A أسيا أسود'].sort());
+  assert.doesNotMatch(on.note, /غير متوفر/);
+
+  // والسؤال العام يعرض مواد حقيقية بدل «لا شيء متوفر»
+  const conv2 = await convWith(store, [['user', 'شنو المواد الي عدكم']]);
+  const g = await groundTurn({ store, shopId: 'S1', settings: { sellOutOfStock: true }, history: await store.recentMessages(conv2.id, 8) });
+  assert.match(g.note, /سيمنس|بلك سويج/);
+});
+
+test('بلا متابعة كمية: الرد «ماكو» لمادة وجدها البحث يُرفض ويُعاد', async () => {
+  const store = await noStockShop();
+  const conv = await convWith(store, [['user', 'عدكم بلك سويچ']]);
+  const llm = fakeLlm(['ماكو «بلك سويچ» عندنا حالياً.', 'اكو عدنا بلك سويج 13A OTG ابيض بـ 1,500 دينار، وغيره. أي نوع تريد؟']);
+  const out = await reply({ store, llm, conv, settings: { sellOutOfStock: true } });
+  assert.match(out.text, /اكو عدنا بلك سويج/);
+  assert.equal(llm.seen.length, 2);
+});

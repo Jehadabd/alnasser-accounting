@@ -138,3 +138,18 @@ test('إعداد طريقة التوفر يُنظَّف', async () => {
   assert.deepEqual(cleanSettings({ stockMode: 'period', availMonths: 6 }), { stockMode: 'period', availMonths: 6 });
   assert.deepEqual(cleanSettings({ stockMode: 'x' }), { stockMode: 'qty' });
 });
+
+test('«السماح ببيع المنتجات النافذة»: كل مادة متوفرة بلا سقف كمية ولا حجز، و«مدة التوفر» إن اختيرت تبقى الحاكمة', async () => {
+  const now = Date.now();
+  const { store } = await shop({}, now);
+  const s = { sellOutOfStock: true };
+  const p = async (id) => store.getProduct('S1', id);
+  for (const id of [1, 2, 3, 4]) assert.equal(stockOf(await p(id), s).ok, true, `المادة ${id}`);
+  assert.equal(stockOf(await p(2), s).label, 'متوفر');
+  assert.equal((await priceItems(store, 'S1', [{ id: 2, qty: 50 }], s)).total, 100_000, 'كمية 0 تُطلب بلا سقف');
+  assert.equal((await priceItems(store, 'S1', [{ id: 1, qty: 9 }], s)).total, 9000, 'أكثر من الموجود مسموح');
+  assert.equal(stockOf(await p(4), { ...s, stockMode: 'period', availMonths: 6 }).ok, false, 'المدة التي اختارها صاحب المحل تحكم');
+  const { cleanSettings } = await import('../src/api.js');
+  assert.deepEqual(cleanSettings({ sellOutOfStock: true, x: 1 }), { sellOutOfStock: true });
+  assert.deepEqual(cleanSettings({ sellOutOfStock: 'yes' }), { sellOutOfStock: false });
+});

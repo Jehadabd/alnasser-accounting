@@ -22,7 +22,16 @@ void main() {
     expect(i.about, 'لتجارة المواد الكهربائية');
     expect(i.address, 'الموصل - الجدعة');
     expect(i.phones, 'كهربائيات: 07701234567، 07801234567');
-    expect(i.toSettings().keys.toSet(), {'shopName', 'address', 'phones', 'about'});
+    expect(i.toSettings().keys.toSet(), {'shopName', 'address', 'phones', 'about', 'sellOutOfStock'});
+    expect(i.sellOutOfStock, isFalse);
+  });
+
+  test('«السماح ببيع المنتجات النافذة» يصل للموظف ويغيّر البصمة فيُرسل', () {
+    final off = CompanyInfo.fromSettings(AppSettings(invoiceDesign: const InvoiceDesignSettings(companyName: 'م')));
+    final on = CompanyInfo.fromSettings(AppSettings(allowNegativeStock: true, invoiceDesign: const InvoiceDesignSettings(companyName: 'م')));
+    expect(on.toSettings()['sellOutOfStock'], isTrue);
+    expect(off.toSettings()['sellOutOfStock'], isFalse);
+    expect(on.signature == off.signature, isFalse);
   });
 
   test('بلا هواتف في تصميم القائمة: الأرقام القديمة', () {

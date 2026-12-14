@@ -449,6 +449,11 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
             const SizedBox(height: 4),
             const Text('وتستطيع جعل مادة معيّنة متاحة لمدة تختارها من تبويب «المواد». 0 = لا شيء متوفر إلا ما تعلّمه يدوياً.',
                 style: TextStyle(fontSize: 12, color: kSetMuted)),
+          ] else if (_company?.sellOutOfStock == true) ...[
+            const SizedBox(height: 4),
+            const Text('«السماح ببيع المنتجات النافذة» مفعّل في إعدادات الفاتورة والطباعة: كل مادة تُعتبر متوفرة عند الموظف مهما كانت كميتها، '
+                'ولا يرفض كمية. لتغيير ذلك أطفئ الخيار هناك.',
+                style: TextStyle(fontSize: 12, color: kSetMuted)),
           ] else ...[
             const SizedBox(height: 4),
             const Text('إن طلب الزبون أكثر من الموجود يقول له الموظف «هذه الكمية غير متوفرة حالياً» دون ذكر الرقم. '

@@ -124,6 +124,8 @@ const MONTH = 30.44 * 86400e3;
  * توفر المادة حسب طريقة المحل:
  * - qty (الافتراضي): من الكمية المرفوعة، والرقم نفسه لا يخرج للنموذج أبداً.
  * - period: لا كميات؛ المادة متوفرة إن أضيفت خلال آخر availMonths شهراً، أو جعلها صاحب المحل «متاحة حتى» تاريخ لم يمرّ.
+ * - sellOutOfStock (من «السماح ببيع المنتجات النافذة» في البرنامج): المحل يبيع بلا متابعة للكمية،
+ *   فكل مادة في الكاتالوج متوفرة، ولا حد لكمية الطلب. «مدة التوفر» إن اختارها صاحب المحل تبقى هي الحاكمة.
  */
 export function stockOf(p, settings = {}, now = Date.now()) {
   if (settings.stockMode === 'period') {
@@ -132,6 +134,7 @@ export function stockOf(p, settings = {}, now = Date.now()) {
     const recent = months > 0 && Number(p?.added_at ?? 0) > now - months * MONTH;
     return marked || recent ? { ok: true, label: 'متوفر' } : { ok: false, label: 'غير متوفر' };
   }
+  if (settings.sellOutOfStock === true) return { ok: true, label: 'متوفر' };
   const low = Number(settings.lowStock ?? 3);
   const qty = Number(p?.qty ?? 0);
   if (!(qty > 0)) return { ok: false, label: 'غير متوفر' };
@@ -162,7 +165,7 @@ export function productView(p, settings = {}) {
 
 /** يطرح من كمية كل مادة ما حجزته طلبات زبائن آخرين لم تُفوتر بعد (في نظام الكمية فقط). */
 export async function withReserved(store, shopId, settings, rows) {
-  if (settings.stockMode === 'period' || !rows.length) return rows;
+  if (settings.stockMode === 'period' || settings.sellOutOfStock === true || !rows.length) return rows;
   const reserved = await store.reservedQty(shopId, rows.map((p) => p.pid)).catch(() => new Map());
   return rows.map((p) => (reserved.get(Number(p.pid)) ? { ...p, qty: Number(p.qty ?? 0) - reserved.get(Number(p.pid)) } : p));
 }
