@@ -6,6 +6,9 @@
 
 import 'dart:convert';
 
+import 'package:alnaser/controllers/invoice_controller.dart';
+import 'package:alnaser/models/invoice_input_data.dart';
+import 'package:alnaser/models/invoice_item.dart';
 import 'package:alnaser/sales_agent/order_invoice.dart';
 import 'package:alnaser/sales_agent/sales_agent_store.dart';
 import 'package:alnaser/services/database/core/database_helpers.dart';
@@ -109,6 +112,64 @@ void main() {
     });
     expect(b.knownCustomer, isFalse);
     expect([b.draft['customerName'], b.draft['customerPhone']], ['مصطفى', '07812345678']);
+    await db.close();
+  });
+
+  test('فاتورة الطلب نقداً تُحفظ مباشرة: المسدد = الصافي المعروض، بلا تبديل نوع الدفع', () async {
+    final db = await _db();
+    // طلب ثبّته الموظف الذكي: 10 أمتار سلك بـ 400 = 4,000
+    final b = await OrderInvoice.buildDraft(db, {
+      'id': 7,
+      'customer_name': 'جهاد',
+      'phone': '07705252906',
+      'items_json': jsonEncode([{'id': 2, 'qty': 10, 'unit_price': 400}]),
+    });
+    final d = b.draft;
+    expect(d['paymentType'], 'نقد');
+    // كما تقرأ شاشة الفاتورة الأسطر من المسودة
+    final items = [
+      for (final m in (d['invoiceItems'] as List).cast<Map>())
+        InvoiceItem(
+          invoiceId: 0,
+          productId: (m['productId'] as num?)?.toInt(),
+          productName: m['productName'] as String,
+          unit: m['unit'] as String,
+          unitPrice: (m['unitPrice'] as num).toDouble(),
+          appliedPrice: (m['appliedPrice'] as num).toDouble(),
+          itemTotal: (m['itemTotal'] as num).toDouble(),
+          quantityIndividual: (m['quantityIndividual'] as num?)?.toDouble(),
+          saleType: m['saleType'] as String?,
+          uniqueId: m['uniqueId'] as String?,
+        ),
+    ];
+    InvoiceInputData input(double paid, {double loading = 0, double discount = 0}) => InvoiceInputData(
+          customerName: d['customerName'] as String,
+          customerPhone: d['customerPhone'] as String,
+          customerAddress: d['customerAddress'] as String,
+          paidAmount: paid,
+          loadingFee: loading,
+          discount: discount,
+          paymentType: d['paymentType'] as String,
+          selectedDate: DateTime(2026, 12, 14),
+          invoiceItems: items,
+        );
+    final c = InvoiceController();
+
+    // الخطأ القديم: الحفظ قرأ حقل «الواصل» المخفي، وهو فارغ في فاتورة الطلب ⇒ 0
+    final old = c.validateInvoiceData(input(double.tryParse('${d['paidAmount']}'.replaceAll(',', '')) ?? 0.0));
+    expect(old.isValid, isFalse);
+    expect(old.errorMessage, contains('في حالة الدفع النقدي'));
+
+    // الآن: المسدد في النقد هو الصافي نفسه الذي تعرضه الشاشة
+    final due = InvoiceController.cashDue(items);
+    expect(due, 4000);
+    expect(c.validateInvoiceData(input(due)).isValid, isTrue);
+
+    // ومع أجور نقل وخصم
+    final due2 = InvoiceController.cashDue(items, loadingFee: 1000, discount: 500);
+    expect(due2, 4500);
+    expect(c.validateInvoiceData(input(due2, loading: 1000, discount: 500)).isValid, isTrue);
+    expect(InvoiceController.cashDue(const [], discount: 10), 0, reason: 'لا مبلغ سالب');
     await db.close();
   });
 }

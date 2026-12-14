@@ -271,6 +271,14 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
 
     final controller = InvoiceController(db: db, storage: storage);
 
+    // 💵 الفاتورة النقدية الجديدة: المسدد هو الصافي الذي تعرضه الشاشة، لا نص الحقل المخفي
+    //    (كان فارغاً في فاتورة الطلب فيُرفض الحفظ حتى يُبدَّل نوع الدفع إلى دين ثم نقد)
+    final double loadingFeeValue = double.tryParse(loadingFeeController.text.replaceAll(',', '')) ?? 0.0;
+    final double enteredPaid = double.tryParse(paidAmountController.text.replaceAll(',', '')) ?? 0.0;
+    final double paidValue = paymentType == 'نقد' && invoiceToManage == null
+        ? InvoiceController.cashDue(invoiceItems, loadingFee: loadingFeeValue, discount: discount)
+        : enteredPaid;
+
     // 💵 المبالغ كما ستُحفظ: دنانير صحيحة، والنصف لصالح المحل
     final inputData = IqdNormalize.invoiceInput(InvoiceInputData(
       invoiceToManage: invoiceToManage,
@@ -280,8 +288,8 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
       installerName: installerNameController.text.trim(),
       // غير المالك لا يرى حقل المؤسس: يبقى ما في الفاتورة كما هو
       pointsRate: OwnerAccess.enabled ? founderPointsRate : (invoiceToManage?.pointsRate ?? 0.0),
-      paidAmount: double.tryParse(paidAmountController.text.replaceAll(',', '')) ?? 0.0,
-      loadingFee: double.tryParse(loadingFeeController.text.replaceAll(',', '')) ?? 0.0,
+      paidAmount: paidValue,
+      loadingFee: loadingFeeValue,
       discount: discount,
       paymentType: paymentType,
       selectedDate: selectedDate,

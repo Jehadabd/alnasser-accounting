@@ -8,6 +8,7 @@ import '../services/database_service.dart';
 import '../services/database/business/customer_name_rule.dart'; // 📞 هاتف العميل من بطاقته
 import '../services/database/business/invoice_customer_claim.dart';
 import '../models/invoice_item.dart';
+import '../controllers/invoice_controller.dart' show InvoiceController; // 💵 المسدد في النقد
 import '../models/invoice.dart';
 
 import 'package:pdf/widgets.dart' as pw;
@@ -2562,6 +2563,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         double itemsTotal = invoiceItems.fold(0.0, (sum, item) => sum + item.itemTotal);
         final double loadingFee = double.tryParse(loadingFeeController.text.replaceAll(',', '')) ?? 0.0;
         _totalAmountController.text = formatNumber(itemsTotal + loadingFee);
+        // 💵 النقد: الواصل = الصافي (طلب الموظف الذكي يأتي بلا مبلغ، والمسودة القديمة قد تكون فارغة)
+        if (paymentType == 'نقد') {
+          paidAmountController.text = formatNumber(InvoiceController.cashDue(invoiceItems, loadingFee: loadingFee, discount: discount));
+        }
       });
     } catch (e) {
       debugPrint('Error loading auto-saved data: $e');

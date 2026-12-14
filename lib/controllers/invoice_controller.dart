@@ -69,6 +69,14 @@ class InvoiceController {
   // Helpers
   // ═══════════════════════════════════════════════════════════════════════════
   
+  /// 💵 المبلغ المسدد في الفاتورة النقدية = الصافي (المواد + أجور النقل − الخصم)، كما تعرضه الشاشة.
+  ///    لا يُعتمد على نص حقل «الواصل» المخفي في النقد: قد يبقى فارغاً (فاتورة من طلب الموظف الذكي
+  ///    أو مسودة) فتعرض الشاشة 40,000 ويُحفظ 0 ويرفض الفحص.
+  static double cashDue(Iterable<InvoiceItem> items, {double loadingFee = 0.0, double discount = 0.0}) {
+    final v = items.fold(0.0, (s, i) => s + i.itemTotal) + loadingFee - discount;
+    return v < 0 ? 0.0 : v;
+  }
+
   String formatNumber(num value, {bool forceDecimal = false}) {
     final formatter = NumberFormat('#,##0.##', 'en_US');
     return formatter.format(value);
