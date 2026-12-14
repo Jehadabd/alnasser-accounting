@@ -422,7 +422,14 @@ class AiVisionClient {
   static String toolPingQuery(String body) {
     try {
       final d = jsonDecode(body);
-      final calls = d is Map ? (((d['choices'] as List?)?.first as Map?)?['message'] as Map?)?['tool_calls'] : null;
+      if (d is! Map) return '';
+      final choices = d['choices'];
+      if (choices is! List || choices.isEmpty) return '';
+      final first = choices.first;
+      if (first is! Map) return '';
+      final msg = first['message'];
+      if (msg is! Map) return '';
+      final calls = msg['tool_calls'];
       if (calls is! List || calls.isEmpty) return '';
       final f = (calls.first as Map)['function'] as Map?;
       if (f?['name'] != 'search_items') return '';
