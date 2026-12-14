@@ -9,11 +9,14 @@
 //   • التعاون بين نموذجين: قارئ يستخرج الأسطر، ومطابِق يربطها بموادك مع «رسائل التعلّم».
 // المفاتيح في خزنة النظام لهذا الجهاز فقط (لا تُزامَن ولا تذهب مع النسخ الاحتياطية).
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../owner/ai_invoice/ai_alias_store.dart';
+import '../services/ai_models/ai_key_capture.dart';
 import '../services/ai_models/ai_model_probe.dart';
 import '../services/ai_models/ai_models_config.dart';
 import '../services/ai_models/ai_router.dart'; // ♻️ مسح استراحات المفاتيح/النماذج
@@ -122,6 +125,15 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
     await _load();
     if (!mounted) return;
     await _test(p, k);
+  }
+
+  /// «احصل على المفتاح تلقائياً»: OpenRouter بتسجيل الدخول الرسمي، والبقية بالتقاط المفتاح من الحافظة.
+  Future<void> _capture(AiProvider p) async {
+    if (_testing != null) return;
+    final key = await showDialog<String>(context: context, barrierDismissible: false, builder: (_) => _KeyCaptureDialog(provider: p));
+    if (key == null || !mounted) return;
+    _add[p]!.text = key;
+    await _addKey(p);
   }
 
   Future<void> _removeKey(AiKey k) async {
@@ -372,6 +384,21 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
             ]),
           ),
         const SizedBox(height: 4),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: OutlinedButton.icon(
+            onPressed: _testing != null ? null : () => _capture(p),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: c,
+              side: BorderSide(color: c.withValues(alpha: 0.5)),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+            ),
+            icon: Icon(p == AiProvider.openrouter ? Icons.login_rounded : Icons.auto_fix_high_rounded, size: 19),
+            label: Text(p == AiProvider.openrouter
+                ? 'ربط حساب OpenRouter (المفتاح يصل تلقائياً)'
+                : 'افتح صفحة المفاتيح والتقط المفتاح تلقائياً'),
+          ),
+        ),
         if (p == AiProvider.cloudflare)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -617,6 +644,206 @@ class _AiModelsSettingsScreenState extends State<AiModelsSettingsScreen> {
 }
 
 // ───────────────────────── نتائج الاختبار ─────────────────────────
+
+// ───────────────────────── جلب المفتاح تلقائياً ─────────────────────────
+
+class _KeyCaptureDialog extends StatefulWidget {
+  const _KeyCaptureDialog({required this.provider});
+  final AiProvider provider;
+
+  @override
+  State<_KeyCaptureDialog> createState() => _KeyCaptureDialogState();
+}
+
+class _KeyCaptureDialogState extends State<_KeyCaptureDialog> {
+  Timer? _poll;
+  String? _initialClip; // ما كان في الحافظة قبل فتح النافذة: لا يُلتقط (قد يكون مفتاحاً قديماً لا علاقة له)
+  bool _clipReady = false;
+  String? _cfAccount;
+  String? _cfToken;
+  OpenRouterOAuth? _oauth;
+  bool _waiting = false;
+  String? _error;
+
+  AiProvider get p => widget.provider;
+
+  @override
+  void initState() {
+    super.initState();
+    if (p != AiProvider.openrouter) _startClipboard();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    _oauth?.cancel();
+    super.dispose();
+  }
+
+  Future<String?> _readClip() async {
+    try {
+      return (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _startClipboard() async {
+    _initialClip = await _readClip();
+    _clipReady = true;
+    _poll = Timer.periodic(const Duration(milliseconds: 700), (_) => _check());
+  }
+
+  Future<void> _check() async {
+    if (!_clipReady || !mounted) return;
+    final t = await _readClip();
+    if (t == null || t.isEmpty || t == _initialClip) return;
+    _initialClip = t; // كل نص يُفحص مرة واحدة
+    if (p == AiProvider.cloudflare) {
+      final part = AiKeyFormats.cloudflarePart(t);
+      if (part.account == null && part.token == null) return;
+      setState(() {
+        _cfAccount = part.account ?? _cfAccount;
+        _cfToken = part.token ?? _cfToken;
+      });
+      if (_cfAccount != null && _cfToken != null) _done('$_cfAccount:$_cfToken');
+      return;
+    }
+    final key = AiKeyFormats.keyFor(p, t);
+    if (key != null) _done(key);
+  }
+
+  void _done(String key) {
+    _poll?.cancel();
+    if (mounted) Navigator.pop(context, key);
+  }
+
+  Future<bool> _open(Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
+
+  Future<void> _openPage() async {
+    final ok = await _open(Uri.parse(AiKeyPages.of(p)));
+    if (!ok && mounted) setState(() => _error = 'تعذّر فتح المتصفح');
+  }
+
+  Future<void> _connectOpenRouter() async {
+    setState(() {
+      _waiting = true;
+      _error = null;
+    });
+    final o = _oauth = OpenRouterOAuth();
+    try {
+      final key = await o.connect(_open);
+      if (!mounted) return;
+      Navigator.pop(context, key);
+    } on OpenRouterAuthException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'تعذّر الربط — تأكد من الإنترنت وجرّب مرة أخرى');
+    } finally {
+      _oauth = null;
+      if (mounted) setState(() => _waiting = false);
+    }
+  }
+
+  List<String> get _steps => switch (p) {
+        AiProvider.gemini => const [
+            'اضغط «افتح الصفحة» وادخل بحساب Google.',
+            'اضغط «Create API key».',
+            'انسخ المفتاح (يبدأ بـ AIza) — البرنامج يلتقطه ويختبره وحده.',
+          ],
+        AiProvider.groq => const [
+            'اضغط «افتح الصفحة» وسجّل الدخول.',
+            'اضغط «Create API Key» واكتب اسماً مثل «الناصر».',
+            'انسخ المفتاح (يبدأ بـ gsk_) — يظهر مرة واحدة، والبرنامج يلتقطه ويختبره وحده.',
+          ],
+        AiProvider.cloudflare => const [
+            'اضغط «افتح الصفحة» وسجّل الدخول، فتفتح صفحة Workers AI.',
+            'اضغط «Use REST API» ثم «Create a Workers AI API Token» ثم «Create API Token» — الصلاحيات جاهزة، لا تغيّر شيئاً.',
+            'انسخ التوكن بزر «Copy API Token».',
+            'وانسخ «Account ID» من الصفحة نفسها. الترتيب لا يهم.',
+          ],
+        AiProvider.openrouter => const [
+            'اضغط «ربط الحساب» فتفتح صفحة OpenRouter في المتصفح.',
+            'سجّل الدخول ووافق على إنشاء المفتاح.',
+            'ارجع للبرنامج: المفتاح وصل وحده ويُختبر الآن.',
+          ],
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _providerColor(p);
+    final isOr = p == AiProvider.openrouter;
+    return AlertDialog(
+      title: Text(isOr ? 'ربط حساب OpenRouter' : 'مفتاح ${p.label}'),
+      content: SizedBox(
+        width: 460,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final (i, s) in _steps.indexed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                CircleAvatar(radius: 11, backgroundColor: c.withValues(alpha: 0.15), child: Text('${i + 1}', style: TextStyle(fontSize: 12, color: c))),
+                const SizedBox(width: 8),
+                Expanded(child: Text(s, style: const TextStyle(height: 1.5))),
+              ]),
+            ),
+          const SizedBox(height: 6),
+          if (p == AiProvider.cloudflare) ...[
+            _found('معرّف الحساب Account ID', _cfAccount != null, c),
+            _found('التوكن API Token', _cfToken != null, c),
+            const SizedBox(height: 6),
+          ],
+          if (!isOr)
+            Row(children: [
+              SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: c)),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text('أراقب الحافظة وهذه النافذة مفتوحة فقط — لا يُحفظ شيء غير المفتاح.',
+                    style: TextStyle(color: kSetMuted, fontSize: 12.5)),
+              ),
+            ]),
+          if (isOr && _waiting)
+            Row(children: [
+              SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: c)),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('بانتظار موافقتك في المتصفح…', style: TextStyle(color: kSetMuted))),
+            ]),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_error!, style: const TextStyle(color: kSetRed, fontWeight: FontWeight.w600)),
+            ),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+        if (isOr)
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: c),
+            onPressed: _waiting ? null : _connectOpenRouter,
+            icon: const Icon(Icons.login_rounded, size: 18),
+            label: Text(_error == null ? 'ربط الحساب' : 'جرّب مرة أخرى'),
+          )
+        else
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: c),
+            onPressed: _openPage,
+            icon: const Icon(Icons.open_in_new_rounded, size: 18),
+            label: const Text('افتح الصفحة'),
+          ),
+      ],
+    );
+  }
+
+  Widget _found(String label, bool ok, Color c) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Row(children: [
+          Icon(ok ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, size: 18, color: ok ? c : kSetMuted),
+          const SizedBox(width: 8),
+          Text(label, style: TextStyle(fontWeight: ok ? FontWeight.w700 : FontWeight.w500, color: ok ? kSetText : kSetMuted)),
+        ]),
+      );
+}
 
 class _TestResultsDialog extends StatefulWidget {
   const _TestResultsDialog({required this.provider, required this.results});
@@ -1123,15 +1350,15 @@ class _Guide {
             badges: ['بالإيميل فقط', 'بلا بطاقة', '10,000 Neuron يومياً'],
             links: [
               _GuideLink('لوحة Cloudflare', 'https://dash.cloudflare.com', Icons.home_rounded),
-              _GuideLink('صفحة التوكنات', 'https://dash.cloudflare.com/profile/api-tokens', Icons.key_rounded),
+              _GuideLink('صفحة Workers AI', 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai', Icons.key_rounded),
               _GuideLink('الحصة المجانية', 'https://developers.cloudflare.com/workers-ai/platform/pricing/', Icons.receipt_long_rounded),
             ],
             steps: [
               _GuideStep('أنشئ حساباً', 'سجّل في Cloudflare بالإيميل. الخطة المجانية تكفي.',
                   links: [_GuideLink('افتح Cloudflare', 'https://dash.cloudflare.com')]),
-              _GuideStep('انسخ معرّف الحساب', 'من صفحة Workers AI في اللوحة، أو من رابط اللوحة نفسه: 32 خانة من أرقام وحروف (a-f).'),
-              _GuideStep('أنشئ التوكن', 'من صفحة التوكنات: Create Token ثم القالب «Workers AI» (صلاحية Workers AI: Read)، ثم Create.',
-                  links: [_GuideLink('صفحة التوكنات', 'https://dash.cloudflare.com/profile/api-tokens')]),
+              _GuideStep('أنشئ التوكن الجاهز', 'افتح صفحة Workers AI ثم «Use REST API» ثم «Create a Workers AI API Token» ثم «Create API Token». الصلاحيات معبّأة مسبقاً فلا تغيّرها. إن أنشأته يدوياً فيحتاج Workers AI: Read وEdit معاً.',
+                  links: [_GuideLink('صفحة Workers AI', 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai')]),
+              _GuideStep('انسخ معرّف الحساب', 'في الصفحة نفسها «Account ID»: 32 خانة من أرقام وحروف (a-f). أسهل: زر «التقط المفتاح تلقائياً» يلتقطهما من الحافظة.'),
               _GuideStep('الصقهما واختبر', 'معرّف الحساب في خانته، والتوكن في الخانة الثانية، ثم «حفظ واختبار»: يختبر البرنامج أفضل النماذج التي تستدعي أدوات البحث.'),
             ],
             notes: [
