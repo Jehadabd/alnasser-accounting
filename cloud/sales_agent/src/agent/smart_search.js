@@ -14,6 +14,10 @@ import { readNames } from '../product_notes.js';
 /** محل بهذا العدد أو أقل: يرى النموذج كل مواده. */
 export const SMALL_SHOP = 120;
 const MAX_CANDIDATES = 60;
+/** أقصى عدد مواد تطابق كلام الزبون بالضبط نقرؤه لنعرض «كل الأنواع» (واحدة زيادة لنعرف أن هناك أكثر). */
+export const MAX_EXACT = 60;
+/** المرشحون من البحث بالكلمات للحَكَم (كما كان قبل قراءة كل المطابقات). */
+const KW_CANDIDATES = 20;
 const CACHE_MS = 5 * 60e3;
 /** أقصى انتظار لحَكَم البحث قبل الرجوع للبحث بالكلمات (الرد الكامل عادة 2 إلى 4 ثوانٍ). */
 export const JUDGE_DEADLINE_MS = 8000;
@@ -47,13 +51,15 @@ export function parseJudge(content, allowed) {
 /**
  * @param {{store: any, llm?: any, shopId: string, text: string, limit?: number, budget?: {left: number}}} p
  *   budget: حد استدعاءات النموذج للبحث في دور الزبون الواحد (حماية حصة المزوّد المجانية)
- * @returns {Promise<{rows: any[], close: Set<number>, smart: boolean, level: string}>}
+ * @returns {Promise<{rows: any[], close: Set<number>, smart: boolean, level: string, all?: any[]}>}
  *   close = أرقام المواد البديلة (ليست ما طلبه بالضبط). smart = النموذج اختار.
+ *   all = عند التطابق الدقيق: كل المواد المطابقة (حتى MAX_EXACT + 1)، لا أول limit منها فقط.
  */
 export async function smartSearch({ store, llm, shopId, text, limit = 6, budget }) {
-  const kw = await store.searchLevels(shopId, text, 20);
-  const plain = { rows: kw.rows.slice(0, limit), close: new Set(), smart: false, level: kw.level };
-  if (kw.level === 'alias' || kw.level === 'all' || !llm?.available || !String(text ?? '').trim()) return plain;
+  const kw = await store.searchLevels(shopId, text, MAX_EXACT + 1);
+  const exact = kw.level === 'alias' || kw.level === 'all';
+  const plain = { rows: kw.rows.slice(0, limit), close: new Set(), smart: false, level: kw.level, ...(exact ? { all: kw.rows } : {}) };
+  if (exact || !llm?.available || !String(text ?? '').trim()) return plain;
 
   const key = `${shopId}\u0000${String(text).trim()}`;
   const hit = cache.get(key);
@@ -62,7 +68,7 @@ export async function smartSearch({ store, llm, shopId, text, limit = 6, budget 
     if (hit && Date.now() - hit.at < CACHE_MS) return await pickRows(store, shopId, hit.ids, hit.close, new Map(), kw.level);
 
     const cands = new Map();
-    for (const p of kw.rows) cands.set(Number(p.pid), p);
+    for (const p of kw.rows.slice(0, KW_CANDIDATES)) cands.set(Number(p.pid), p);
     const names = await store.productNames(shopId, SMALL_SHOP);
     if (names.length <= SMALL_SHOP) {
       for (const p of names) if (!cands.has(Number(p.pid))) cands.set(Number(p.pid), p);

@@ -231,3 +231,37 @@ export const clip = (s, n) => {
   const t = String(s ?? '');
   return t.length > n ? t.slice(0, n) + '…' : t;
 };
+
+/**
+ * يقسم رداً طويلاً إلى رسائل لا تتجاوز [max] حرفاً، عند نهايات الأسطر (ماسنجر يقطع ما بعد 2000 حرف بصمت).
+ * سطر أطول من الحد وحده يُقسم عند المسافات، ثم بالقطع إن لزم.
+ */
+export function splitMessage(text, max = 1900) {
+  const s = String(text ?? '');
+  if (s.length <= max) return [s];
+  const pieces = [];
+  for (const line of s.split('\n')) {
+    if (line.length <= max) {
+      pieces.push(line);
+      continue;
+    }
+    let rest = line;
+    while (rest.length > max) {
+      const cut = rest.lastIndexOf(' ', max);
+      const at = cut > max / 2 ? cut : max;
+      pieces.push(rest.slice(0, at));
+      rest = rest.slice(at).trimStart();
+    }
+    if (rest) pieces.push(rest);
+  }
+  const out = [];
+  let cur = '';
+  for (const p of pieces) {
+    if (cur && cur.length + 1 + p.length > max) {
+      out.push(cur);
+      cur = p;
+    } else cur = cur ? `${cur}\n${p}` : p;
+  }
+  if (cur) out.push(cur);
+  return out.map((m) => m.trim()).filter(Boolean);
+}

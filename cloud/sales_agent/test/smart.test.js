@@ -260,3 +260,71 @@ test('بلا متابعة كمية: الرد «ماكو» لمادة وجدها 
   assert.match(out.text, /اكو عدنا بلك سويج/);
   assert.equal(llm.seen.length, 2);
 });
+
+// الحالة الحقيقية (14 ديسمبر، 11:01): «عدكم بلك سويج» والمحل فيه أكثر من 40 نوعاً، فعرض الموظف 5 فقط كأنها كل ما عنده.
+import { LIST, expandList, listLines } from '../src/agent/agent.js';
+import { splitMessage } from '../src/util.js';
+
+const BRANDS = ['فنار رصاصي', 'فنار ابيض', 'أسيا رصاصي', 'أسيا أسود', 'كورلن', 'جسور اسود', 'BLT اسود', 'OTG ابيض', 'OTG ذهبي', 'GOLD', 'ريفال', 'عماني ابيض'];
+async function manySwitches() {
+  const { store } = freshStore();
+  await store.ensureShop('S1');
+  const products = [];
+  let id = 1;
+  for (const b of BRANDS) for (const amp of ['13A', '16A جوكر', 'طابقين']) products.push({ id: id++, name: `بلك سويج ${amp} ${b}`, retail: 1433.36 + id * 100, qty: 0 });
+  products.push({ id: id++, name: 'راس بلك كوانتا', retail: 6000, qty: 0 }, { id: id++, name: 'سويج واحد خط فنار ابيض', retail: 900, qty: 0 });
+  await store.syncCatalog('S1', { products, full: true });
+  return store;
+}
+
+test('«عدكم بلك سويج» و36 نوعاً: البحث يعطي كل الأنواع لا أول 5، والرمز يصير القائمة الكاملة بأسعارها', async () => {
+  const store = await manySwitches();
+  const conv = await convWith(store, [['user', 'عدكم بلك سويچ']]);
+  const g = await groundTurn({ store, shopId: 'S1', settings: { sellOutOfStock: true }, history: await store.recentMessages(conv.id, 8) });
+  assert.equal(g.list.length, 36, 'كل البلك سويجات، لا راس البلك ولا السويج وحده');
+  assert.ok(g.list.every((o) => o.name.startsWith('بلك سويج')));
+  assert.deepEqual(g.list.map((o) => o.pid), [...g.list.map((o) => o.pid)].sort((a, b) => a - b), 'بترتيب صاحب المحل');
+  assert.match(g.note, /36/);
+  assert.ok(g.note.includes(LIST.MARK));
+
+  const llm = fakeLlm([`أكو عيوني، عدنا 36 نوع بلك سويج:\n${LIST.MARK}\nأي نوع تريده؟`]);
+  const out = await reply({ store, llm, conv, settings: { sellOutOfStock: true } });
+  assert.equal(out.text.split('\n').filter((l) => l.startsWith('- بلك سويج')).length, 36);
+  assert.match(out.text, /— 1,633/, 'السعر من قاعدة البيانات مقرّباً للدينار');
+  assert.doesNotMatch(out.text, /\{\{/);
+});
+
+test('النموذج اختار 5 أنواع من 36 كأنها كل ما عندنا ← يُعاد، وإن أصر فالقائمة الكاملة', async () => {
+  const store = await manySwitches();
+  const conv = await convWith(store, [['user', 'عدكم بلك سويچ']]);
+  const five = `أكو عيوني، عدنا أكثر من نوع:\n${['13A فنار رصاصي', '13A فنار ابيض', '13A كورلن', '13A GOLD', '13A ريفال'].map((n) => `- بلك سويج ${n}`).join('\n')}\nأي نوع تقصده؟`;
+  const llm = fakeLlm([five, five, five]);
+  const out = await reply({ store, llm, conv, settings: { sellOutOfStock: true } });
+  assert.equal(llm.seen.length, 3, 'إعادتان ثم الرد الآمن');
+  assert.match(JSON.stringify(llm.seen[1]), /عرضت 5 منها فقط/);
+  assert.equal(out.text.split('\n').filter((l) => l.startsWith('- بلك سويج')).length, 36);
+});
+
+test('سؤال عن نوع محدد: لا قائمة طويلة، والرمز بلا قائمة يُحذف', async () => {
+  const store = await manySwitches();
+  const conv = await convWith(store, [['user', 'بلك سويج 16A جوكر كورلن شكد']]);
+  const g = await groundTurn({ store, shopId: 'S1', settings: { sellOutOfStock: true }, history: await store.recentMessages(conv.id, 8) });
+  assert.equal(g.list, undefined, 'نوع واحد يطابق: يجاوبه النموذج مباشرة');
+  assert.equal(expandList(`سعره 2,000\n${LIST.MARK}`, g), 'سعره 2,000');
+  // بدون متابعة كمية مفعلة والكمية 0: لا قائمة «متوفرة»
+  const g2 = await groundTurn({ store, shopId: 'S1', settings: {}, history: await store.recentMessages((await convWith(store, [['user', 'عدكم بلك سويج']])).id, 8) });
+  assert.equal(g2.list, undefined);
+});
+
+test('رد أطول من حد ماسنجر يُقسم على رسائل عند نهايات الأسطر بلا فقد', () => {
+  const lines = [...Array(80)].map((_, i) => `- بلك سويج 13A نوع رقم ${i} — ${1000 + i}`);
+  const text = `عدنا 80 نوع:\n${lines.join('\n')}\nأي نوع تريده؟`;
+  const parts = splitMessage(text, 1900);
+  assert.ok(parts.length >= 2);
+  assert.ok(parts.every((p) => p.length <= 1900));
+  assert.equal(parts.join('\n'), text);
+  assert.deepEqual(splitMessage('قصير'), ['قصير']);
+  const long = 'كلمة '.repeat(600).trim();
+  assert.ok(splitMessage(long, 1900).every((p) => p.length <= 1900));
+  assert.equal(listLines([{ name: 'بلك  سويج  A', retail: 1433.36 }, { name: 'ب', retail: 0 }], true).split('\n').length, 3);
+});

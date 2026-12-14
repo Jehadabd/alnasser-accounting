@@ -11,7 +11,7 @@ import { makeNotifier } from './channels/telegram.js';
 import { extractUrls, resolveLink } from './links.js';
 import { pfbid, postCaption, productByCaption, productsInCaption } from './captions.js';
 import { shopLicenseExpired } from './auth.js';
-import { clip, sleep } from './util.js';
+import { clip, sleep, splitMessage } from './util.js';
 import { addReplyExample } from './learning.js';
 import { logError } from './agent_errors.js';
 
@@ -131,7 +131,17 @@ export async function handleInbound(ev, deps) {
   }
 
   const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token: channel.token, graph });
-  const sent = await sendText(to, ev.userId, out.text, { graph, fetchFn });
+  // رد طويل (قائمة كل الأنواع) يُرسل على رسائل متتالية بدل أن يقطعه ماسنجر
+  const parts = splitMessage(out.text);
+  let delivered = 0;
+  for (const part of parts) {
+    if (!(await sendText(to, ev.userId, part, { graph, fetchFn }))) break;
+    delivered++;
+  }
+  const sent = delivered > 0;
+  if (sent && delivered < parts.length) {
+    await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: `وصل ${delivered} من ${parts.length} أجزاء الرد` });
+  }
   if (sent) await store.addMessage(convId, 'assistant', out.text);
   else await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: `حالة الرد ${out.status}` });
   // تلخيص الذاكرة (طلب نموذج إضافي) بعد إرسال الرد لا قبله: الزبون لا ينتظره

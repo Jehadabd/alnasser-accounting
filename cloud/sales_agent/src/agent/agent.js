@@ -6,8 +6,8 @@
 //   • نتائج الأدوات لا تُخزَّن في السجل؛ يُخزَّن الرد النهائي فقط.
 //   • الرابط المسجّل يُطابق بلا نموذج، ويُعطى للنموذج كنتيجة جاهزة (بلا جولة أداة إضافية).
 
-import { TOOL_SPECS, attachRelated, browse, markClose, productView, runTool, stockOf, withReserved } from './tools.js';
-import { smartSearch } from './smart_search.js';
+import { TOOL_SPECS, attachRelated, browse, fmt, markClose, productView, runTool, stockOf, withReserved } from './tools.js';
+import { MAX_EXACT, smartSearch } from './smart_search.js';
 import { clip, normalizeArabic, parseContact, searchTerms } from '../util.js';
 import { VOICE_TAG } from './voice.js';
 import { approvedFaq, examplesFor } from '../learning.js';
@@ -16,6 +16,33 @@ import { logError } from '../agent_errors.js';
 export const KEEP = 8;
 export const COMPACT_AT = 16;
 const MAX_TOOL_ROUNDS = 5;
+
+/**
+ * «كل الأنواع»: حين يطابق كلامُ الزبون أنواعاً كثيرة من مادة (30 بلك سويج مثلاً) لا يرى النموذج أول 5 فقط فيظنها كلها.
+ * يعرف العدد والأسماء، ويكتب الرمز LIST_MARK في رده، فيضع الخادم مكانه القائمة الكاملة من قاعدة البيانات
+ * (أسعار حقيقية، بلا حد كلمات النموذج، وبلا كلفة إضافية). أكثر من MIN نوع فقط: الأقل يكتبه النموذج بنفسه كالمعتاد.
+ */
+export const LIST = Object.freeze({ MIN: 6, MARK: '{{القائمة}}' });
+const LIST_RE = /\{\{\s*(?:القائمة|القائمه|قائمة|LIST)\s*\}\}/gi;
+
+/** سطور القائمة الكاملة: الاسم والسعر (مقرّباً للدينار)، بترتيب صاحب المحل (رقم المادة). */
+export function listLines(list, more) {
+  const lines = list.map((o) => `- ${String(o.name).replace(/\s+/g, ' ').trim()}${Number(o.retail) > 0 ? ` — ${fmt(Math.round(Number(o.retail)))}` : ''}`);
+  if (more) lines.push('- وأنواع ثانية بعد، اكتبلي الماركة أو الأمبير وأدزلك أسعارها');
+  return lines.join('\n');
+}
+
+/** يضع القائمة الكاملة مكان الرمز؛ وبلا قائمة يُحذف الرمز حتى لا يصل للزبون. */
+export function expandList(text, ground) {
+  if (!LIST_RE.test(text)) return text;
+  LIST_RE.lastIndex = 0;
+  const full = ground?.list?.length ? listLines(ground.list, ground.more) : '';
+  let done = false;
+  return text
+    .replace(LIST_RE, () => (done ? '' : ((done = true), full)))
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 /** @param {{faq?: {question: string, answer: string}[]}} [learned] أجوبة صاحب المحل المعتمدة (learning.js) */
 export function systemPrompt(settings = {}, learned = {}) {
@@ -178,7 +205,8 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
     const msg = res.message;
     const calls = msg.tool_calls ?? [];
     if (!calls.length) {
-      const text = clip(String(msg.content ?? '').trim(), 1500) || 'لحظة، خلي أتأكد وأرجعلك 🌹';
+      // القائمة الكاملة تُوضع بعد قص رد النموذج: طولها من قاعدة البيانات لا من النموذج
+      const text = expandList(clip(String(msg.content ?? '').trim(), 1500), ground) || 'لحظة، خلي أتأكد وأرجعلك 🌹';
       // مراجعة الرد قبل إرساله: تكرار حرفي لرد سابق، أو «ماكو» لمادة البحث يقول إنها موجودة
       const problem = !handoff && !orderId && replyProblem({ text, history, ground, used, facts: conv.facts ?? {} });
       const repeat = !!problem && problem.startsWith('ردك هذا مكرر');
@@ -280,12 +308,32 @@ export async function groundTurn({ store, llm, budget, shopId, settings, history
   const views = await attachRelated(store, shopId, settings, rows, rows.map((p) => markClose(productView(p, settings), found.close)));
   // البدائل القريبة (similar_not_exact) لا تجعل «ماكو» خطأ: قد لا يكون ما طلبه بالضبط عندنا
   const exact = rows.filter((p) => !found.close?.has(Number(p.pid)));
+  const list = await fullList(store, shopId, settings, found.all);
   return {
-    anyOk: exact.some((p) => stockOf(p, settings).ok),
+    anyOk: exact.some((p) => stockOf(p, settings).ok) || !!list,
     options: exact.filter((p) => stockOf(p, settings).ok).map((p) => ({ name: String(p.name), retail: p.retail })),
+    ...(list ?? {}),
     note: `[بحث تلقائي في مواد المحل بكلام الزبون: ${JSON.stringify(views)}. هذه نتيجة حقيقية الآن: إن كانت المادة التي يقصدها بينها فجاوب منها ولا تقل إنها غير موجودة؛ ` +
-      'وإن احتمل أكثر من مادة فاسأله أيها يقصد. المادة المعلّمة similar_not_exact بديل قريب وليست ما طلبه بالضبط: اعرضها عليه كبديل]',
+      'وإن احتمل أكثر من مادة فاسأله أيها يقصد. المادة المعلّمة similar_not_exact بديل قريب وليست ما طلبه بالضبط: اعرضها عليه كبديل' +
+      (list
+        ? `. وهذه ليست كل المطابقات: عندنا ${list.list.length}${list.more ? ' أو أكثر' : ''} نوعاً متوفراً تطابق كلامه: ${JSON.stringify(list.list.map((o) => o.name))}. ` +
+          `إن سأل عن المادة عموماً (لا نوعاً محدداً) فلا تختر منها ولا تكتبها بنفسك: اكتب سطراً قصيراً فيه العدد، ثم الرمز ${LIST.MARK} وحده في سطر، ثم اسأله أي نوع يريد؛ ` +
+          'النظام يضع مكان الرمز القائمة الكاملة بأسعارها. وإن حدد نوعاً أو ماركة أو أمبيراً فجاوبه عن المطابق منها فقط بلا الرمز]'
+        : ']'),
   };
+}
+
+/**
+ * كل الأنواع المتوفرة المطابقة لكلام الزبون بالضبط، إن كانت أكثر من LIST.MIN، بترتيب رقم المادة.
+ * @returns {Promise<{list: {pid: number, name: string, retail: number}[], more: boolean}|null>}
+ */
+async function fullList(store, shopId, settings, all) {
+  if (!Array.isArray(all) || all.length <= LIST.MIN) return null;
+  const more = all.length > MAX_EXACT;
+  const ok = (await withReserved(store, shopId, settings, all.slice(0, MAX_EXACT))).filter((p) => stockOf(p, settings).ok);
+  if (ok.length <= LIST.MIN) return null;
+  const list = ok.map((p) => ({ pid: Number(p.pid), name: String(p.name), retail: p.retail })).sort((a, b) => a.pid - b.pid);
+  return { list, more };
 }
 
 /** هل في الرد أقسام ليست من أقسام المحل؟ (لا أقسام أصلاً، أو لم يذكر أياً من الحقيقية) */
@@ -305,6 +353,7 @@ function factualFallback(ground) {
 
 /** قائمة المواد التي وجدها البحث، حين يصر النموذج على تجاهلها. */
 function optionsFallback(ground) {
+  if (ground.list?.length) return `اكو عدنا ${ground.list.length} نوع:\n${listLines(ground.list, ground.more)}\nأي نوع تريده؟`;
   const lines = ground.options.slice(0, 6).map((o) => `- ${o.name}${Number(o.retail) > 0 ? ` بـ ${Number(o.retail).toLocaleString('en-US')} دينار` : ''}`);
   return `اكو عدنا:\n${lines.join('\n')}\nأي وحدة تقصد؟`;
 }
@@ -362,6 +411,16 @@ export function replyProblem({ text, history, ground, used, facts = {} }) {
   if (ground?.options?.length >= 2 && !ground.options.some(named) && !ordering && !NO_STOCK.test(nt) && !mentions) {
     return `البحث التلقائي وجد ${ground.options.length} مواد تطابق كلام الزبون، وردك لم يذكر أياً منها. ` +
       `اعرض عليه أسماءها وأسعارها بقائمة قصيرة واسأله أيها يقصد: ${JSON.stringify(ground.options.slice(0, 6))}`;
+  }
+  // كثير من الأنواع تطابق كلامه، والنموذج اختار بعضها كأنها كل ما عندنا (5 بلك سويج من 46)
+  if (ground?.list?.length && !ordering && !NO_STOCK.test(nt) && !ground.list.some(named)) {
+    const key = (s) => normalizeArabic(String(s)).replace(/\s+/g, ' ').trim();
+    const kt = key(text);
+    const shown = ground.list.filter((o) => kt.includes(key(o.name))).length;
+    if (shown >= 2 && shown < ground.list.length) {
+      return `البحث التلقائي وجد ${ground.list.length} نوعاً متوفراً تطابق كلام الزبون، وأنت عرضت ${shown} منها فقط كأنها كل ما عندنا. ` +
+        `إن كان يسأل عن المادة عموماً فاكتب سطراً فيه العدد ثم الرمز ${LIST.MARK} وحده في سطر ثم اسأله أي نوع يريد، والنظام يضع القائمة الكاملة مكانه.`;
+    }
   }
   // يطلب بيانات محفوظة أصلاً
   if (facts.name && facts.phone && facts.address && /اسمك/.test(nt) && /رقمك|تلفونك|موبايلك/.test(nt)) {
