@@ -26,7 +26,7 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
    * @param {{messages: any[], tools?: any[], toolChoice?: any, maxTokens?: number, temperature?: number, deadlineMs?: number}} req
    *   toolChoice: {type:'function', function:{name}} يُلزم النموذج بأداة واحدة (استخراج منظَّم)
    *   deadlineMs: مهلة كلية لكل المحاولات معاً (لطلب مساعد له بديل، كحَكَم البحث الذي يرجع للبحث بالكلمات)
-   * @returns {Promise<{message: any, usage?: any, model: string}>}
+   * @returns {Promise<{message: any, usage?: any, finish?: string, model: string}>}
    */
   async function chat({ messages, tools, toolChoice, maxTokens = 400, temperature = 0.3, deadlineMs }) {
     if (!attempts.length) throw new LlmError('لا يوجد نموذج ذكاء بمفتاح صالح');
@@ -66,7 +66,7 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000 } = {}) {
           last = new LlmError(`${a.provider}/${a.model}: رد فارغ`);
           continue;
         }
-        return { message, usage: j.usage, model: `${a.provider}/${a.model}` };
+        return { message, usage: j.usage, finish: j?.choices?.[0]?.finish_reason, model: `${a.provider}/${a.model}` };
       } catch (e) {
         last = e;
       } finally {

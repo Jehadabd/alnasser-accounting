@@ -69,7 +69,7 @@ class _NotesTabState extends State<_NotesTab> with AutomaticKeepAliveClientMixin
       try {
         final r = await c.generateProductNotes();
         if (r['busy'] == true) return 'التوليد يعمل الآن، حدّث القائمة بعد قليل';
-        final failed = ((r['failed'] as List?) ?? const []).length;
+        final failed = (r['failed'] as num?)?.toInt() ?? 0; // الخادم يعيد عدداً
         return 'وُلّد وصف ${r['done'] ?? 0} مادة${failed > 0 ? '، وتعذّر $failed (يُعاد لاحقاً)' : ''}';
       } finally {
         c.close();

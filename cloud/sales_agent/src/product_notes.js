@@ -10,11 +10,15 @@
 // كل الدوال تأخذ store وتستعمل store.db مباشرة (لا تستورد store.js).
 
 import { clip as clipDots } from './util.js';
+import { logError } from './agent_errors.js';
 
 export const NOTES = Object.freeze({
   BATCH: 20,
   BATCHES_PER_RUN: 2,
-  RETRY_MS: 6 * 3600e3,
+  RETRY_MS: 2 * 3600e3,
+  /** سقف كلمات الرد: لكل مادة + هامش لتفكير النماذج التي تحسبه ضمن السقف (Gemini). */
+  TOKENS_PER_ITEM: 160,
+  TOKENS_SLACK: 1024,
   LEASE_MS: 2 * 60e3,
   MAX_DESC: 160,
   MAX_NAMES: 5,
@@ -74,23 +78,44 @@ export function effective(row) {
   };
 }
 
-/** يقرأ رد النموذج. null = رد غير صالح (يُعاد لاحقاً). */
+/**
+ * يقرأ رد النموذج. null = لا شيء صالح (يُعاد لاحقاً).
+ * رد مقطوع (طويل تجاوز السقف) لا يُرمى كله: تُنقذ المواد المكتملة فيه، و complete = false
+ * يعني أن المواد الغائبة لم تُكتب بعد (تُعاد)، لا أن النموذج لم يفهمها.
+ * @returns {(Map<number, {desc: string, names: string[]}> & {complete?: boolean}) | null}
+ */
 export function parseEnrich(content, allowed) {
-  const m = String(content ?? '').match(/\{[\s\S]*\}/);
-  if (!m) return null;
-  let j;
-  try {
-    j = JSON.parse(m[0]);
-  } catch {
-    return null;
+  const text = String(content ?? '');
+  let items = null;
+  let complete = false;
+  const m = text.match(/\{[\s\S]*\}/);
+  if (m) {
+    try {
+      const j = JSON.parse(m[0]);
+      if (Array.isArray(j?.items)) {
+        items = j.items;
+        complete = true;
+      }
+    } catch {}
   }
-  if (!Array.isArray(j?.items)) return null;
+  if (!items) {
+    // إنقاذ: كل {"id":..,"d":..,"a":[..]} مكتمل داخل رد مقطوع
+    items = [];
+    for (const one of text.matchAll(/\{\s*"id"\s*:\s*\d+[^{}]*\}/g)) {
+      try {
+        items.push(JSON.parse(one[0]));
+      } catch {}
+    }
+    if (!items.length) return null;
+  }
   const out = new Map();
-  for (const it of j.items) {
+  for (const it of items) {
     const id = Number(it?.id);
     if (!allowed.has(id) || out.has(id)) continue;
     out.set(id, { desc: cleanDesc(it.d), names: cleanNames(it.a, allowed.get(id)) });
   }
+  if (!complete && !out.size) return null;
+  out.complete = complete;
   return out;
 }
 
@@ -125,12 +150,14 @@ async function release(store, shopId) {
   await store.db.prepare('DELETE FROM shop_jobs WHERE shop_id = ? AND job = ?').bind(shopId, JOB).run();
 }
 
-/** يكتب نتيجة دفعة: ما أعاده النموذج، وما تجاهله = لم يفهمه (''). parsed = null: فشل الطلب، يُعاد لاحقاً. */
+/** يكتب نتيجة دفعة: ما أعاده النموذج، وما تجاهله في رد كامل = لم يفهمه (''). الفاشل والمقطوع يُعاد لاحقاً. */
 function saveBatch(store, shopId, rows, parsed, now) {
   return rows.map((p) => {
     const got = parsed?.get(Number(p.pid));
-    const desc = parsed ? (got?.desc ?? '') : null;
-    const names = parsed ? JSON.stringify(got?.names ?? []) : null;
+    // غائب من رد كامل = لم يفهمه (''). غائب من رد مقطوع أو فاشل = لم يُكتب بعد (null، يُعاد)
+    const known = !!got || !!parsed?.complete;
+    const desc = known ? (got?.desc ?? '') : null;
+    const names = known ? JSON.stringify(got?.names ?? []) : null;
     return store.db
       .prepare(
         `INSERT INTO product_notes (shop_id, pid, src, gen_desc, gen_names, tried_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -162,22 +189,30 @@ export async function enrichNotes({ store, llm, shopId, quota, batches = NOTES.B
       const rows = todo.slice(i, i + NOTES.BATCH);
       const allowed = new Map(rows.map((p) => [Number(p.pid), String(p.name)]));
       let parsed = null;
+      let why = '';
       try {
         const r = await llm.chat({
           messages: [
             { role: 'system', content: ENRICH_PROMPT },
             { role: 'user', content: rows.map((p) => `${p.pid}: ${clipDots(String(p.name), 100)}${p.category ? ` (${clipDots(String(p.category), 40)})` : ''}`).join('\n') },
           ],
-          maxTokens: 90 * rows.length,
+          maxTokens: NOTES.TOKENS_PER_ITEM * rows.length + NOTES.TOKENS_SLACK,
           temperature: 0.2,
         });
-        parsed = parseEnrich(r?.message?.content, allowed);
-      } catch {}
+        const content = String(r?.message?.content ?? '');
+        parsed = parseEnrich(content, allowed);
+        if (!parsed?.complete) {
+          why = `${r?.model ?? ''} finish=${r?.finish ?? '?'} chars=${content.length} out=${r?.usage?.completion_tokens ?? '?'} got=${parsed?.size ?? 0}/${rows.length}`;
+        }
+      } catch (e) {
+        why = String(e?.message ?? e);
+      }
       await store._batch(saveBatch(store, shopId, rows, parsed, now));
-      if (parsed) {
-        out.done += rows.length;
-        touched.push(...rows.map((p) => Number(p.pid)));
-      } else out.failed += rows.length;
+      const got = rows.filter((p) => parsed && (parsed.complete || parsed.has(Number(p.pid))));
+      out.done += got.length;
+      out.failed += rows.length - got.length;
+      touched.push(...got.map((p) => Number(p.pid)));
+      if (why) await logError(store, { shopId, kind: 'notes_failed', detail: why }, now);
     }
     if (touched.length) await store.reindexProducts(shopId, touched);
   } catch {

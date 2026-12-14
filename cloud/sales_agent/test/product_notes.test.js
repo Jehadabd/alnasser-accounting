@@ -193,3 +193,41 @@ test('واجهة البرنامج: القائمة، التعديل، و«ولّ�
   const status = await (await call('/api/v1/status')).json();
   assert.equal(status.counts.uncategorized, 2);
 });
+
+test('رد مقطوع: تُحفظ المواد المكتملة، والغائبة تُعاد لاحقاً لا تُعلَّم «لم يفهمها»، والسبب في سجل الأخطاء', async () => {
+  const { store, db } = await setup();
+  const seen = [];
+  const cut = {
+    available: true,
+    async chat(req) {
+      seen.push(req.maxTokens);
+      const full = JSON.stringify({ items: [{ id: 1, ...GEN[1] }, { id: 2, ...GEN[2] }] });
+      return { message: { content: full.slice(0, full.indexOf('"id":2') + 12) }, finish: 'length', model: 'gemini/x' };
+    },
+  };
+  const now = Date.now();
+  assert.deepEqual(await enrichNotes({ store, llm: cut, shopId: 'S1', now }), { done: 1, failed: 2 });
+  assert.ok(seen[0] >= NOTES.TOKENS_PER_ITEM * 3 + NOTES.TOKENS_SLACK, 'سقف فيه هامش للتفكير');
+  const { items, stats } = await listNotes(store, 'S1');
+  assert.equal(items[0].state, 'ai');
+  assert.equal(items[0].desc, GEN[1].d);
+  assert.deepEqual([items[1].state, items[2].state], ['waiting', 'waiting'], 'المقطوع ليس «لم يفهمه»');
+  assert.equal(stats.unclear, 0);
+  assert.deepEqual((await pendingNotes(store, 'S1', 9, now + NOTES.RETRY_MS + 1)).map((p) => p.pid), [2, 3]);
+  const { results } = await db.prepare(`SELECT kind, detail FROM agent_errors`).all();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].kind, 'notes_failed');
+  assert.match(results[0].detail, /finish=length .*got=1\/3/);
+
+  assert.equal(parseEnrich('{"items":[{"id":1,"d":"x","a":[]},{"id":2,"d":"دش', new Map([[1, 'a'], [2, 'b']])).complete, false);
+  assert.equal(parseEnrich('{"items":[{"id":1,"d":"x","a":[]}]}', new Map([[1, 'a']])).complete, true);
+  assert.equal(parseEnrich('{"items":[{"id":9', new Map([[1, 'a']])), null);
+});
+
+test('رسالة خطأ النموذج نفسه تُسجَّل (تقنية فقط) والمواد تُعاد', async () => {
+  const { store, db } = await setup();
+  const boom = { available: true, async chat() { throw new Error('gemini/x: HTTP 503'); } };
+  assert.deepEqual(await enrichNotes({ store, llm: boom, shopId: 'S1' }), { done: 0, failed: 3 });
+  const { results } = await db.prepare(`SELECT kind, detail FROM agent_errors`).all();
+  assert.deepEqual(results.map((r) => [r.kind, r.detail]), [['notes_failed', 'gemini/x: HTTP 503']]);
+});
