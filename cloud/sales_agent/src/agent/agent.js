@@ -15,7 +15,8 @@ import { logError } from '../agent_errors.js';
 
 export const KEEP = 8;
 export const COMPACT_AT = 16;
-const MAX_TOOL_ROUNDS = 5;
+/** جولات أدوات الرد: صاحب المحل يقبل ردّاً يأخذ حتى 10 ثوانٍ ليكون صحيحاً، فللنموذج مجال ليبحث ويصحح. */
+const MAX_TOOL_ROUNDS = 6;
 
 /**
  * «كل الأنواع»: حين يطابق كلامُ الزبون أنواعاً كثيرة من مادة (30 بلك سويج مثلاً) لا يرى النموذج أول 5 فقط فيظنها كلها.
@@ -109,6 +110,7 @@ export function systemPrompt(settings = {}, learned = {}) {
     '10-أ) فكّر قبل أن تجاوب: ماذا يقصد الزبون بالضبط؟ كلمات السوق العراقي لها أسماء كثيرة وإملاءات كثيرة (انظر «مرادفات» و«أنواع مواد المحل» أدناه). ' +
       'إن سأل عن نوع عام ولم يصلك [بحث تلقائي] فيه قائمة تطابق ما يقصده، فاستدعِ find_types بكلماته، ثم اختر بعقلك الأنواع التي هي نفسها ما يطلبه ' +
       '(من يطلب «وايرات» يريد السلك والسنكل والفلكس والسيمنس والكيبل، لا حامل الكيبل ولا البوتلس ولا التري)، ثم list_type_items بها، ' +
+      'الأوصاف والأسماء الشائعة (about و also_called) مولَّدة وقد تخطئ، واسم المادة هو المرجع. ' +
       `واكتب سطراً فيه العدد ثم الرمز ${LIST.MARK} وحده في سطر ثم اسأله أي نوع. إن كانت الملاحظة التلقائية لا تطابق ما يقصده فلا تعتمد عليها: ابحث بنفسك بالأدوات.`,
     '10-ب) لا تَعِد الزبون بشيء لا تفعله: لا تقل «راح أتأكد وأرجعلك» أو «أرد عليك بعدين» أو «لحظة أشوفلك» إلا إذا استدعيت handoff_to_human في نفس الرد. ' +
       'أنت لا ترجع وحدك بعد الرد: إن احتجت تبحث فابحث الآن بالأدوات وجاوبه في هذا الرد.',
@@ -169,9 +171,10 @@ function memoryNote(conv) {
  * @param {{key: string, product: object|null}[]} [p.linkHits] روابط في الرسالة الأخيرة وما طابقها
  * @param {string[]} [p.images] صور الرسالة الأخيرة (data: URLs)
  * @param {Function} [p.notify] تنبيه المحل (تيليجرام)
+ * @param {Function} [p.onRound] يُستدعى قبل كل جولة أدوات بعد الأولى (إبقاء «يكتب...» ظاهراً للزبون)
  * @returns {Promise<{text: string, handoff: boolean, orderId?: number, model?: string}>}
  */
-export async function reply({ store, llm, conv, settings, linkHits = [], images = [], notify }) {
+export async function reply({ store, llm, conv, settings, linkHits = [], images = [], notify, onRound }) {
   // ما لا يعتمد على غيره يبدأ معاً (قراءات D1 مستقلة)
   const faqP = approvedFaq(store, conv.shop_id).catch(() => []);
   const typesP = topTypes(store, conv.shop_id).catch(() => []);
@@ -238,6 +241,7 @@ export async function reply({ store, llm, conv, settings, linkHits = [], images 
   const fault = (kind, detail) => logError(store, { shopId: conv.shop_id, platform: conv.platform, kind, detail });
   let checks = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    if (round > 0) await Promise.resolve(onRound?.()).catch(() => null);
     const res = await llm.chat({ messages, tools: round < MAX_TOOL_ROUNDS ? TOOL_SPECS : undefined });
     model = res.model;
     const msg = res.message;

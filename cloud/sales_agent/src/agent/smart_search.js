@@ -167,7 +167,7 @@ export async function findTypes({ store, shopId, text, limit = TYPES.MAX_KEYS })
   }
   const list = [...out].map(([type, by]) => {
     const t = types.get(type);
-    return { type, count: t.pids.length, examples: t.examples, by };
+    return { type, count: t.pids.length, examples: t.examples, by, examplePids: t.pids.slice(0, TYPES.EXAMPLES) };
   });
   // كل كلمات الزبون أسماء أنواع («وايرات وسمنزات»): سؤال عن أنواع، لا عن مادة محددة («سماعه بلوتوث اكس ناين»)
   return Object.assign(list, { onlyTypes: named === groups.length });

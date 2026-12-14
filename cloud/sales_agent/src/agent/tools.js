@@ -5,6 +5,7 @@ import { asciiDigits, extractIraqiPhone, normalizeArabic } from '../util.js';
 import { addOpenQuestion, learnFromOrder, noteMiss } from '../learning.js';
 import { TYPES, findTypes, smartSearch, typeItems } from './smart_search.js';
 import { readNames } from '../product_notes.js';
+import { clip } from '../util.js';
 
 /** أقصى عدد طلبات مفتوحة (محجوزة) لمحادثة واحدة. */
 export const MAX_OPEN_ORDERS = 3;
@@ -61,10 +62,14 @@ export const TOOL_SPECS = [
       name: 'list_type_items',
       description:
         'كل المواد المتوفرة من أنواع اخترتها (بأسماء الأنواع كما أعادها find_types)، مرتبة بالنوع. ' +
-        'لا يعيد لك الأسماء كلها: اكتب في ردك سطراً قصيراً فيه العدد، ثم الرمز {{القائمة}} وحده في سطر، ثم اسأله أي نوع يريد، والنظام يضع مكانه القائمة الكاملة بالأسماء.',
+        'يعيد أسماء المواد وأرقامها (وأوصافها إن كانت قليلة) لتتأكد أنها ما يطلبه الزبون؛ وإن وجدت بينها ما ليس منه فأعد الاستدعاء مع exclude. ' +
+        'ثم اكتب في ردك سطراً قصيراً فيه العدد، ثم الرمز {{القائمة}} وحده في سطر، ثم اسأله أي نوع يريد، والنظام يضع مكانه القائمة الكاملة بالأسماء (بلا أسعار).',
       parameters: {
         type: 'object',
-        properties: { types: { type: 'array', items: { type: 'string' }, description: 'أسماء الأنواع، مثل: ["سيمنس", "كيبل", "سلك"]' } },
+        properties: {
+          types: { type: 'array', items: { type: 'string' }, description: 'أسماء الأنواع، مثل: ["سيمنس", "كيبل", "سلك"]' },
+          exclude: { type: 'array', items: { type: 'integer' }, description: 'أرقام مواد من نتيجة سابقة لهذه الأداة ليست مما يطلبه الزبون، لتُحذف من القائمة (اختياري)' },
+        },
         required: ['types'],
       },
     },
@@ -288,12 +293,28 @@ export async function runTool(name, args, ctx) {
       if (!types.length) {
         return { result: { found: 0, hint: 'لا نوع قريب من هذه الكلمات. جرّب المفرد أو اسماً آخر للمادة، أو search_products.' } };
       }
-      return { result: { types, hint: 'اختر الأنواع التي هي نفسها ما يطلبه الزبون (لا ملحقاتها) ثم list_type_items بها.' } };
+      // مثالان من كل نوع بوصفهما وأسمائهما الشائعة، ليقرأها النموذج ويفكر (الوصف مولَّد وقد يخطئ؛ الاسم هو المرجع)
+      const ex = new Map((await store.getProducts(shopId, types.flatMap((t) => t.examplePids ?? []), 90).catch(() => [])).map((p) => [Number(p.pid), p]));
+      const out = types.map(({ examplePids = [], examples, ...t }) => ({
+        ...t,
+        examples: examplePids.map((id) => ex.get(id)).filter(Boolean).map((p) => {
+          const also = [p.aliases, ...readNames(p.ai_names)].filter(Boolean).join('، ');
+          return { name: p.name, ...(also ? { also_called: clip(also, 80) } : {}), ...(p.about ? { about: clip(String(p.about), 90) } : {}) };
+        }),
+      }));
+      return {
+        result: {
+          types: out,
+          hint: 'about و also_called مولَّدة وقد تخطئ (مثل «واير» على حامل الكيبل)؛ اسم المادة هو المرجع. ' +
+            'اختر الأنواع التي هي نفسها ما يطلبه الزبون (لا ملحقاتها) ثم list_type_items بها.',
+        },
+      };
     }
     case 'list_type_items': {
       const { keys, unknown, rows } = await typeItems(store, shopId, args?.types);
       const all = await withReserved(store, shopId, settings, rows.slice(0, TYPES.MAX_LIST));
-      const ok = all.filter((p) => stockOf(p, settings).ok);
+      const drop = new Set((Array.isArray(args?.exclude) ? args.exclude : []).map(Number));
+      const ok = all.filter((p) => stockOf(p, settings).ok && !drop.has(Number(p.pid)));
       if (!ok.length) {
         return { result: { found: 0, unknown, hint: unknown.length ? 'أسماء الأنواع يجب أن تكون كما أعادها find_types.' : 'لا مواد متوفرة من هذه الأنواع حالياً.' } };
       }
@@ -306,8 +327,10 @@ export async function runTool(name, args, ctx) {
           more,
           types: keys,
           ...(unknown.length ? { unknown } : {}),
-          sample: list.slice(0, 4).map((o) => o.name),
-          hint: `اكتب سطراً قصيراً فيه العدد (${list.length}${more ? ' أو أكثر' : ''} نوع)، ثم الرمز {{القائمة}} وحده في سطر، ثم اسأله أي نوع يريد. لا تكتب الأسماء بنفسك ولا الأسعار.`,
+          // الأسماء ليتأكد النموذج منها (بلا أسعار)، والوصف حين تكون القائمة قصيرة
+          items: ok.map((p) => (ok.length <= 40 && p.about ? { id: Number(p.pid), name: p.name, about: clip(String(p.about), 60) } : { id: Number(p.pid), name: p.name })),
+          hint: `تأكد أن كل هذه مما يطلبه الزبون (وإلا فأعد الاستدعاء مع exclude). ثم اكتب سطراً قصيراً فيه العدد (${list.length}${more ? ' أو أكثر' : ''} نوع)، ` +
+            'ثم الرمز {{القائمة}} وحده في سطر، ثم اسأله أي نوع يريد. لا تكتب الأسماء بنفسك ولا الأسعار.',
         },
       };
     }

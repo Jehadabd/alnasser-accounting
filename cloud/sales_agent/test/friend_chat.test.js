@@ -249,3 +249,40 @@ test('«يا أستاذ جهاد» في وسط الرد تُحذف', () => {
   assert.equal(iraqiOpening('اكو يا أستاذ عدنا هواية'), 'اكو عدنا هواية');
   assert.equal(iraqiOpening('أهلاً بك يا أستاذ جهاد. عدنا'), 'هلا بيك، عدنا');
 });
+
+test('find_types يعطي النموذج أوصاف الأمثلة وأسماءها الشائعة، مع تنبيه أنها مولَّدة وقد تخطئ', async () => {
+  const { store, id } = await shop();
+  const ctx = { store, shopId: id, settings: {}, conv: { id: 1, platform: 'test' } };
+  const f = await runTool('find_types', { words: 'وايرات' }, ctx);
+  const holder = f.result.types.find((t) => t.type === 'حامل كيبل');
+  assert.equal(holder.examples[0].name, 'حامل كيبل 6 ملم');
+  assert.match(holder.examples[0].also_called, /كلبس واير/);
+  assert.equal(holder.examples[0].about, 'وصف');
+  assert.match(f.result.hint, /مولَّدة وقد تخطئ/);
+  assert.equal(JSON.stringify(f.result).includes('examplePids'), false);
+});
+
+test('list_type_items: النموذج يرى الأسماء بلا أسعار ويحذف ما ليس مطلوباً بـ exclude', async () => {
+  const { store, id } = await shop();
+  const ctx = { store, shopId: id, settings: {}, conv: { id: 1, platform: 'test' } };
+  const a = await runTool('list_type_items', { types: ['كيبل', 'حامل كيبل'] }, ctx);
+  assert.equal(a.result.count, 5);
+  const holders = a.result.items.filter((x) => x.name.startsWith('حامل')).map((x) => x.id);
+  const b = await runTool('list_type_items', { types: ['كيبل', 'حامل كيبل'], exclude: holders }, ctx);
+  assert.equal(b.result.count, 3);
+  assert.ok(ctx.list.list.every((o) => o.name.startsWith('كيبل')));
+  assert.equal(JSON.stringify(b.result).includes('1000'), false, 'لا أسعار');
+});
+
+test('«يكتب...» يتجدد بين جولات الأدوات (onRound قبل كل جولة بعد الأولى)', async () => {
+  const { store, id } = await shop();
+  const llm = chatScript([
+    call('find_types', { words: 'سمنزات' }),
+    call('list_type_items', { types: ['سيمنس'] }),
+    { role: 'assistant', content: `اكو:\n${LIST.MARK}\nيا مقاس؟` },
+  ]);
+  let rounds = 0;
+  const conv = await convOf(store, id, 'السويدي والبيرلي');
+  await reply({ store, llm, conv, settings: {}, onRound: () => rounds++ });
+  assert.equal(rounds, 2);
+});

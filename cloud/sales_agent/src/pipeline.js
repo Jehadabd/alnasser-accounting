@@ -130,7 +130,14 @@ export async function handleInbound(ev, deps) {
     return { status: ok ? photo.status : 'send_failed', text: photo.text };
   }
 
-  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token: channel.token, graph });
+  // النموذج قد يبحث بنفسه عدة جولات: نجدد «يكتب...» كل 8 ثوانٍ على الأقل (يختفي عند الزبون بعد نحو 20 ثانية)
+  let typedAt = Date.now();
+  const onRound = () => {
+    if (Date.now() - typedAt < 8000) return null;
+    typedAt = Date.now();
+    return typeNow().catch(() => false);
+  };
+  const out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token: channel.token, graph, onRound });
   // رد طويل (قائمة كل الأنواع) يُرسل على رسائل متتالية بدل أن يقطعه ماسنجر
   const parts = splitMessage(out.text);
   let delivered = 0;
@@ -211,7 +218,7 @@ export async function permalinks(ids, { token, graph, fetchFn = fetch }) {
 }
 
 /** قلب الرد (مشترك بين القنوات وتجربة المحادثة من البرنامج). */
-export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph }) {
+export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph, onRound }) {
   // سؤال عن العنوان/الدوام/التوصيل/الدفع/الرقم وجوابه مكتوب: رد فوري بلا نموذج
   if (!urls.length && !imageRefs.length) {
     const { turn, prevBot } = lastTurn(await store.recentMessages(conv.id, KEEP).catch(() => []));
@@ -257,7 +264,7 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
   }
 
   try {
-    const r = await reply({ store, llm, conv, settings, linkHits, images, notify });
+    const r = await reply({ store, llm, conv, settings, linkHits, images, notify, onRound });
     // after: يستدعيه المستدعي بعد إرسال الرد (تلخيص ما قبل آخر KEEP رسالة)
     const after = async () => {
       try {
