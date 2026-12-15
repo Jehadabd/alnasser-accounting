@@ -7,6 +7,7 @@
 //   • بطاقة لكل عميل: الحرف الأول، الاسم، الهاتف والعنوان، والرصيد بحالته
 //     (عليه / له / مسدَّد) — الضغط يفتح بطاقة العميل.
 
+import '../guide/guide_targets.dart'; // 🎯 أهداف مساعد الناصر
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:provider/provider.dart';
@@ -159,6 +160,20 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  /// «التحصيل والتقارير» (من الزر أو من مساعد الناصر).
+  void _openCollection() {
+    if (!requireAnyPermission(
+        context, const [AppPermissions.collection, AppPermissions.debtReports, AppPermissions.debtRegister])) {
+      return;
+    }
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const DebtsHubScreen()));
+  }
+
+  /// «عميل جديد» (من الزر أو من مساعد الناصر).
+  void _addCustomer() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const AddCustomerScreen())).then((_) => _loadSummary());
+  }
+
   Future<void> _openOverdue() async {
     // 🔐 صلاحية «المتأخرين عن الديون» (شاشة الموظفين) — كانت معرّفة ولا تُفحص
     if (!requirePermission(context, AppPermissions.lateCustomers)) return;
@@ -190,17 +205,16 @@ class _HomeScreenState extends State<HomeScreen> {
         icon: Icons.menu_book_rounded,
         subtitle: 'حسابات العملاء: من عليه، ومن له، ومن سدّد',
         actions: [
-          TextButton.icon(
-            style: TextButton.styleFrom(foregroundColor: Colors.white),
-            icon: const Icon(Icons.request_quote_rounded),
-            label: const Text('التحصيل والتقارير'),
-            onPressed: () {
-              if (!requireAnyPermission(
-                  context, const [AppPermissions.collection, AppPermissions.debtReports, AppPermissions.debtRegister])) {
-                return;
-              }
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const DebtsHubScreen()));
-            },
+          // 🎯 هدف «مساعد الناصر»: الضغط عبره = نفس الضغط (فحص الصلاحية ثم الفتح)
+          GuideTarget(
+            id: 'ui:التحصيل والتقارير',
+            onActivate: _openCollection,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              icon: const Icon(Icons.request_quote_rounded),
+              label: const Text('التحصيل والتقارير'),
+              onPressed: _openCollection,
+            ),
           ),
           IconButton(
             tooltip: 'المتأخرون عن السداد',
@@ -313,15 +327,18 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           // 🔐 إضافة عميل بصلاحيتها (شاشة الموظفين ← سجل الديون)
           if (AuthService().hasPermission(AppPermissions.drAddCustomer))
-          FloatingActionButton.extended(
-            heroTag: 'add_customer',
-            backgroundColor: _K.navy,
-            foregroundColor: Colors.white,
-            tooltip: 'إضافة عميل جديد',
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AddCustomerScreen()))
-                .then((_) => _loadSummary()),
-            icon: const Icon(Icons.person_add_alt_1_rounded),
-            label: const Text('عميل جديد', style: TextStyle(fontWeight: FontWeight.w700)),
+          GuideTarget(
+            id: 'ui:عميل جديد',
+            onActivate: _addCustomer,
+            child: FloatingActionButton.extended(
+              heroTag: 'add_customer',
+              backgroundColor: _K.navy,
+              foregroundColor: Colors.white,
+              tooltip: 'إضافة عميل جديد',
+              onPressed: _addCustomer,
+              icon: const Icon(Icons.person_add_alt_1_rounded),
+              label: const Text('عميل جديد', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
           ),
         ],
       ),

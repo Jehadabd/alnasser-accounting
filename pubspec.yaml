@@ -89,6 +89,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/tessdata_config.json
+    # ✨ خريطة «مساعد الناصر» (يبنيها tool/guide/build_guide_kb.mjs من الكود)
+    - assets/guide/guide_kb.json
     - assets/tessdata/
     - assets/fonts/Amiri-Regular.ttf
     - assets/fonts/Cairo-Regular.ttf

@@ -8,6 +8,7 @@
 // ↔️ الفاصل بين المواد والسلة يُسحب لتكبير السلة أو تصغيرها (نقرتان: العرض الافتراضي)؛
 //    شبكة المواد تعيد ترتيب أعمدتها حسب المساحة الباقية. يُحفظ على هذا الجهاز.
 
+import '../../guide/guide_targets.dart'; // 🎯 أهداف مساعد الناصر
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -354,20 +355,24 @@ class _POSScreenState extends State<POSScreen> {
             ],
           ),
           actions: [
-            _PriceLevelPicker(onChanged: () => _searchFocus.requestFocus()),
+            GuideTarget(id: 'ui:قائمة السعر', child: _PriceLevelPicker(onChanged: () => _searchFocus.requestFocus())),
             const SizedBox(width: 4),
-            if (compactBar)
-              IconButton(
-                tooltip: 'الإيصالات',
-                icon: const Icon(Icons.receipt_long_rounded, color: PosColors.primary),
-                onPressed: _openReceipts,
-              )
-            else
-              TextButton.icon(
-                onPressed: _openReceipts,
-                icon: const Icon(Icons.receipt_long_rounded, color: PosColors.primary, size: 20),
-                label: const Text('الإيصالات', style: TextStyle(color: PosColors.primary, fontWeight: FontWeight.w700)),
-              ),
+            // 🎯 هدف «مساعد الناصر»
+            GuideTarget(
+              id: 'ui:الإيصالات',
+              onActivate: _openReceipts,
+              child: compactBar
+                  ? IconButton(
+                      tooltip: 'الإيصالات',
+                      icon: const Icon(Icons.receipt_long_rounded, color: PosColors.primary),
+                      onPressed: _openReceipts,
+                    )
+                  : TextButton.icon(
+                      onPressed: _openReceipts,
+                      icon: const Icon(Icons.receipt_long_rounded, color: PosColors.primary, size: 20),
+                      label: const Text('الإيصالات', style: TextStyle(color: PosColors.primary, fontWeight: FontWeight.w700)),
+                    ),
+            ),
             // 📷 الهاتف: الكاميرا (ضغطة أو ضغط مستمر حسب الإعدادات). الحاسبة: إدخال يدوي/قارئ USB
             if (CameraScanButton.available)
               CameraScanButton(onCode: _scanToCart, color: PosColors.primary)

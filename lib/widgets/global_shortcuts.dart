@@ -16,6 +16,7 @@ import '../models/app_user.dart';
 import '../services/auth_service.dart';
 import 'global_search.dart';
 import '../screens/diagnostics/problem_report.dart'; // 🚩 أبلغ عن مشكلة
+import '../guide/guide_sheet.dart' show showGuide; // ✨ مساعد الناصر
 
 class GlobalShortcuts extends StatelessWidget {
   const GlobalShortcuts({super.key, required this.navigatorKey, required this.child});
@@ -59,6 +60,12 @@ class GlobalShortcuts extends StatelessWidget {
             _go('/sales_hub', AppPermissions.salesDocs),
         const SingleActivator(LogicalKeyboardKey.keyI, control: true, shift: true): () =>
             _go('/inventory_hub', AppPermissions.itemCard),
+        // ✨ مساعد الناصر: شرح البرنامج والتأشير على الأزرار
+        const SingleActivator(LogicalKeyboardKey.keyH, control: true, shift: true): () {
+          if (!AuthService().isLoggedIn) return;
+          final ctx = navigatorKey.currentContext;
+          if (ctx != null) showGuide(ctx);
+        },
         // 🚩 أبلغ عن مشكلة في الشاشة الحالية (صورتها تُلتقط قبل فتح النافذة)
         const SingleActivator(LogicalKeyboardKey.keyE, control: true, shift: true): () {
           final ctx = navigatorKey.currentContext;

@@ -33,6 +33,7 @@ import { enqueueRetry, hubNotifier } from './hub.js';
 import { pruneLearning } from './learning.js';
 import { pruneErrors } from './agent_errors.js';
 import { handleAdmin } from './admin.js';
+import { handleGuide } from './guide.js';
 import { gsEnrich } from './channels/gupshup.js';
 import { telegramWebhook } from './channels/telegram.js';
 import { daily } from './reports.js';
@@ -86,6 +87,10 @@ export function makeHandler({ fetchFn } = {}) {
         }
         if (url.pathname.startsWith('/oauth/meta/')) {
           return await handleOauth(request, url, deps);
+        }
+        // ✨ مساعد الناصر: لكل نسخة مرخّصة، بمسار منفصل لا يفتح بقية واجهة المحل
+        if (url.pathname === '/api/v1/guide') {
+          return await handleGuide(request, deps);
         }
         if (url.pathname.startsWith('/api/v1/')) {
           return await handleApi(request, url, deps);

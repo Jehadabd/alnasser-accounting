@@ -19,6 +19,7 @@
 //     PriceTools.applyPrices (تُسجَّل في سجل تغييرات الأسعار).
 //   • الكمية لا تُعدَّل من هنا — مكانها المستندات المخزنية والجرد.
 
+import '../guide/guide_targets.dart'; // 🎯 أهداف مساعد الناصر
 import '../services/cost_method_policy.dart'; // 💰 طريقة الكلفة
 import '../services/save_lock.dart'; // 🔒 قفل الحفظ
 import 'dart:convert';
@@ -1447,8 +1448,12 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
           Widget? suffix,
           String? suffixText,
           bool enabled = true,
-          int maxLines = 1}) =>
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          int maxLines = 1,
+          String? guideId}) =>
+      // 🎯 كل حقل هدف لـ«مساعد الناصر» يؤشّر عليه (field:العنوان، أو guideId إن كان العنوان متغيّراً)
+      GuideTarget(
+        id: guideId ?? 'field:$label',
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
         _label(label, required: required),
         _input(c,
             number: number,
@@ -1459,7 +1464,8 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
             suffixText: suffixText,
             enabled: enabled,
             maxLines: maxLines),
-      ]);
+      ]),
+      );
 
   Widget _drop<T>(String label, T? value, List<DropdownMenuItem<T>> items, ValueChanged<T?> onChanged,
           {bool enabled = true}) =>
@@ -1822,7 +1828,10 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
   Widget _moreButton() {
     final n = _advancedCount;
     return Stack(clipBehavior: Clip.none, children: [
-      OutlinedButton.icon(
+      GuideTarget(
+        id: 'ui:المزيد في بطاقة المادة',
+        onActivate: () => _openMore(),
+        child: OutlinedButton.icon(
         onPressed: () => _openMore(),
         icon: const Icon(Icons.tune, size: 18),
         label: const Text('المزيد'),
@@ -1833,6 +1842,7 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
+      ),
       ),
       if (n > 0)
         PositionedDirectional(
@@ -2185,6 +2195,7 @@ class _ItemCardEditorScreenState extends State<ItemCardEditorScreen> {
                   number: true,
                   hint: '0',
                   suffixText: 'د.ع',
+                  guideId: 'field:الكلفة',
                   enabled: _costCur != 'USD',
                   onChanged: (_) {
                     _releaseCostAnchor();

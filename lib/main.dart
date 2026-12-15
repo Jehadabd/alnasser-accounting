@@ -85,6 +85,7 @@ import 'wa_messages/wa_send_notice.dart'; // 🔔 إشعار نتيجة إرسا
 import 'widgets/error_capture_messenger.dart'; // 🩺 التقاط رسائل الخطأ للمستخدم
 import 'widgets/error_dialog_observer.dart'; // 🩺 التقاط نوافذ الخطأ واسم الشاشة
 import 'screens/diagnostics/problem_report.dart' show problemReportBoundary; // 🚩
+import 'guide/guide_coach.dart' show GuideCoachHost; // ✨ مساعد الناصر
 
 /// 🔥 مفتاح الملاح العام — يُستخدم من ReconciliationPrompt وغيرها لإظهار
 /// حوارات من خارج شجرة الويدجت.
@@ -720,7 +721,8 @@ class MyApp extends StatelessWidget {
                 child: GlobalSideNav(
                   navigatorKey: globalNavigatorKey,
                   observer: sideNavObserver,
-                  child: child ?? const SizedBox.shrink(),
+                  // ✨ «مساعد الناصر»: الإطار الأحمر فوق الشاشات (الشرح الحي)
+                  child: GuideCoachHost(navigatorKey: globalNavigatorKey, child: child ?? const SizedBox.shrink()),
                 ),
                 ),
               ),

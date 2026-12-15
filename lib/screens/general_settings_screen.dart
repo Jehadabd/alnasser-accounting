@@ -1,4 +1,5 @@
 import 'pos/pos_cart_layout_screen.dart'; // 🧩 أعمدة سلة الكاشير
+import '../guide/guide_targets.dart'; // 🎯 أهداف مساعد الناصر
 import '../services/database/core/pricing_stats_views.dart'; // 📊
 import '../services/admin_unlocks.dart'; // 🔓 أقسام يفتحها صاحب البرنامج
 import '../widgets/print_mode_picker.dart';
@@ -521,7 +522,20 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
 
   static const Color primaryColor = Color(0xFF0F3460); // كحلي البرنامج (كان نيلياً مختلفاً)
 
+  /// 🎯 كل زر إعداد هدف لـ«مساعد الناصر» (set:العنوان)؛ الضغط عبره = نفس onTap.
   Widget _buildActionTile({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) =>
+      GuideTarget(
+          id: 'set:$title',
+          onActivate: onTap,
+          child: _actionTileBody(icon: icon, iconColor: iconColor, title: title, subtitle: subtitle, onTap: onTap));
+
+  Widget _actionTileBody({
     required IconData icon,
     required Color iconColor,
     required String title,
@@ -636,11 +650,15 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
               for (final i in visible)
                 Padding(
                   padding: const EdgeInsetsDirectional.only(end: 8),
-                  child: ChoiceChip(
-                    avatar: Icon(sections[i].icon, size: 18),
-                    label: Text(sections[i].title),
-                    selected: i == idx,
-                    onSelected: (_) => setState(() => _settingsSection = i),
+                  child: GuideTarget(
+                    id: 'setsec:${sections[i].title}',
+                    onActivate: () => setState(() => _settingsSection = i),
+                    child: ChoiceChip(
+                      avatar: Icon(sections[i].icon, size: 18),
+                      label: Text(sections[i].title),
+                      selected: i == idx,
+                      onSelected: (_) => setState(() => _settingsSection = i),
+                    ),
                   ),
                 ),
             ],
@@ -670,11 +688,15 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                     padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
                     children: [
                       for (final i in visible)
-                        _SettingsRailItem(
-                          section: sections[i],
-                          selected: i == idx,
-                          color: primaryColor,
-                          onTap: () => setState(() => _settingsSection = i),
+                        GuideTarget(
+                          id: 'setsec:${sections[i].title}',
+                          onActivate: () => setState(() => _settingsSection = i),
+                          child: _SettingsRailItem(
+                            section: sections[i],
+                            selected: i == idx,
+                            color: primaryColor,
+                            onTap: () => setState(() => _settingsSection = i),
+                          ),
                         ),
                     ],
                   ),
@@ -775,7 +797,16 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     await _refreshTargetLinks();
   }
 
+  /// 🎯 كل بطاقة إعداد هدف لـ«مساعد الناصر» (setcard:العنوان) يؤشّر عليه.
   Widget _buildSettingsCard({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required Widget child,
+  }) =>
+      GuideTarget(id: 'setcard:$title', child: _settingsCardBody(icon: icon, iconColor: iconColor, title: title, child: child));
+
+  Widget _settingsCardBody({
     required IconData icon,
     required Color iconColor,
     required String title,

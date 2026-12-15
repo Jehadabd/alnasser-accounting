@@ -15,6 +15,11 @@
 //   DELETE /admin/v1/whatsapp                           {shopId, appId}
 //   POST   /admin/v1/telegram/link                      ربط تيليغرام صاحب البرنامج بضغطة
 //   POST   /admin/v1/telegram/setup                     يسجّل ويب هوك البوت عند تيليغرام تلقائياً
+//   GET    /admin/v1/guide                              مساعد الناصر: النماذج والحدود والمفاتيح (آخر 4 أحرف فقط)
+//   POST   /admin/v1/guide/keys                         {provider, key, label} — مفتاح مجاني (يُحفظ مشفّراً)
+//   DELETE /admin/v1/guide/keys/<id>   POST …/<id>/test  حذف مفتاح، أو تجربته
+//   PUT    /admin/v1/guide/settings                     {enabled, models, perShopMinute, perShopDay, globalDay}
+//   POST   /admin/v1/guide/try                          {q} — تجربة سؤال
 
 import { HttpError, json, timingSafeEqual } from './util.js';
 import { verifyLicense } from './auth.js';
@@ -24,6 +29,7 @@ import { applyPlanChange, metered, usageView } from './billing.js';
 import { paymentCycles, priceCycles, sumSpend } from './ledger.js';
 import { gsSubscribe, validAppId } from './channels/gupshup.js';
 import { OWNER_SHOP, linkUrl, makeNotifier } from './channels/telegram.js';
+import { handleGuideAdmin } from './guide.js';
 
 
 /** أطول عمر مقبول لتذكرة الأدمن (سيرفر التراخيص يعطي 12 ساعة). */
@@ -67,6 +73,10 @@ export async function handleAdmin(request, url, deps) {
   await assertAdmin(request, env);
   const path = url.pathname.replace(/^\/admin\/v1/, '');
   const route = `${request.method} ${path}`;
+
+  // ✨ مساعد الناصر: المفاتيح المجانية (مشفّرة)، النماذج، الحدود، والتجربة
+  const guide = await handleGuideAdmin(request, path, deps);
+  if (guide) return guide;
 
   const detail = path.match(/^\/shops\/([^/]{1,80})$/);
   if (detail && request.method === 'GET') return json(await shopDetail(store, env, url, decodeURIComponent(detail[1])));

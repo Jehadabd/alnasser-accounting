@@ -1,5 +1,6 @@
 // screens/create_invoice_screen.dart
 // screens/create_invoice_screen.dart
+import '../guide/guide_targets.dart'; // 🎯 أهداف مساعد الناصر
 import 'package:flutter/foundation.dart' show kIsWeb; // 🌐 حراسة الويب
 import 'package:flutter/material.dart';
 import '../erp/sales/invoice_returns_card.dart' show InvoiceReturnsStrip; // ↩️ ما رجع من الفاتورة
@@ -957,10 +958,11 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
     // 3) نقد / دين والمبلغ الواصل
     final payCard = card(Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+      // 🎯 أهداف «مساعد الناصر» (يؤشّر عليها فقط، لا يضغطها)
       Row(children: [
-        payBtn('نقد', Icons.attach_money, const Color(0xFF15803D)),
+        GuideTarget(id: 'ui:الدفع نقد', child: payBtn('نقد', Icons.attach_money, const Color(0xFF15803D))),
         const SizedBox(width: 6),
-        payBtn('دين', Icons.account_balance_wallet_outlined, const Color(0xFFDC2626)),
+        GuideTarget(id: 'ui:الدفع دين', child: payBtn('دين', Icons.account_balance_wallet_outlined, const Color(0xFFDC2626))),
       ]),
       const SizedBox(height: 4),
       if (!isCash && canEdit)

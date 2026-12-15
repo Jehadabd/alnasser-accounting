@@ -54,6 +54,8 @@ import '../erp/currency_service.dart' show CurrencyService;
 import '../widgets/report_kit.dart' show repMoney, repCanSeeProfit;
 import 'custom_range_report_screen.dart';
 import '../services/license_service.dart'; // 🔐 نظام التراخيص
+import '../guide/guide_sheet.dart'; // ✨ مساعد الناصر
+import '../guide/guide_targets.dart';
 import '../widgets/invoice_range_dialog.dart';
 import '../services/backup_package.dart';
 import '../services/upload_eta.dart';
@@ -862,6 +864,16 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
                           style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 13)),
                     ]),
                   ),
+                  // ✨ مساعد الناصر: يشرح البرنامج ويؤشّر على الأزرار (لكل المستخدمين)
+                  GuideTarget(
+                    id: 'ui:مساعد الناصر',
+                    child: IconButton(
+                      key: const ValueKey('openGuide'),
+                      icon: const Icon(Icons.auto_awesome_rounded, color: Colors.white),
+                      tooltip: 'مساعد الناصر (Ctrl+Shift+H)',
+                      onPressed: () => showGuide(context),
+                    ),
+                  ),
                   if (_authService.hasPermission(AppPermissions.uploadDatabase))
                     IconButton(
                       icon: const Icon(Icons.cloud_upload_rounded, color: Colors.white),
@@ -908,7 +920,11 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
             height: big ? 108 : (vertical ? 132 : 94),
             child: _HomeFadeIn(
               index: startIndex + i,
-              child: _HomeCard(
+              // 🎯 هدف المساعد: الضغط عبره = نفس ضغط البطاقة (الصلاحيات كما هي)
+              child: GuideTarget(
+                id: 'home:${items[i].dest.title}',
+                onActivate: items[i].onTap,
+                child: _HomeCard(
                 dest: items[i].dest,
                 onTap: items[i].onTap,
                 big: big,
@@ -919,6 +935,7 @@ class _MainScreenState extends State<MainScreen> with WindowListener {
                     ? (pos) => NewInvoiceMenu.show(context, pos,
                         nav: Navigator.of(context), openNormal: items[i].onTap)
                     : null,
+              ),
               ),
             ),
           ),

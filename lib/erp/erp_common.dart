@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../widgets/keyboard_nav.dart' show KeyboardFocusLook, KeyboardFocusState; // ⌨️
+import '../guide/guide_targets.dart'; // 🎯 أهداف مساعد الناصر
 import 'package:intl/intl.dart' show NumberFormat;
 
 import 'activity/activity_log.dart';
@@ -358,10 +359,20 @@ class _HubTileCardState extends State<_HubTileCard> with KeyboardFocusState {
   /// ⌨️ مرور الفأرة أو الوصول بلوحة المفاتيح ⇒ نفس الشكل
   bool get _hover => lifted;
 
+  void _open() {
+    final t = widget.tile;
+    if (t.permission != null && !requirePermission(context, t.permission!)) return;
+    t.onTap();
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = widget.tile;
-    return KeyboardFocusLook(
+    // 🎯 هدف «مساعد الناصر»: ضغطه من المساعد = نفس الضغط (فحص الصلاحية ثم الفتح)
+    return GuideTarget(
+      id: 'tile:${t.title}',
+      onActivate: _open,
+      child: KeyboardFocusLook(
       child: MouseRegion(
       onEnter: (_) => setMouseOver(true),
       onExit: (_) => setMouseOver(false),
@@ -384,10 +395,7 @@ class _HubTileCardState extends State<_HubTileCard> with KeyboardFocusState {
           child: InkWell(
             focusColor: Colors.transparent, // الشكل نفسه شكل المرور، بلا تعبئة زرقاء
             onFocusChange: setKeyboardFocus,
-            onTap: () {
-              if (t.permission != null && !requirePermission(context, t.permission!)) return;
-              t.onTap();
-            },
+            onTap: _open,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: Row(children: [
@@ -427,6 +435,7 @@ class _HubTileCardState extends State<_HubTileCard> with KeyboardFocusState {
           ),
         ),
       ),
+    ),
     ),
     );
   }
