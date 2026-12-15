@@ -1,5 +1,7 @@
-// 👑 واجهة أداة الأدمن (صاحب البرنامج): Authorization: Bearer <ADMIN_TOKEN>
-// ADMIN_TOKEN سرّ في Cloudflare (wrangler secret put ADMIN_TOKEN) ويُكتب مرة واحدة في أداة الأدمن.
+// 👑 واجهة أداة الأدمن (صاحب البرنامج). المصادقة بإحدى طريقتين:
+//   Authorization: AdminTicket <تذكرة>  — يعطيها سيرفر التراخيص عند الدخول بكلمة سر الأدمن (admin_login):
+//     موقَّعة بمفتاح التراخيص نفسه (Ed25519، المفتاح الخاص في جوجل فقط) وصالحة 12 ساعة — بلا رمز منفصل.
+//   Authorization: Bearer <ADMIN_TOKEN> — احتياطي اختياري (wrangler secret put ADMIN_TOKEN).
 //
 //   GET    /admin/v1/overview?month=YYYY-MM&rate=1300   المشتركون لكل باقة، الإيراد، المصروف لكل بند ومزوّد، الربح، جدول المحلات
 //   GET    /admin/v1/shops/<lic>?month=YYYY-MM          تفاصيل حساب: المتبقي من كل بند، التوكنات والمال لكل بند، يوماً بيوم، الربح
@@ -15,6 +17,7 @@
 //   POST   /admin/v1/telegram/setup                     يسجّل ويب هوك البوت عند تيليغرام تلقائياً
 
 import { HttpError, json, timingSafeEqual } from './util.js';
+import { verifyLicense } from './auth.js';
 import { KINDS, PLANS, baghdadDay, cleanPlan, effectiveLimits, isRemovedPlan, periodKey, planActive } from './plans.js';
 import { randomId } from './store.js';
 import { applyPlanChange, metered, usageView } from './billing.js';
@@ -23,10 +26,28 @@ import { gsSubscribe, validAppId } from './channels/gupshup.js';
 import { OWNER_SHOP, linkUrl, makeNotifier } from './channels/telegram.js';
 
 
-function assertAdmin(request, env) {
+/** أطول عمر مقبول لتذكرة الأدمن (سيرفر التراخيص يعطي 12 ساعة). */
+export const ADMIN_TICKET_MAX_MS = 24 * 3600e3;
+
+/** تذكرة أدمن صالحة؟ موقَّعة من سيرفر التراخيص، نوعها agent_admin، ولم تنتهِ. */
+export async function validAdminTicket(ticket, env, now = Date.now()) {
+  const p = await verifyLicense(ticket, env.LICENSE_PUBLIC_KEY_HEX);
+  if (!p || p.typ !== 'agent_admin') return false;
+  const iat = Number(p.iat);
+  const exp = Number(p.exp);
+  return Number.isFinite(iat) && Number.isFinite(exp) && iat <= now + 5 * 60e3 && exp > now && exp - iat <= ADMIN_TICKET_MAX_MS;
+}
+
+async function assertAdmin(request, env) {
+  const h = request.headers.get('authorization') || '';
+  const t = /^AdminTicket\s+(.+)$/i.exec(h);
+  if (t) {
+    if (await validAdminTicket(t[1].trim(), env)) return;
+    throw new HttpError(401, 'انتهت جلسة الأدمن: اخرج من أداة الأدمن وادخل من جديد', 'bad_admin');
+  }
   const want = String(env.ADMIN_TOKEN ?? '');
-  if (want.length < 24) throw new HttpError(503, 'ADMIN_TOKEN غير مضبوط على الخادم', 'admin_off');
-  const m = /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '');
+  if (want.length < 24) throw new HttpError(401, 'سجّل الدخول في أداة الأدمن بكلمة سر الأدمن', 'bad_admin');
+  const m = /^Bearer\s+(.+)$/i.exec(h);
   if (!m || !timingSafeEqual(m[1].trim(), want)) throw new HttpError(401, 'رمز الأدمن غير صحيح', 'bad_admin');
 }
 
@@ -43,7 +64,7 @@ const originOf = (env, url) => String(env.PUBLIC_ORIGIN || url.origin).replace(/
 export async function handleAdmin(request, url, deps) {
   const { store, env } = deps;
   const fetchFn = deps.fetchFn ?? fetch;
-  assertAdmin(request, env);
+  await assertAdmin(request, env);
   const path = url.pathname.replace(/^\/admin\/v1/, '');
   const route = `${request.method} ${path}`;
 

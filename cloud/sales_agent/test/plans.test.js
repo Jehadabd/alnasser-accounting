@@ -514,3 +514,41 @@ test('دفعة 90 يوماً مقدماً: تُوزَّع على ثلاث دور
   await adminCall(store, 'POST', '/shops/S1/payments', { amount: 42000, planId: 'basic15', from: start, until: start + 90 * day });
   assert.equal((await overviewOf(store)).shops.find((s) => s.id === 'S1').revenue, 14000);
 });
+
+// ───────── دخول الأدمن بتذكرة من سيرفر التراخيص (بلا ADMIN_TOKEN) ─────────
+
+test('تذكرة الأدمن: تفتح لوحة الأدمن بلا ADMIN_TOKEN، وترفض المنتهية والمزوّرة وترخيص المحل، ولا تصلح هوية محل', async () => {
+  const kit = await licenseKit();
+  const other = await licenseKit();
+  const { store } = await setup('pro35');
+  const env = { ...baseEnv, ADMIN_TOKEN: undefined, LICENSE_PUBLIC_KEY_HEX: kit.pubHex, DB: store.db };
+  const app = makeHandler({ fetchFn: fakeFetch([]) });
+  const call = (auth, path = '/admin/v1/overview') =>
+    app.fetch(new Request(`https://w.example${path}`, { headers: { authorization: auth } }), env, { waitUntil() {} });
+  const now = Date.now();
+  const good = await kit.sign({ typ: 'agent_admin', iat: now, exp: now + 12 * 3600e3 });
+  assert.equal((await call(`AdminTicket ${good}`)).status, 200);
+  const cases = {
+    منتهية: await kit.sign({ typ: 'agent_admin', iat: now - 13 * 3600e3, exp: now - 3600e3 }),
+    'طويلة العمر': await kit.sign({ typ: 'agent_admin', iat: now, exp: now + 30 * 86400e3 }),
+    'من المستقبل': await kit.sign({ typ: 'agent_admin', iat: now + 3600e3, exp: now + 5 * 3600e3 }),
+    'بمفتاح آخر': await other.sign({ typ: 'agent_admin', iat: now, exp: now + 3600e3 }),
+    'ترخيص محل': await kit.sign({ lic: 'S1', own: 1, exp: now + 86400e3 }),
+    'مقصوصة': good.slice(0, -4),
+  };
+  for (const [name, t] of Object.entries(cases)) {
+    const r = await call(`AdminTicket ${t}`);
+    assert.equal(r.status, 401, name);
+    assert.equal((await r.json()).message, 'انتهت جلسة الأدمن: اخرج من أداة الأدمن وادخل من جديد');
+  }
+  // بلا تذكرة ولا ADMIN_TOKEN على الخادم: رسالة تقول ماذا تفعل
+  const r = await call('Bearer anything-anything-anything-123');
+  assert.equal(r.status, 401);
+  assert.equal((await r.json()).message, 'سجّل الدخول في أداة الأدمن بكلمة سر الأدمن');
+  // تذكرة الأدمن لا تُقبل هويةَ محل في واجهة البرنامج
+  const shop = await app.fetch(new Request('https://w.example/api/v1/usage', { headers: { authorization: `License ${good}` } }), env, { waitUntil() {} });
+  assert.equal(shop.status, 403);
+  // ADMIN_TOKEN القديم ما زال يعمل إن وُضع
+  const legacy = await app.fetch(new Request('https://w.example/admin/v1/overview', { headers: { authorization: `Bearer ${ADMIN}` } }), { ...env, ADMIN_TOKEN: ADMIN }, { waitUntil() {} });
+  assert.equal(legacy.status, 200);
+});

@@ -49,6 +49,7 @@ export function shopLicenseExpired(shop, now = Date.now()) {
 /** هل يحق لهذا الترخيص استعمال الموظف الذكي؟ */
 export function licenseAllows(p, now = Date.now()) {
   if (!p || typeof p !== 'object') return { ok: false, why: 'ترخيص غير صالح' };
+  if (p.typ) return { ok: false, why: 'ليس ترخيص محل' }; // تذكرة أدمن (agent_admin) لا تصلح هوية محل
   if (p.app && p.app !== 'alnasser') return { ok: false, why: 'الترخيص لبرنامج آخر' };
   if (!p.lic) return { ok: false, why: 'ترخيص بلا حساب' };
   const until = Number(p.grc ?? p.exp ?? 0);
