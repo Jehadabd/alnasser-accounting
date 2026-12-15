@@ -209,6 +209,38 @@ export class Store {
     return (await q.all()).results ?? [];
   }
 
+  /** يسجّل مبلغاً مدفوعاً فعلاً ويعيد الدفعة بمعرّفها. */
+  async addPayment(shopId, { amount, planId = '', from, until, note = '', now = Date.now() }) {
+    const r = await this.db
+      .prepare('INSERT INTO payments (shop_id, amount, plan_id, from_ms, until_ms, note, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+      .bind(shopId, Math.round(amount), planId, from, until, note, now)
+      .first();
+    return { id: Number(r.id), shop_id: shopId, amount: Math.round(amount), plan_id: planId, from_ms: from, until_ms: until, note, paid_at: now };
+  }
+
+  /** الدفعات التي تمتد مدتها على [from, to) — لكل المحلات أو لمحل واحد. */
+  async paymentsBetween(from, to, shopId = null) {
+    const sql = `SELECT id, shop_id, amount, plan_id, from_ms, until_ms, note, paid_at FROM payments
+                 WHERE until_ms > ? AND from_ms < ?${shopId ? ' AND shop_id = ?' : ''} ORDER BY from_ms`;
+    const q = this.db.prepare(sql);
+    return ((await (shopId ? q.bind(from, to, shopId) : q.bind(from, to)).all()).results ?? []);
+  }
+
+  /** آخر دفعات محل (الأحدث أولاً). */
+  async listPayments(shopId, limit = 30) {
+    const r = await this.db
+      .prepare('SELECT id, shop_id, amount, plan_id, from_ms, until_ms, note, paid_at FROM payments WHERE shop_id = ? ORDER BY paid_at DESC, id DESC LIMIT ?')
+      .bind(shopId, limit)
+      .all();
+    return r.results ?? [];
+  }
+
+  /** يحذف دفعة سُجّلت خطأً (أو رُدّت للعميل). true إن وُجدت. */
+  async deletePayment(shopId, id) {
+    const r = await this.db.prepare('DELETE FROM payments WHERE shop_id = ? AND id = ?').bind(shopId, id).run();
+    return (r.meta?.changes ?? 0) > 0;
+  }
+
   /** يحذف إيراد دورات سُجّلت بعد [since] (إلغاء باقة اختيرت خطأً). */
   async undoRevenueSince(shopId, since) {
     await this.db.prepare('DELETE FROM revenue WHERE shop_id = ? AND created_at >= ?').bind(shopId, since).run();

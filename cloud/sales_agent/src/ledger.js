@@ -95,5 +95,45 @@ export async function noteRevenue(store, shopId, plan, now = Date.now()) {
   return true;
 }
 
+const DAY_MS = 86400e3;
+const MONTH_MS = 30.44 * DAY_MS;
+
+/** عدد الدورات الشهرية التي تغطيها دفعة (90 يوماً = 3، 365 = 12، فرق ترقية لأيام = 1). */
+export function paymentCycles(p) {
+  return Math.max(1, Math.round((Number(p.until_ms) - Number(p.from_ms)) / MONTH_MS));
+}
+
+/** بداية دورة 'YYYY-MM-DD' ونهايتها (بعد شهر تقويمي) بالميلي ثانية. */
+function cycleSpan(cycle) {
+  const [y, m, d] = String(cycle).split('-').map(Number);
+  const start = Date.UTC(y, m - 1, d);
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return [start, Date.UTC(y, m, Math.min(d, last))];
+}
+
+/**
+ * هل تخص الدفعة هذه الدورة؟ إذا غطّت من الدورة نصف مدة الدفعة أو 15 يوماً (الأقل):
+ * دفعة شهر تخص دورتها لا جارتها (تتداخلان أياماً قليلة)، وفرق ترقية لأيام يخص الدورة التي دُفع فيها.
+ */
+export function paymentCovers(p, cycle) {
+  const [s, e] = cycleSpan(cycle);
+  const overlap = Math.min(e, Number(p.until_ms)) - Math.max(s, Number(p.from_ms));
+  const need = Math.min(15 * DAY_MS, (Number(p.until_ms) - Number(p.from_ms)) / 2);
+  return overlap > 0 && overlap >= need;
+}
+
+/**
+ * إيراد كل دورة: المبلغ المدفوع فعلاً إن سُجّلت دفعة تغطيها (حصتها من الدفعة)، وإلا سعر الباقة الرسمي.
+ * صفوف revenue + الدفعات ← نفس الصفوف مع price (الفعلي) و listPrice و actual.
+ */
+export function priceCycles(rows, payments) {
+  return (rows ?? []).map((r) => {
+    const mine = (payments ?? []).filter((p) => p.shop_id === r.shop_id && paymentCovers(p, r.cycle));
+    if (!mine.length) return { ...r, listPrice: Number(r.price) || 0, actual: false };
+    const paid = mine.reduce((a, p) => a + Number(p.amount) / paymentCycles(p), 0);
+    return { ...r, price: Math.round(paid), listPrice: Number(r.price) || 0, actual: true };
+  });
+}
+
 /** إلغاء خلال يومين من تسجيل الدورة = تصحيح خطأ في اختيار الباقة: لا يُحسب إيراداً. */
 export const REVENUE_UNDO_MS = 2 * 86400e3;

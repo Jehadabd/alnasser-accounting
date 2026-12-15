@@ -5,6 +5,8 @@
 //   GET    /admin/v1/shops/<lic>?month=YYYY-MM          تفاصيل حساب: المتبقي من كل بند، التوكنات والمال لكل بند، يوماً بيوم، الربح
 //   GET    /admin/v1/config                             ما ضُبط من أسرار الخادم (بلا قيمها)
 //   PUT    /admin/v1/shops/<lic>/plan                   {id, start, until, at} — null/'' لإلغاء الباقة
+//   POST   /admin/v1/shops/<lic>/payments               {amount, planId, from, until, note} — مبلغ مدفوع فعلاً
+//   DELETE /admin/v1/shops/<lic>/payments/<id>          حذف دفعة سُجّلت خطأً أو رُدّت
 //   GET    /admin/v1/whatsapp/requests                  طلبات ربط واتساب
 //   POST   /admin/v1/whatsapp/connect                   {shopId, appId, token, phone?, label?}
 //   POST   /admin/v1/whatsapp/reject                    {shopId, note?}
@@ -16,7 +18,7 @@ import { HttpError, json, timingSafeEqual } from './util.js';
 import { KINDS, PLANS, baghdadDay, cleanPlan, effectiveLimits, isRemovedPlan, periodKey, planActive } from './plans.js';
 import { randomId } from './store.js';
 import { applyPlanChange, metered, usageView } from './billing.js';
-import { sumSpend } from './ledger.js';
+import { paymentCycles, priceCycles, sumSpend } from './ledger.js';
 import { gsSubscribe, validAppId } from './channels/gupshup.js';
 import { OWNER_SHOP, linkUrl, makeNotifier } from './channels/telegram.js';
 
@@ -56,6 +58,19 @@ export async function handleAdmin(request, url, deps) {
     const r = await applyPlanChange(store, shopId, { id: b?.id || null, start: b?.start, until: b?.until, at: b?.at }, { force: true });
     if (r.error) throw new HttpError(400, 'باقة غير معروفة');
     return json({ ok: true, plan: cleanPlan(r.plan) });
+  }
+
+  const payPost = path.match(/^\/shops\/([^/]{1,80})\/payments$/);
+  if (payPost && request.method === 'POST') {
+    const shopId = decodeURIComponent(payPost[1]);
+    if (!(await store.getShop(shopId))) throw new HttpError(404, 'لا يوجد محل بهذا الترخيص');
+    const p = await store.addPayment(shopId, paymentInput(await readJson(request)));
+    return json({ ok: true, payment: paymentView(p) });
+  }
+  const payDel = path.match(/^\/shops\/([^/]{1,80})\/payments\/(\d{1,12})$/);
+  if (payDel && request.method === 'DELETE') {
+    if (!(await store.deletePayment(decodeURIComponent(payDel[1]), Number(payDel[2])))) throw new HttpError(404, 'لا توجد هذه الدفعة');
+    return json({ ok: true });
   }
 
   switch (route) {
@@ -130,6 +145,44 @@ export async function handleAdmin(request, url, deps) {
 }
 
 /** بداية ونهاية شهر YYYY-MM (أيام UTC). */
+const MAX_PAYMENT_IQD = 100_000_000;
+const MAX_PAYMENT_MS = 3 * 366 * 86400e3;
+
+/** يفحص دفعة من أداة الأدمن: مبلغ صحيح موجب، ومدة صحيحة لا تتجاوز 3 سنوات. */
+function paymentInput(b) {
+  const amount = Number(b?.amount);
+  const from = Number(b?.from);
+  const until = Number(b?.until);
+  const planId = String(b?.planId ?? '');
+  if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_PAYMENT_IQD) throw new HttpError(400, 'المبلغ غير صالح');
+  if (!Number.isFinite(from) || !Number.isFinite(until) || from <= 0 || until <= from || until - from > MAX_PAYMENT_MS) {
+    throw new HttpError(400, 'مدة الدفعة غير صالحة');
+  }
+  if (planId && !PLANS[planId]) throw new HttpError(400, 'باقة غير معروفة');
+  return { amount, planId, from, until, note: String(b?.note ?? '').slice(0, 200) };
+}
+
+function paymentView(p) {
+  return {
+    id: Number(p.id),
+    amount: Number(p.amount),
+    planId: p.plan_id || null,
+    plan: PLANS[p.plan_id]?.label ?? null,
+    from: Number(p.from_ms),
+    until: Number(p.until_ms),
+    cycles: paymentCycles(p),
+    note: p.note || '',
+    paidAt: Number(p.paid_at),
+  };
+}
+
+/** دفعات قد تغطي دورات بدأت في الشهر (الدورة تمتد شهراً بعد بدايتها). */
+function paymentsForMonth(store, from, to, shopId = null) {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`) + 32 * 86400e3;
+  return store.paymentsBetween(start, end, shopId);
+}
+
 function monthRange(month) {
   const m = /^(\d{4})-(\d{2})$/.exec(month ?? '') ?? [null, ...new Date().toISOString().slice(0, 7).split('-')];
   const y = Number(m[1]);
@@ -140,6 +193,7 @@ function monthRange(month) {
 
 /**
  * لوحة صاحب البرنامج: مشتركون، إيراد، مصروف كل بند، ربح، ولكل محل استهلاكه والمتبقي وكلفته وربحه.
+ * الإيراد لكل دورة = المبلغ المدفوع فعلاً إن سُجّلت دفعة تغطيها، وإلا سعر الباقة (revenueEstimated).
  * قراءة فقط: الإيراد يُسجَّل عند تغيير الباقة (applyPlanChange) وفي الجولة اليومية لكل دورة جديدة
  * (reports.daily) — لا عند فتح اللوحة.
  */
@@ -149,7 +203,7 @@ export async function overview(store, env, url) {
   const now = Date.now();
   const shops = await store.allShops();
   const spendRows = await store.spendBetween(from, to);
-  const revenueRows = await store.revenueIn(month);
+  const revenueRows = priceCycles(await store.revenueIn(month), await paymentsForMonth(store, from, to));
   const meters = await store.meterAll(baghdadDay(now - 40 * 86400e3));
   const channels = await store.db.prepare('SELECT shop_id, platform FROM channels').all().then((r) => r.results ?? []);
 
@@ -181,6 +235,8 @@ export async function overview(store, env, url) {
       spendUsd: spend.usd,
       costIqd: spend.iqd,
       revenue,
+      // دورات بلا دفعة مسجّلة: إيرادها سعر الباقة الرسمي (تقدير) لا مبلغاً مقبوضاً
+      estimated: (revenueByShop.get(sh.id) ?? []).some((r) => !r.actual),
       profit: revenue - spend.iqd,
       margin: revenue ? Math.round(((revenue - spend.iqd) / revenue) * 100) : null,
       seenAt: sh.seenAt,
@@ -202,6 +258,7 @@ export async function overview(store, env, url) {
     spendUsd: all.usd,
     fixedIqd,
     revenue,
+    revenueEstimated: revenueRows.filter((r) => !r.actual).reduce((a, r) => a + (Number(r.price) || 0), 0),
     cost,
     profit: revenue - cost,
     margin: revenue ? Math.round(((revenue - cost) / revenue) * 100) : null,
@@ -221,7 +278,7 @@ export async function shopDetail(store, env, url, shopId) {
   const spend = sumSpend(rows, rate);
   const days = new Map();
   for (const r of rows) days.set(r.day, (days.get(r.day) ?? 0) + (Number(r.usd) || 0));
-  const revenueRows = await store.revenueIn(month, shopId);
+  const revenueRows = priceCycles(await store.revenueIn(month, shopId), await paymentsForMonth(store, from, to, shopId));
   const revenue = revenueRows.reduce((a, r) => a + (Number(r.price) || 0), 0);
   return {
     month,
@@ -236,7 +293,13 @@ export async function shopDetail(store, env, url, shopId) {
     spendUsd: spend.usd,
     daily: [...days.entries()].map(([day, usd]) => ({ day, usd: Math.round(usd * 1e4) / 1e4, iqd: Math.round(usd * rate) })),
     revenue,
-    cycles: revenueRows.map((r) => ({ cycle: r.cycle, plan: PLANS[r.plan_id]?.label ?? r.plan_id, price: r.price })),
+    revenueEstimated: revenueRows.filter((r) => !r.actual).reduce((a, r) => a + (Number(r.price) || 0), 0),
+    cycles: revenueRows.map((r) => ({ cycle: r.cycle, plan: PLANS[r.plan_id]?.label ?? r.plan_id, price: r.price, listPrice: r.listPrice, actual: r.actual })),
+    payments: (await store.listPayments(shopId)).map(paymentView),
+    plan: (() => {
+      const p = cleanPlan(shop.plan);
+      return p ? { id: p.id, label: PLANS[p.id].label, price: PLANS[p.id].price, start: p.start || null, until: p.until || null } : null;
+    })(),
     cost: spend.iqd,
     profit: revenue - spend.iqd,
     margin: revenue ? Math.round(((revenue - spend.iqd) / revenue) * 100) : null,

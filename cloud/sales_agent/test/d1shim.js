@@ -7,7 +7,7 @@ class Stmt {
   bind(...a) { const s = new Stmt(this.db, this.sql); s.args = a.map((v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : v)); return s; }
   async first() { return this.db.prepare(this.sql).get(...this.args) ?? null; }
   async all() { return { results: this.db.prepare(this.sql).all(...this.args).map((r) => ({ ...r })) }; }
-  async run() { this.db.prepare(this.sql).run(...this.args); return { success: true }; }
+  async run() { const r = this.db.prepare(this.sql).run(...this.args); return { success: true, meta: { changes: Number(r.changes ?? 0), last_row_id: Number(r.lastInsertRowid ?? 0) } }; }
   _exec() { const st = this.db.prepare(this.sql); return /^\s*(select|insert.*returning|update.*returning)/is.test(this.sql) ? st.all(...this.args) : st.run(...this.args); }
 }
 

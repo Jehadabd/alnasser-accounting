@@ -5,7 +5,7 @@ import { handleInbound } from '../src/pipeline.js';
 import { makeHandler } from '../src/index.js';
 import { PLANS, UNIT_COST_IQD, cycleStart, effectiveLimits, llmCostUsd, cleanPlan } from '../src/plans.js';
 import { notePlanFromLicense, usageView } from '../src/billing.js';
-import { noteRevenue } from '../src/ledger.js';
+import { noteRevenue, paymentCovers, paymentCycles, priceCycles } from '../src/ledger.js';
 import { ENC_KEY, fakeFetch, freshStore, licenseKit } from './helpers.js';
 
 const ADMIN = 'x'.repeat(32);
@@ -430,4 +430,87 @@ test('اللوحة قراءة فقط: فتحها لا يكتب شيئاً في �
   const app = makeHandler({ fetchFn: fakeFetch([]) });
   await app.fetch(new Request('https://w.example/admin/v1/shops/S1', { headers: { authorization: `Bearer ${ADMIN}` } }), { ...baseEnv, DB: store.db }, { waitUntil() {} });
   assert.deepEqual(writes, []);
+});
+
+// ───────── المبلغ المدفوع فعلاً ─────────
+
+const adminCall = (store, method, path, body) =>
+  makeHandler().fetch(
+    new Request(`https://w.example/admin/v1${path}`, { method, headers: { authorization: `Bearer ${ADMIN}` }, body: body ? JSON.stringify(body) : undefined }),
+    { ...baseEnv, DB: store.db },
+    { waitUntil() {} },
+  );
+
+test('الدفعة تخص دوراتها فقط: شهر لدورته، 90 يوماً لثلاث دورات، فرق ترقية لأيام لدورته الجارية', () => {
+  const at = (s) => Date.parse(`${s}T00:00:00Z`);
+  const month = { from_ms: at('2026-12-05'), until_ms: at('2027-01-04') + 20 * 3600e3 };
+  assert.equal(paymentCycles(month), 1);
+  assert.ok(paymentCovers(month, '2026-12-05'));
+  assert.ok(!paymentCovers(month, '2027-01-05'), 'لا تخص الدورة التالية رغم تداخل يوم');
+  assert.ok(!paymentCovers(month, '2026-11-05'));
+  const q = { from_ms: at('2026-12-05'), until_ms: at('2026-12-05') + 90 * day };
+  assert.equal(paymentCycles(q), 3);
+  assert.deepEqual(['2026-12-05', '2027-01-05', '2027-02-05', '2027-03-05'].map((c) => paymentCovers(q, c)), [true, true, true, false]);
+  assert.equal(paymentCycles({ from_ms: 0, until_ms: 365 * day }), 12);
+  const diff = { from_ms: at('2026-12-25'), until_ms: at('2027-01-04') };
+  assert.equal(paymentCycles(diff), 1);
+  assert.ok(paymentCovers(diff, '2026-12-05') && !paymentCovers(diff, '2027-01-05'));
+  // دفعتان على دورة واحدة (اشتراك + فرق ترقية) تُجمعان، ودورة بلا دفعة بسعرها الرسمي
+  const rows = [{ shop_id: 'S1', cycle: '2026-12-05', plan_id: 'vip50', price: 50000 }, { shop_id: 'S2', cycle: '2026-12-05', plan_id: 'pro35', price: 35000 }];
+  const priced = priceCycles(rows, [{ shop_id: 'S1', amount: 12000, ...month }, { shop_id: 'S1', amount: 5000, ...diff }]);
+  assert.deepEqual(priced.map((r) => [r.price, r.listPrice, r.actual]), [[17000, 50000, true], [35000, 35000, false]]);
+});
+
+test('المبلغ المدفوع فعلاً: يحل محل سعر الباقة في الإيراد والربح، والحذف يعيد السعر الرسمي، والمدخلات تُفحص', async () => {
+  const { store } = await setup(null);
+  const start = Date.now();
+  const until = start + 30 * day;
+  await adminPut(store, 'S1', { id: 'pro35', start, until, at: 1000 });
+  await store.addSpend('S1', 'deepinfra.chat', { units: 1000, units2: 100, usd: 1 }); // 1300 د.ع
+  let o = await overviewOf(store);
+  let row = o.shops.find((s) => s.id === 'S1');
+  assert.equal(row.revenue, 35000);
+  assert.equal(row.estimated, true, 'بلا دفعة: الإيراد تقدير بسعر الباقة');
+  assert.equal(o.revenueEstimated, 35000);
+  // خصم: دفع 30000 فقط
+  const r = await adminCall(store, 'POST', '/shops/S1/payments', { amount: 30000, planId: 'pro35', from: start, until, note: 'خصم' });
+  assert.equal(r.status, 200);
+  const pay = (await r.json()).payment;
+  assert.equal(pay.amount, 30000);
+  assert.equal(pay.cycles, 1);
+  o = await overviewOf(store);
+  row = o.shops.find((s) => s.id === 'S1');
+  assert.equal(row.revenue, 30000);
+  assert.equal(row.estimated, false);
+  assert.equal(row.profit, 30000 - 1300);
+  assert.equal(o.revenue, 30000);
+  assert.equal(o.revenueEstimated, 0);
+  const d = await (await adminCall(store, 'GET', '/shops/S1')).json();
+  assert.equal(d.revenue, 30000);
+  assert.deepEqual(d.cycles.map((c) => [c.price, c.listPrice, c.actual]), [[30000, 35000, true]]);
+  assert.deepEqual(d.payments.map((p) => [p.id, p.amount, p.plan, p.note]), [[pay.id, 30000, PLANS.pro35.label, 'خصم']]);
+  assert.equal(d.plan.id, 'pro35');
+  // حذف الدفعة (سُجّلت خطأً): يعود سعر الباقة
+  assert.equal((await adminCall(store, 'DELETE', `/shops/S1/payments/${pay.id}`)).status, 200);
+  assert.equal((await adminCall(store, 'DELETE', `/shops/S1/payments/${pay.id}`)).status, 404);
+  assert.equal((await overviewOf(store)).shops.find((s) => s.id === 'S1').revenue, 35000);
+  // مدخلات خاطئة تُرفض ولا تُسجَّل
+  for (const bad of [
+    { amount: 0, from: start, until },
+    { amount: -5, from: start, until },
+    { amount: 1.5, from: start, until },
+    { amount: 1000, from: until, until: start },
+    { amount: 1000, from: start, until: start + 4 * 366 * day },
+    { amount: 1000, planId: 'gold', from: start, until },
+  ]) assert.equal((await adminCall(store, 'POST', '/shops/S1/payments', bad)).status, 400, JSON.stringify(bad));
+  assert.equal((await adminCall(store, 'POST', '/shops/NOPE/payments', { amount: 1000, from: start, until })).status, 404);
+  assert.equal((await store.listPayments('S1')).length, 0);
+});
+
+test('دفعة 90 يوماً مقدماً: تُوزَّع على ثلاث دورات، فلا يتضخم ربح الشهر الأول', async () => {
+  const { store } = await setup(null);
+  const start = Date.now();
+  await adminPut(store, 'S1', { id: 'basic15', start, until: start + 90 * day, at: 1000 });
+  await adminCall(store, 'POST', '/shops/S1/payments', { amount: 42000, planId: 'basic15', from: start, until: start + 90 * day });
+  assert.equal((await overviewOf(store)).shops.find((s) => s.id === 'S1').revenue, 14000);
 });
