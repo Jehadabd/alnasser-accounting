@@ -9,7 +9,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -39,6 +39,7 @@ import 'sales_agent_store.dart';
 part 'sales_inbox_screen.dart';
 part 'sales_learning_tab.dart';
 part 'sales_notes_tab.dart';
+part 'sales_plan_tab.dart';
 
 const _fbBlue = Color(0xFF1877F2);
 
@@ -68,13 +69,14 @@ class _SalesAgentScreenState extends State<SalesAgentScreen> {
         ],
         tabs: const [
           _TabLabel(Icons.hub_rounded, 'ربط الصفحات'),
+          _TabLabel(Icons.workspace_premium_outlined, 'الباقة'),
           _TabLabel(Icons.storefront_rounded, 'المحل'),
           _TabLabel(Icons.inventory_2_outlined, 'المواد'),
           _TabLabel(Icons.psychology_alt_outlined, 'التعلّم'),
           _TabLabel(Icons.description_outlined, 'الأوصاف'),
           _TabLabel(Icons.chat_bubble_outline_rounded, 'تجربة'),
         ],
-        views: const [_ChannelsTab(), _SetupTab(), _LinksTab(), _LearningTab(), _NotesTab(), _TestTab()],
+        views: const [_ChannelsTab(), _PlanTab(), _SetupTab(), _LinksTab(), _LearningTab(), _NotesTab(), _TestTab()],
       );
 }
 
@@ -472,8 +474,10 @@ class _SetupTabState extends State<_SetupTab> with AutomaticKeepAliveClientMixin
         icon: Icons.storefront_rounded,
         hint: 'الأسعار والتوفر تُقرأ من المواد مباشرة؛ هنا ما لا يوجد في المواد.',
       ),
+      // الأسهل: بوت البرنامج بضغطة (يظهر فقط إن فعّله صاحب البرنامج على الخادم)
+      const _TelegramEasyCard(),
       _section(
-        'تنبيهات تيليجرام',
+        'تنبيهات تيليجرام (بوتك الخاص)',
         [
           TextField(controller: _tgToken, textDirection: TextDirection.ltr, obscureText: true, decoration: _dec('Bot Token (اتركه فارغاً لعدم التغيير)')),
           const SizedBox(height: 10),
@@ -772,6 +776,8 @@ class _ChannelsTabState extends State<_ChannelsTab> with AutomaticKeepAliveClien
         _easyCard(linked),
         if (_channels.isNotEmpty)
           _section('القنوات المربوطة (${_channels.length})', [for (final ch in _channels) _channelRow(ch)], icon: Icons.hub_rounded, color: kSetGreen),
+        // واتساب بطلب واحد (عبر صاحب البرنامج) — الطريقة اليدوية تبقى أدناه لمن عنده WhatsApp Cloud API
+        const _WhatsAppEasyCard(),
         SetCard(
           title: 'واتساب وطرق أخرى',
           icon: Icons.more_horiz_rounded,
@@ -779,8 +785,8 @@ class _ChannelsTabState extends State<_ChannelsTab> with AutomaticKeepAliveClien
           child: SetActionRow(
             icon: Icons.chat_rounded,
             color: const Color(0xFF16A34A),
-            title: 'ربط واتساب، أو ربط يدوي',
-            subtitle: 'واتساب لا يدخل في زر فيسبوك: يحتاج رقم WhatsApp Business وتوكن. وفيه أيضاً ربط فيسبوك يدوياً بتطبيق ميتا خاص بالمحل',
+            title: 'ربط يدوي (للمتقدمين)',
+            subtitle: 'واتساب Cloud API بتوكن من ميتا، أو ربط فيسبوك يدوياً بتطبيق ميتا خاص بالمحل',
             onTap: () => _open(const _ManualLinkScreen()),
           ),
         ),

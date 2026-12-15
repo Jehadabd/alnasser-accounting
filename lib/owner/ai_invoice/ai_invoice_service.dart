@@ -24,6 +24,9 @@ import '../../services/ai_models/ai_vision_client.dart' show AiBlob;
 import '../../services/sync_perks.dart';
 import 'ai_alias_store.dart';
 import 'ai_invoice_engine.dart';
+import 'ai_server_invoice.dart';
+import '../../sales_agent/sales_agent_client.dart' show SalesAgentException;
+import '../../services/ai_models/ai_models_config.dart' show AiModelsStore;
 
 /// مصدر المطابقة — يظهر للمستخدم كشارة
 enum AiMatchSource { learned, exact, ai, local, manual, none }
@@ -209,17 +212,31 @@ class AiInvoiceService {
     /// 🖼️ صور إضافية لفاتورة من عدة صفحات (مع الصورة الأولى [bytes]) — تُقرأ فاتورةً واحدة
     List<AiBlob> moreImages = const [],
   }) async {
-    if (!SyncPerks.enabled) {
-      throw AiInvoiceException('هذه الميزة متاحة لحساب المالك واشتراك المزامنة');
-    }
     final size = bytes.length + moreImages.fold<int>(0, (s, b) => s + b.bytes.length);
     if (size > 18 * 1024 * 1024) {
       throw AiInvoiceException('الملفات أكبر من 18 ميغابايت — صغّر الصور أو قسّم الـ PDF');
     }
+    // تُجهَّز المواد والأسماء أولاً: فشل هنا لا يأخذ فاتورة من رصيد الباقة
     final live = products.where((p) => p.id != null && !p.isDeleted).toList();
     final aliases = await AiAliasStore.forSupplier(supplierId);
+    // 💳 باقة مدفوعة: الفاتورة تُقرأ بذكاء الباقة عبر الخادم وتُحسب من رصيدها
+    AiServerSession? server;
     try {
-      return await AiInvoiceEngine.run(
+      server = await AiServerInvoice.start();
+    } on SalesAgentException catch (e) {
+      // انتهى رصيد الفواتير أو تعذّر الخادم: مفاتيح المحل إن وُجدت، وإلا رسالة واضحة
+      if ((await AiModelsStore.visionChain()).isEmpty) throw AiInvoiceException(e.message);
+      onStatus?.call(e.status == 429 ? 'انتهى رصيد فواتير الباقة — يقرأ بمفاتيحك' : 'ذكاء الباقة غير متاح الآن — يقرأ بمفاتيحك');
+    }
+    if (!SyncPerks.enabled && server == null) {
+      throw AiInvoiceException('هذه الميزة متاحة لحساب المالك واشتراك المزامنة');
+    }
+    try {
+      final s = server;
+      Future<AiInvoiceResult> go() => AiInvoiceEngine.run(
+        chainOverride: s?.chain,
+        keysOverride: s?.keys,
+        complete: s?.complete,
         bytes: bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
         mimeType: mimeType,
         products: live,
@@ -230,6 +247,13 @@ class AiInvoiceService {
         moreImages: moreImages,
         exactAliases: (names) => AiAliasStore.exactFor(supplierId, names),
       );
+      if (s == null) return await go();
+      onStatus?.call('يقرأ بذكاء الباقة (فاتورة ${s.used} من ${s.limit})…');
+      try {
+        return await go();
+      } finally {
+        s.close();
+      }
     } on AiInvoiceException {
       rethrow;
     } catch (e) {

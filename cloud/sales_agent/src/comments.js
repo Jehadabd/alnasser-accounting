@@ -11,7 +11,7 @@
 
 import { makeGraph } from './channels/connect.js';
 import { makeNotifier } from './channels/telegram.js';
-import { makeLlm } from './agent/llm.js';
+import { channelOverPlan, planStopped, shopLlm, takeQuota } from './billing.js';
 import { fmt, productView, stockOf } from './agent/tools.js';
 import { linkKey } from './links.js';
 import { shopLicenseExpired } from './auth.js';
@@ -258,6 +258,8 @@ export async function handleComment(ev, deps) {
   const shop = await store.getShop(channel.shopId);
   const settings = shop?.settings ?? {};
   if (shopLicenseExpired(shop)) return { status: 'license_expired' };
+  if (planStopped(shop)) return { status: 'plan_expired' };
+  if (await channelOverPlan(store, shop, channel.platform, channel.externalId)) return { status: 'plan_channel_limit' };
   const mode = COMMENT_MODES.includes(settings.comments) ? settings.comments : 'off';
   if (mode === 'off') return { status: 'comments_off' };
   if (settings.paused) return { status: 'paused' };
@@ -272,7 +274,7 @@ export async function handleComment(ev, deps) {
   if (!(await store.insertComment({ ...base, status: 'new' }))) return { status: 'duplicate' };
 
   const secrets = await store.shopSecrets(shop);
-  const notify = makeNotifier(secrets, fetchFn);
+  const notify = makeNotifier(secrets, fetchFn, env);
   const pending = async (draft, note) => {
     await store.moveComment(channel.shopId, ev.platform, ev.commentId, 'new', { status: 'pending', public: draft?.public, private: draft?.private, note });
     await notify(`💬 تعليق جديد على ${ev.platform === 'instagram' ? 'إنستغرام' : 'فيسبوك'} من ${base.fromName ?? 'زبون'}: «${clip(ev.text, 200)}»\nراجعه ووافق عليه من البرنامج ← القنوات ← التعليقات`);
@@ -280,8 +282,11 @@ export async function handleComment(ev, deps) {
   };
 
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
-  const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
+  const llm = shopLlm({ store, env, shop, secrets, fetchFn, item: 'comment' });
   let draft = null;
+  // الرد على التعليقات يُحسب من رسائل فيسبوك/إنستغرام اليومية في الباقة
+  const q = llm.available ? await takeQuota({ store, shop, kind: 'fbig', notify }) : { ok: false };
+  if (!q.ok && llm.available) return pending(null, 'بلغ المحل حد الرسائل اليومي في باقته: اكتب الرد بنفسك');
   if (llm.available && (await store.takeLlmQuota(channel.shopId, cap))) {
     try {
       const r = await llm.chat({

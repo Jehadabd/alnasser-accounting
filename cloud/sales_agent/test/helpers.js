@@ -27,7 +27,12 @@ export function fakeFetch(routes) {
   const calls = [];
   const fn = async (url, init = {}) => {
     const u = String(url);
-    const body = init.body ? JSON.parse(init.body) : undefined;
+    let body;
+    try {
+      body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+    } catch {
+      body = init.body; // نموذج (FormData) أو نص عادي
+    }
     calls.push({ url: u, method: init.method ?? 'GET', body, headers: init.headers ?? {} });
     for (const [match, handler] of routes) {
       if (typeof match === 'string' ? u.includes(match) : match.test(u)) {

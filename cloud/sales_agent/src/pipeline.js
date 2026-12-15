@@ -3,10 +3,11 @@
 import { KEEP, compactMemory, lastTurn, reply } from './agent/agent.js';
 import { quickAnswer } from './agent/quick.js';
 import { matchScreenshot, shotReply } from './agent/screenshot.js';
-import { makeLlm } from './agent/llm.js';
 import { makeGraph } from './channels/connect.js';
-import { fetchImage, fetchMedia, sendText, sendTyping } from './channels/meta.js';
+import { fetchImage, fetchMedia, sendAudio, sendText, sendTyping } from './channels/meta.js';
 import { VOICE_TAG, transcribe } from './agent/voice.js';
+import { elevenTts, whisper } from './agent/speech.js';
+import { channelOverPlan, giveBack, kindOf, metered, planOf, planStopped, platformKey, recordWa, shopLlm, takeQuota } from './billing.js';
 import { makeNotifier } from './channels/telegram.js';
 import { extractUrls, resolveLink } from './links.js';
 import { pfbid, postCaption, productByCaption, productsInCaption } from './captions.js';
@@ -66,7 +67,13 @@ export async function handleInbound(ev, deps) {
   if (!(await store.claimMessage(`${ev.platform}:${ev.mid}`))) return { status: 'duplicate' };
 
   // اشتراك المحل انتهى: لا رد ولا استدعاء للنموذج ولا تخزين للرسالة
-  if (shopLicenseExpired(await store.getShop(channel.shopId))) return { status: 'license_expired' };
+  const shop0 = await store.getShop(channel.shopId);
+  if (shopLicenseExpired(shop0)) return { status: 'license_expired' };
+  // باقة الموظف الذكي انتهت: يتوقف فقط، والإعدادات تبقى كما هي
+  if (planStopped(shop0)) return { status: 'plan_expired' };
+  // بعد تخفيض الباقة: الصفحات/الأرقام الزائدة عن حدها لا يرد عليها الموظف (تبقى مربوطة)
+  if (await channelOverPlan(store, shop0, channel.platform, channel.externalId)) return { status: 'plan_channel_limit' };
+  if (ev.platform === 'whatsapp') await recordWa(store, env, channel, { inbound: 1 });
 
   // ريلز أو منشور شاركه الزبون من التطبيق: نسأل Graph عن رابطه الدائم ليطابق الروابط المحفوظة
   const shared = await permalinks(ev.mediaIds, { token: channel.token, graph, fetchFn });
@@ -97,7 +104,7 @@ export async function handleInbound(ev, deps) {
   }
 
   const secrets = await store.shopSecrets(shop);
-  const notify = makeNotifier(secrets, fetchFn);
+  const notify = makeNotifier(secrets, fetchFn, env);
   // channelFor يعيد externalId، وsendText ينتظر channelId (كان رابط واتساب يخرج /undefined/messages)
   const to = { ...channel, channelId: channel.externalId };
   // «يكتب...» فوراً للرسالة النصية، فيعرف الزبون أن رسالته وصلت أثناء الانتظار والتفكير (لا ننتظره هنا).
@@ -108,7 +115,7 @@ export async function handleInbound(ev, deps) {
   // بصمة صوتية: تُحوَّل إلى نص قبل الانتظار، فيراها النموذج في السجل كأنها مكتوبة
   let text = ev.text;
   if (voice) {
-    const heard = await hearVoice({ store, env, conv, settings, secrets, ref: voice, token: channel.token, graph, fetchFn });
+    const heard = await hearVoice({ store, env, conv, settings, secrets, shop, channel, notify, ref: voice, token: channel.token, graph, fetchFn });
     if (!heard.text) {
       await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'voice_failed', detail: heard.error });
       return { status: await handToHuman({ store, conv, settings, notify, why: `بصمة صوتية لم أستطع سماعها (${heard.error})`, icon: '🎤', kind: 'بصمة صوتية', status: 'voice_human' }) };
@@ -133,9 +140,10 @@ export async function handleInbound(ev, deps) {
 
   // صورة بلا رابط: لقطة من منشور للمحل نعرّفها، وغيرها تنتظر رد إنسان (قرار صاحب المحل)
   if (ev.images?.length && !urls.length) {
-    const photo = await answerPhoto({ store, env, conv, settings, secrets, notify, fetchFn, ref: ev.images[0], token: channel.token, graph });
+    const photo = await answerPhoto({ store, env, conv, settings, secrets, shop, channel, notify, fetchFn, ref: ev.images[0], token: channel.token, graph });
     if (!photo.text) return { status: photo.status };
     const ok = await sendText(to, ev.userId, photo.text, { graph, fetchFn });
+    if (ok && ev.platform === 'whatsapp') await recordWa(store, env, channel, { outbound: 1 });
     if (ok) await store.addMessage(convId, 'assistant', photo.text);
     else await logError(store, { shopId: channel.shopId, platform: ev.platform, kind: 'send_failed', detail: 'رد صورة' });
     return { status: ok ? photo.status : 'send_failed', text: photo.text };
@@ -145,12 +153,14 @@ export async function handleInbound(ev, deps) {
     deps.startedAt && deps.enqueue
       ? () => {
           const now = Date.now();
-          const item = { convId, messageId, platform: ev.platform, channelId: ev.channelId, userId: ev.userId, mid: ev.mid, text, urls };
+          const item = { convId, messageId, platform: ev.platform, channelId: ev.channelId, userId: ev.userId, mid: ev.mid, text, urls, voice: !!voice, origin: deps.origin };
           return deps.enqueue(channel.shopId, { ...item, attempt: 0, firstAt: now, due: now + RETRY_AT[0] });
         }
       : null;
   return answerAndSend({
-    store, env, conv, settings, secrets, notify, fetchFn, graph, to, typeNow, text, urls, queue,
+    store, env, conv, settings, secrets, shop, notify, fetchFn, graph, to, typeNow, text, urls, queue,
+    voiceIn: !!voice,
+    origin: deps.origin,
     userId: ev.userId,
     token: channel.token,
     until: deps.startedAt ? deps.startedAt + LIVE_BUDGET_MS : undefined,
@@ -162,7 +172,7 @@ export async function handleInbound(ev, deps) {
  * queue: يحفظ الرسالة للإعادة إن فشلت كل النماذج فشلاً عابراً؛ final: آخر محاولة (بعدها لموظف).
  * stillCurrent: قبل الإرسال، هل ما زالت هذه آخر رسالة للزبون؟ (الإعادة المتأخرة لا ترد على رسالة قديمة)
  */
-async function answerAndSend({ store, env, conv, settings, secrets, notify, fetchFn, graph, to, typeNow, text, urls, queue, userId, token, until, final = false, skipQuota = false, stillCurrent }) {
+async function answerAndSend({ store, env, conv, settings, secrets, shop, notify, fetchFn, graph, to, typeNow, text, urls, queue, userId, token, until, final = false, skipQuota = false, stillCurrent, voiceIn = false, origin }) {
   // النموذج قد يبحث بنفسه عدة جولات: نجدد «يكتب...» كل 8 ثوانٍ على الأقل (يختفي عند الزبون بعد نحو 20 ثانية)
   let typedAt = Date.now();
   const onRound = () => {
@@ -170,7 +180,7 @@ async function answerAndSend({ store, env, conv, settings, secrets, notify, fetc
     typedAt = Date.now();
     return typeNow().catch(() => false);
   };
-  let out = await think({ store, env, conv, settings, secrets, notify, fetchFn, urls, text, token, graph, onRound, until, queue: !!queue, final, skipQuota });
+  let out = await think({ store, env, conv, settings, secrets, shop, notify, fetchFn, urls, text, token, graph, onRound, until, queue: !!queue, final, skipQuota });
   if (out.status === 'queued') {
     try {
       return { status: 'queued', next: await queue() };
@@ -179,14 +189,20 @@ async function answerAndSend({ store, env, conv, settings, secrets, notify, fetc
     }
   }
   if (stillCurrent && !(await stillCurrent())) return { status: 'superseded' };
-  // رد طويل (قائمة كل الأنواع) يُرسل على رسائل متتالية بدل أن يقطعه ماسنجر
-  const parts = splitMessage(out.text);
+  // VIP: الزبون أرسل بصمة → الرد ببصمة بصوت بشري ما دام في الباقة رصيد (وإلا نص كالمعتاد)
+  const spoken = voiceIn && out.status !== 'fallback' && out.status !== 'limit'
+    ? await speakReply({ store, env, shop, notify, to, userId, text: out.text, origin, graph, fetchFn })
+    : false;
+  // رد طويل (قائمة كل الأنواع) يُرسل على رسائل متتالية بدل أن يقطعه ماسنجر.
+  // بعد البصمة يُرسل النص فقط إن كان فيه رابط (الرابط لا يُنطق).
+  const parts = spoken ? (/https?:\/\//.test(out.text) ? splitMessage(out.text) : []) : splitMessage(out.text);
   let delivered = 0;
   for (const part of parts) {
     if (!(await sendText(to, userId, part, { graph, fetchFn }))) break;
     delivered++;
   }
-  const sent = delivered > 0;
+  if (to.platform === 'whatsapp') await recordWa(store, env, to, { outbound: delivered + (spoken ? 1 : 0) });
+  const sent = delivered > 0 || spoken;
   if (sent && delivered < parts.length) {
     await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'send_failed', detail: `وصل ${delivered} من ${parts.length} أجزاء الرد` });
   }
@@ -202,16 +218,22 @@ async function answerAndSend({ store, env, conv, settings, secrets, notify, fetc
  * وإلا لا نرد ونحوّل المحادثة لإنسان بصمت (مع تنبيه للمحل).
  * @returns {Promise<{status: string, text?: string}>}
  */
-export async function answerPhoto({ store, env, conv, settings, secrets, notify, fetchFn = fetch, ref, token, graph }) {
+export async function answerPhoto({ store, env, conv, settings, secrets, shop, channel, notify, fetchFn = fetch, ref, token, graph }) {
   const toHuman = async (why, broken = false) => {
     if (broken) await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'photo_failed', detail: why });
     return { status: await handToHuman({ store, conv, settings, notify, why, icon: '📷', kind: 'صورة', status: 'photo_human' }) };
   };
-  const llm = makeLlm(secrets?.ai ?? {}, fetchFn);
+  shop ??= await store.getShop(conv.shop_id);
+  const llm = shopLlm({ store, env, shop, secrets, fetchFn, use: 'vision', item: 'photo' });
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
   if (!llm.available || !(await store.takeLlmQuota(conv.shop_id, cap))) return toHuman('الموظف الذكي متوقف الآن');
-  const image = await fetchImage(ref, { token, graph, fetchFn });
-  if (!image) return toHuman('تعذّر فتح الصورة', true);
+  const q = llm.paid ? await takeQuota({ store, shop, kind: 'image', notify }) : { ok: true };
+  if (!q.ok) return toHuman('انتهى رصيد فهم الصور في الباقة');
+  const image = await fetchImage(ref, { token, graph, fetchFn, channel });
+  if (!image) {
+    await giveBack({ store, shop, kind: 'image', period: q.period });
+    return toHuman('تعذّر فتح الصورة', true);
+  }
   let found;
   try {
     found = await matchScreenshot({ store, llm, shopId: conv.shop_id, image });
@@ -227,14 +249,56 @@ export async function answerPhoto({ store, env, conv, settings, secrets, notify,
 
 const MEDIA_LABEL = { video: '[مقطع فيديو]', file: '[ملف]', audio: '[بصمة صوتية]' };
 
-/** يحمّل البصمة ويحوّلها إلى نص. {text} أو {error}. يستهلك من الحد اليومي مرة واحدة. */
-export async function hearVoice({ store, env, conv, settings, secrets, ref, token, graph, fetchFn = fetch }) {
+/**
+ * يحمّل البصمة ويحوّلها إلى نص. {text} أو {error}.
+ * باقة مدفوعة: Whisper على DeepInfra ويُعدّ من رصيد البصمات. غير ذلك: Gemini بمفتاح المحل ومن الحد اليومي.
+ */
+export async function hearVoice({ store, env, conv, settings, secrets, shop, channel, notify, ref, token, graph, fetchFn = fetch }) {
+  shop ??= await store.getShop(conv.shop_id);
+  const plan = planOf(shop);
+  const key = platformKey(env);
+  if (plan && metered(plan, 'voice_in') && key) {
+    const q = await takeQuota({ store, shop, kind: 'voice_in', notify });
+    if (!q.ok) return { error: 'انتهى رصيد سماع البصمات في الباقة' };
+    const audio = await fetchMedia(ref, { token, graph, fetchFn, channel });
+    if (!audio) {
+      await giveBack({ store, shop, kind: 'voice_in', period: q.period });
+      return { error: 'تعذّر تحميل الملف أو حجمه كبير' };
+    }
+    const r = await whisper(audio, { key, model: env.WHISPER_MODEL, fetchFn, url: ref.url });
+    if (r.seconds) await store.addSpend(shop.id, 'whisper', { units: r.seconds, usd: r.usd });
+    return r;
+  }
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
   if (!(secrets?.ai?.keys ?? []).some((k) => k.provider === 'gemini' && k.key)) return { error: 'لا يوجد مفتاح Gemini' };
   if (!(await store.takeLlmQuota(conv.shop_id, cap))) return { error: 'تجاوز الحد اليومي' };
-  const audio = await fetchMedia(ref, { token, graph, fetchFn });
+  const audio = await fetchMedia(ref, { token, graph, fetchFn, channel });
   if (!audio) return { error: 'تعذّر تحميل الملف أو حجمه كبير' };
   return transcribe(audio, secrets.ai, { fetchFn, url: ref.url });
+}
+
+/**
+ * الرد ببصمة (ElevenLabs) إن كانت في الباقة وبقي رصيد. true = أُرسلت البصمة.
+ * الملف يُحفظ ساعة في media_tmp ويُرسل رابطه (/media/<id>.mp3) للمنصة.
+ */
+export async function speakReply({ store, env, shop, notify, to, userId, text, origin, graph, fetchFn = fetch }) {
+  const plan = planOf(shop);
+  if (!plan || !metered(plan, 'voice_out') || !env?.ELEVENLABS_API_KEY || !text) return false;
+  const base = String(env.PUBLIC_ORIGIN || origin || '').replace(/\/+$/, '');
+  if (!base) return false;
+  const q = await takeQuota({ store, shop, kind: 'voice_out', notify });
+  if (!q.ok) return false;
+  const tts = await elevenTts(text, env, { fetchFn });
+  if (!tts.b64) {
+    await giveBack({ store, shop, kind: 'voice_out', period: q.period });
+    await logError(store, { shopId: shop.id, platform: to.platform, kind: 'voice_failed', detail: `الرد الصوتي: ${tts.error}` });
+    return false;
+  }
+  await store.addSpend(shop.id, 'elevenlabs', { units: tts.chars, usd: tts.usd });
+  const id = await store.putMedia(tts.type, tts.b64);
+  const ok = await sendAudio(to, userId, `${base}/media/${id}.mp3`, { graph, fetchFn });
+  if (!ok) await logError(store, { shopId: shop.id, platform: to.platform, kind: 'send_failed', detail: 'بصمة الرد' });
+  return ok;
 }
 
 /** يحوّل المحادثة لإنسان مدة handoffHours وينبّه المحل. */
@@ -259,7 +323,7 @@ export async function permalinks(ids, { token, graph, fetchFn = fetch }) {
 }
 
 /** قلب الرد (مشترك بين القنوات وتجربة المحادثة من البرنامج). */
-export async function think({ store, env, conv, settings, secrets, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph, onRound, until, queue = false, final = false, skipQuota = false }) {
+export async function think({ store, env, conv, settings, secrets, shop, notify, fetchFn = fetch, urls = [], text = '', imageRefs = [], token, graph, onRound, until, queue = false, final = false, skipQuota = false }) {
   // سؤال عن العنوان/الدوام/التوصيل/الدفع/الرقم وجوابه مكتوب: رد فوري بلا نموذج
   if (!urls.length && !imageRefs.length) {
     const { turn, prevBot } = lastTurn(await store.recentMessages(conv.id, KEEP).catch(() => []));
@@ -269,7 +333,17 @@ export async function think({ store, env, conv, settings, secrets, notify, fetch
     if (quick) return { text: quick, status: 'quick' };
   }
   const cap = Number(settings.dailyCap ?? env.DAILY_LLM_CAP ?? 1500);
-  const llm = makeLlm(secrets?.ai ?? {}, fetchFn, { until });
+  shop ??= await store.getShop(conv.shop_id);
+  const llm = shopLlm({ store, env, shop: shop ?? { id: conv.shop_id }, secrets, fetchFn, until });
+  // حد الباقة لهذه المنصة (فيسبوك/إنستغرام يومي، واتساب شهري): يتوقف هذا البند فقط، والتنبيه مرة واحدة
+  const kind = kindOf(conv.platform);
+  if (llm.available && !skipQuota && kind && shop) {
+    const q = await takeQuota({ store, shop, kind, notify });
+    if (!q.ok) {
+      await store.setState(conv.id, 'human', new Date(Date.now() + 3600e3).toISOString());
+      return { text: FALLBACK_TEXT, status: 'limit' };
+    }
+  }
   // الإعادة من الطابور لا تُحسب مرة ثانية من الحد اليومي: الرسالة نفسها
   if (!llm.available || (!skipQuota && !(await store.takeLlmQuota(conv.shop_id, cap)))) {
     const why = llm.available ? 'تجاوز الحد اليومي' : 'لا يوجد نموذج بمفتاح';
@@ -349,10 +423,11 @@ export async function retryQueued(item, { store, env, fetchFn = fetch }) {
   if (!channel) return { status: 'unknown_channel' };
   const shop = await store.getShop(channel.shopId);
   if (shopLicenseExpired(shop)) return { status: 'license_expired' };
+  if (planStopped(shop)) return { status: 'plan_expired' };
   const settings = shop?.settings ?? {};
   if (settings.paused) return { status: 'paused' };
   const secrets = await store.shopSecrets(shop);
-  const notify = makeNotifier(secrets, fetchFn);
+  const notify = makeNotifier(secrets, fetchFn, env);
   const to = { ...channel, channelId: channel.externalId };
   const typeNow = () => sendTyping(to, item.userId, { graph, fetchFn, mid: item.mid });
   await typeNow().catch(() => false);
@@ -360,7 +435,9 @@ export async function retryQueued(item, { store, env, fetchFn = fetch }) {
   const final = attempt >= RETRY_AT.length - 1;
   const next = { ...item, attempt: attempt + 1, due: Number(item.firstAt) + (RETRY_AT[attempt + 1] ?? RETRY_AT.at(-1)) };
   return answerAndSend({
-    store, env, conv, settings, secrets, notify, fetchFn, graph, to, typeNow,
+    store, env, conv, settings, secrets, shop, notify, fetchFn, graph, to, typeNow,
+    voiceIn: !!item.voice,
+    origin: item.origin,
     text: item.text ?? '',
     urls: Array.isArray(item.urls) ? item.urls : [],
     userId: item.userId,

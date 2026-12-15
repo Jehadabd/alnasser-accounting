@@ -7,6 +7,8 @@ export const PROVIDERS = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  // DeepInfra: مفتاح صاحب البرنامج للباقات المدفوعة (DEEPINFRA_API_KEY)، أو مفتاح المحل نفسه
+  deepinfra: 'https://api.deepinfra.com/v1/openai/chat/completions',
   // Cloudflare Workers AI: لكل مستخدم حسابه؛ المفتاح «معرّف الحساب:التوكن» (32 خانة hex ثم توكن API).
   cloudflare: 'https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions',
 };
@@ -39,7 +41,10 @@ export class LlmError extends Error {
  * until: لحظة (ms) يجب أن ينتهي عندها كل شيء (وقت الرسالة كلها: بعد الرد على ميتا لا يبقى للخادم إلا 30 ثانية).
  *   بعدها لا تبدأ محاولة جديدة، وكل محاولة تُقطع عندها؛ والخطأ عابر فيُعاد لاحقاً من الطابور.
  */
-export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {}) {
+/**
+ * onUsage({provider, model, usage}): بعد كل رد ناجح (لتسجيل الكلفة الحقيقية). لا يوقف الرد إن فشل.
+ */
+export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until, onUsage } = {}) {
   const attempts = [];
   for (const m of cfg?.models ?? []) {
     if (!PROVIDERS[m.provider]) continue;
@@ -56,7 +61,7 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {})
    *   deadlineMs: مهلة كلية لكل المحاولات معاً (لطلب مساعد له بديل، كحَكَم البحث الذي يرجع للبحث بالكلمات)
    * @returns {Promise<{message: any, usage?: any, finish?: string, model: string}>}
    */
-  async function chat({ messages, tools, toolChoice, maxTokens = 400, temperature = 0.3, deadlineMs }) {
+  async function chat({ messages, tools, toolChoice, maxTokens = 400, temperature = 0.3, deadlineMs, responseFormat }) {
     if (!attempts.length) throw new LlmError('لا يوجد نموذج ذكاء بمفتاح صالح');
     const end = Math.min(deadlineMs ? Date.now() + deadlineMs : Infinity, until ?? Infinity);
     let last;
@@ -72,6 +77,7 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {})
       const timer = setTimeout(() => ctl.abort(), Math.min(timeoutMs, left));
       try {
         const body = { model: a.model, messages, max_tokens: maxTokens, temperature };
+        if (responseFormat) body.response_format = responseFormat;
         if (tools?.length) {
           body.tools = tools;
           body.tool_choice = toolChoice ?? 'auto';
@@ -99,6 +105,11 @@ export function makeLlm(cfg, fetchFn = fetch, { timeoutMs = 25000, until } = {})
           transient = true;
           last = new LlmError(`${a.provider}/${a.model}: رد فارغ`);
           continue;
+        }
+        if (onUsage) {
+          try {
+            await onUsage({ provider: a.provider, model: a.model, usage: j.usage });
+          } catch {}
         }
         return { message, usage: j.usage, finish: j?.choices?.[0]?.finish_reason, model: `${a.provider}/${a.model}` };
       } catch (e) {

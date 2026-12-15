@@ -14,6 +14,9 @@ import { COMMENT_MODES, approveComment } from './comments.js';
 import { openLive } from './hub.js';
 import { refreshCaptions } from './captions.js';
 import { LearnError, addByOwner, decide, listLearning } from './learning.js';
+import { channelRoom, notePlanFromLicense, shopLlm, usageView } from './billing.js';
+import { handlePlanApi } from './plan_api.js';
+import { telegramState } from './channels/telegram.js';
 
 const PLATFORMS = new Set(['facebook', 'instagram', 'whatsapp', 'tiktok']);
 const MAX_BODY = 2 * 1024 * 1024;
@@ -67,7 +70,11 @@ export async function handleApi(request, url, deps) {
   await store.ensureShop(shopId);
   // نهاية الترخيص تُحفظ ليتوقف الرد على الزبائن تلقائياً حين تنتهي (الويب هوك لا يحمل ترخيصاً)
   await store.noteLicense(shopId, licenseUntil(who.payload)).catch(() => {});
+  // الباقة موقَّعة داخل الترخيص (pl): تُحفظ إن كانت أحدث مما عندنا
+  await notePlanFromLicense(store, shopId, who.payload).catch(() => {});
   const route = `${request.method} ${url.pathname.replace(/^\/api\/v1/, '')}`;
+  const planRes = await handlePlanApi(request, route, shopId, deps);
+  if (planRes) return planRes;
   // 👑 شاشة «الخادم»: للمالك فقط، والتحقق هنا على الخادم لا في البرنامج
   if (route.split(' ')[1].startsWith('/owner/')) return handleOwner(request, url, route, who, deps);
 
@@ -82,7 +89,9 @@ export async function handleApi(request, url, deps) {
         counts: await store.catalogCounts(shopId),
         channels: await store.listChannels(shopId),
         ai: { models: (secrets.ai?.models ?? []).length, keys: (secrets.ai?.keys ?? []).length },
-        telegram: !!(secrets.telegramBotToken && secrets.telegramChatId),
+        telegram: !!(secrets.telegramBotToken && secrets.telegramChatId) || !!secrets.tgChat,
+        telegramState: telegramState(secrets, deps.env),
+        usage: await usageView(store, shop),
         webhook: `${url.origin}/webhooks/meta`,
         metaApp: await metaAppView(store, shopId, url),
         fbLogin: !!(await metaAppOf(deps.env)),
@@ -248,7 +257,7 @@ export async function handleApi(request, url, deps) {
       const conv = await store.getConversation(convId);
       const out = await think({
         store, env: deps.env, conv, settings: shop.settings, secrets,
-        notify: makeNotifier(secrets, deps.fetchFn), fetchFn: deps.fetchFn, urls: [...text.matchAll(/https?:\/\/\S+/g)].map((m) => m[0]), text,
+        notify: makeNotifier(secrets, deps.fetchFn, deps.env), fetchFn: deps.fetchFn, urls: [...text.matchAll(/https?:\/\/\S+/g)].map((m) => m[0]), text,
       });
       await store.addMessage(convId, 'assistant', out.text);
       if (out.after) (deps.waitUntil ?? ((x) => x))(out.after());
@@ -264,7 +273,7 @@ async function runNotes(store, shopId, deps) {
   try {
     const shop = await store.getShop(shopId);
     const secrets = await store.shopSecrets(shop);
-    const llm = makeLlm(secrets?.ai ?? {}, deps.fetchFn ?? fetch);
+    const llm = shopLlm({ store, env: deps.env, shop, secrets, fetchFn: deps.fetchFn ?? fetch, item: 'other' });
     const cap = Math.floor(Number(shop?.settings?.dailyCap ?? deps.env?.DAILY_LLM_CAP ?? 1500) * NOTES.QUOTA_SHARE);
     return await enrichNotes({ store, llm, shopId, quota: () => store.takeLlmQuota(shopId, cap) });
   } catch {
@@ -317,6 +326,12 @@ async function connectAndSave(shopId, b, url, deps) {
   );
   const { token, ...view } = r;
   if (!r.ok) return view;
+  const room = await channelRoom(store, shopId, r.platform, r.externalId);
+  if (room) {
+    view.ok = false;
+    view.steps = [...view.steps, { key: 'plan', ok: false, title: room }];
+    return view;
+  }
   const saved = await store.putChannel(shopId, { platform: r.platform, externalId: r.externalId, token, label: clip(r.label, 80), appId: app.appId });
   if (!saved.ok) {
     view.ok = false;

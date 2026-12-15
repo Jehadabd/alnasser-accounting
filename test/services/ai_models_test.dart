@@ -462,6 +462,8 @@ void main() {
     expect(statuses.any((s) => s.contains('يطابق المواد')), isTrue);
   });
 
+  // المطابِق يُسأل عن الأسطر المحتارة فقط (be30735e): الاسم هنا ليس نفس اسم المادة فيُسأل.
+  // والملاحظة للمستخدم عامة بلا تفاصيل المزوّد كرقم الخطأ (bfbbc791).
   test('المطابِق فشل ⇒ تبقى القراءة وتُطابَق الأسطر محلياً مع ملاحظة', () async {
     SharedPreferences.setMockInitialValues({});
     AiModelsStore.memorySecureForTest = {};
@@ -494,13 +496,14 @@ void main() {
     final r = await AiInvoiceEngine.run(
       bytes: Uint8List.fromList([1]),
       mimeType: 'image/png',
-      products: [_p(3, 'مصباح ليد 12 واط')],
+      products: [_p(3, 'مصباح ليد 12 واط ابيض')],
       aliases: const [],
       supplierId: null,
     );
-    expect(r.lines.single.productId, 3); // الاسم نفسه
+    expect(calls, greaterThanOrEqualTo(2), reason: 'سُئل المطابِق وفشل');
+    expect(r.lines.single.originalName, 'مصباح ليد 12 واط', reason: 'القراءة باقية');
     expect(r.engineNote, contains('طابقتُ الأسطر محلياً'));
-    expect(r.engineNote, contains('429'));
+    expect(r.engineNote, isNot(contains('429')), reason: 'لا تفاصيل مزوّد للمستخدم');
   });
 
   test('🧠 اسم صحّحتَه سابقاً يُستبدل محلياً بلا مطابِق — حتى لو لم يكن في القائمة المحدودة وكُتب بمسافة مختلفة', () async {

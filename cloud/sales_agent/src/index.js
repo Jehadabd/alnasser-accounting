@@ -8,6 +8,13 @@
 //   *    /oauth/meta/...         الطريقة الثالثة: ربط ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك — انظر oauth.js
 //   *    /api/v1/...             برنامج الحاسوب (ترخيص موقَّع) — انظر api.js
 //   GET  /api/v1/live            WebSocket: حدث فوري للبرنامج عند طلب أو تعليق جديد — انظر hub.js (ربط HUB)
+//   POST /webhooks/gupshup/<hook> رسائل واتساب عبر Gupshup (رابط سري لكل رقم) — انظر channels/gupshup.js
+//   POST /webhooks/telegram      بوت التنبيهات الموحّد (ربط المحل بضغطة) — انظر channels/telegram.js
+//   GET  /media/<id>.mp3         بصمة رد مؤقتة (ساعة) تجلبها المنصة
+//   *    /admin/v1/...           أداة الأدمن (Bearer ADMIN_TOKEN) — انظر admin.js
+//
+// أسرار الباقات (wrangler secret put): DEEPINFRA_API_KEY، ELEVENLABS_API_KEY، ADMIN_TOKEN،
+//   TELEGRAM_BOT_TOKEN + TELEGRAM_WEBHOOK_SECRET (ومتغير TELEGRAM_BOT_NAME)
 //
 // الأسرار (wrangler secret put): ENC_KEY. مفاتيح ميتا يُدخلها المالك من شاشة «الخادم» (أو META_APP_ID/META_APP_SECRET/META_VERIFY_TOKEN هنا وتغلب)
 // اختياري: OWNER_LIC = رقم ترخيص المالك (يقصر شاشة الخادم عليه)
@@ -25,6 +32,10 @@ import { metaAppOf, webhookAuthOf } from './server_config.js';
 import { enqueueRetry, hubNotifier } from './hub.js';
 import { pruneLearning } from './learning.js';
 import { pruneErrors } from './agent_errors.js';
+import { handleAdmin } from './admin.js';
+import { gsEnrich } from './channels/gupshup.js';
+import { telegramWebhook } from './channels/telegram.js';
+import { daily } from './reports.js';
 
 export { InboxHub } from './hub.js';
 
@@ -38,7 +49,7 @@ export function makeHandler({ fetchFn } = {}) {
       store.ai = env.AI;
       store.bg = (p) => ctx?.waitUntil?.(p);
       // كل عدّاد استهلاك يُكتب بعد التحقق من صاحب الطلب: الطلبات المزيفة لا تكتب في القاعدة
-      const deps = { store, env, fetchFn: fetchFn ?? fetch, waitUntil: (p) => ctx?.waitUntil?.(p) };
+      const deps = { store, env, fetchFn: fetchFn ?? fetch, waitUntil: (p) => ctx?.waitUntil?.(p), origin: String(env.PUBLIC_ORIGIN || url.origin).replace(/\/+$/, '') };
       try {
         if (url.pathname === '/health') return json({ ok: true });
         const legal = legalPage(request, url);
@@ -58,6 +69,21 @@ export function makeHandler({ fetchFn } = {}) {
           });
         }
 
+        const gs = url.pathname.match(/^\/webhooks\/gupshup\/([A-Za-z0-9_-]{16,64})$/);
+        if (gs) return await gupshupWebhook(request, ctx, deps, gs[1]);
+        if (url.pathname === '/webhooks/telegram') return await telegramWebhook(request, deps);
+        const media = url.pathname.match(/^\/media\/([A-Za-z0-9_-]{16,40})\.mp3$/);
+        if (media) {
+          const m = await store.getMedia(media[1]);
+          if (!m) return new Response('gone', { status: 404 });
+          const bin = atob(m.b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return new Response(bytes, { headers: { 'content-type': m.type, 'cache-control': 'private, max-age=3600' } });
+        }
+        if (url.pathname.startsWith('/admin/v1/')) {
+          return await handleAdmin(request, url, deps);
+        }
         if (url.pathname.startsWith('/oauth/meta/')) {
           return await handleOauth(request, url, deps);
         }
@@ -108,4 +134,33 @@ async function metaWebhook(request, ctx, deps, { secret, verifyToken }) {
   return new Response('EVENT_RECEIVED', { status: 200 });
 }
 
-export default makeHandler();
+/**
+ * واتساب عبر Gupshup: الرابط سري لكل رقم (hook_id)، فلا يقبل إلا أحداث تلك القناة.
+ * الصيغة v3 = صيغة ميتا نفسها، فيفهمها parseWebhook ثم يمر الحدث بالمسار نفسه.
+ */
+async function gupshupWebhook(request, ctx, deps, hookId) {
+  if (request.method !== 'POST') return new Response('ok');
+  const channel = await deps.store.channelByHook(hookId);
+  if (!channel || channel.provider !== 'gupshup') return new Response('not found', { status: 404 });
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response('ok');
+  }
+  ctx.waitUntil(deps.store.bumpUsage('webhook'));
+  const events = gsEnrich(body, parseWebhook({ ...body, object: 'whatsapp_business_account' }))
+    .filter((e) => e.platform === 'whatsapp')
+    .map((e) => ({ ...e, channelId: channel.externalId }));
+  deps = { ...deps, startedAt: Date.now(), hookShopId: channel.shopId, enqueue: deps.env?.HUB ? (shopId, item) => enqueueRetry(deps.env, shopId, item) : null };
+  ctx.waitUntil(Promise.allSettled(events.map((e) => handleInbound(e, deps))));
+  return new Response('ok', { status: 200 });
+}
+
+const handler = makeHandler();
+export default {
+  fetch: handler.fetch,
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(daily(env, new Store(env.DB, env.ENC_KEY)).catch((e) => console.error('daily', e?.stack || e)));
+  },
+};

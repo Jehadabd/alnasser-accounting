@@ -78,7 +78,13 @@ class SalesAgentService {
   }
 
   /// عميل جاهز، أو استثناء بسبب واضح.
+  /// للتجارب: عميل بخادم وهمي بدل الخادم الحقيقي والترخيص.
+  @visibleForTesting
+  static SalesAgentClient Function()? clientForTest;
+
   static Future<SalesAgentClient> client() async {
+    final forTest = clientForTest;
+    if (forTest != null) return forTest();
     final url = await serverUrl();
     if (!url.startsWith('https://')) throw SalesAgentException('أدخل رابط خادم الموظف الذكي (https://...)');
     final token = LicenseService().currentToken;

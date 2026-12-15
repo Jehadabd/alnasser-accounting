@@ -27,14 +27,15 @@ class SalesAgentClient {
   Uri _u(String path, [Map<String, String>? q]) =>
       Uri.parse('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/api/v1$path').replace(queryParameters: q);
 
-  Future<Map<String, dynamic>> _send(String method, String path, {Object? body, Map<String, String>? query}) async {
+  Future<Map<String, dynamic>> _send(String method, String path,
+      {Object? body, Map<String, String>? query, Duration timeout = const Duration(seconds: 40)}) async {
     final req = http.Request(method, _u(path, query))
       ..headers['authorization'] = 'License $licenseToken'
       ..headers['content-type'] = 'application/json';
     if (body != null) req.body = jsonEncode(body);
     late http.Response r;
     try {
-      r = await http.Response.fromStream(await _http.send(req).timeout(const Duration(seconds: 40)));
+      r = await http.Response.fromStream(await _http.send(req).timeout(timeout));
     } on TimeoutException {
       throw SalesAgentException('انتهت مهلة الاتصال بخادم الموظف الذكي');
     } catch (e) {
@@ -177,6 +178,37 @@ class SalesAgentClient {
 
   /// «ولّد الآن»: جولة واحدة (حتى 40 مادة)، والباقي يُكمَل مع المزامنة. يعيد {done, failed, stats}.
   Future<Map<String, dynamic>> generateProductNotes() => _send('POST', '/product-notes/generate');
+
+  // ───────────── 💳 الباقة والاستهلاك والتنبيهات وواتساب ─────────────
+
+  /// الباقة + لكل بند {kind, label, daily, metered, limit, base, used, remaining} + حالة تيليغرام.
+  Future<Map<String, dynamic>> usage() => _send('GET', '/usage');
+
+  /// ما يريده المحل فعلاً من البنود القابلة للتنازل (image, voice_in, voice_out, invoice)؛ الباقي يصير ردود واتساب.
+  Future<Map<String, dynamic>> setAllocation(Map<String, int> alloc) => _send('PUT', '/plan/alloc', body: {'alloc': alloc});
+
+  /// رابط t.me لربط تنبيهات تيليغرام بضغطة «ابدأ».
+  Future<String> telegramLink() async => '${(await _send('POST', '/telegram/link'))['url'] ?? ''}';
+
+  Future<void> telegramUnlink() => _send('DELETE', '/telegram');
+
+  Future<bool> telegramTest() async => (await _send('POST', '/telegram/test'))['ok'] == true;
+
+  /// {allowed, channels, request}
+  Future<Map<String, dynamic>> whatsapp() => _send('GET', '/whatsapp');
+
+  Future<void> requestWhatsapp(String phone, {String name = ''}) =>
+      _send('POST', '/whatsapp/request', body: {'phone': phone, 'name': name});
+
+  /// فاتورة مورد بذكاء الخادم: تذكرة تُحسب فاتورة واحدة من الباقة، ثم استدعاءات النموذج بها.
+  Future<Map<String, dynamic>> aiTicket() => _send('POST', '/ai/ticket', body: {'kind': 'invoice'});
+
+  Future<String> aiChat(String ticket, List<Object?> messages,
+      {int maxTokens = 8000, bool json = false, Duration timeout = const Duration(seconds: 150)}) async {
+    final j = await _send('POST', '/ai/chat',
+        body: {'ticket': ticket, 'messages': messages, 'maxTokens': maxTokens, 'json': json}, timeout: timeout);
+    return '${j['content'] ?? ''}';
+  }
 
   // ───────────── 👑 شاشة «الخادم» (حساب المالك فقط؛ الخادم نفسه يرفض غيره) ─────────────
 

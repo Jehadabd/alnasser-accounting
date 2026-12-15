@@ -3,6 +3,7 @@
 // • كل رسالة تُحوَّل إلى حدث موحّد، والإرسال حسب المنصة.
 
 import { bytesToB64, hex, timingSafeEqual } from '../util.js';
+import { gsFetchMedia, gsSendAudio, gsSendText, gsTyping } from './gupshup.js';
 
 const enc = new TextEncoder();
 
@@ -105,7 +106,8 @@ export function parseWebhook(body) {
 }
 
 /** إرسال نص للزبون. يعيد true عند النجاح. */
-export async function sendText({ platform, channelId, token }, userId, text, { graph = 'v21.0', fetchFn = fetch } = {}) {
+export async function sendText({ platform, channelId, token, provider, externalId }, userId, text, { graph = 'v21.0', fetchFn = fetch } = {}) {
+  if (provider === 'gupshup') return gsSendText({ externalId: externalId ?? channelId, token }, userId, text, { fetchFn });
   let url, body;
   if (platform === 'whatsapp') {
     url = `https://graph.facebook.com/${graph}/${channelId}/messages`;
@@ -126,7 +128,8 @@ export async function sendText({ platform, channelId, token }, userId, text, { g
  * «يكتب...» عند الزبون أثناء تجهيز الرد. ماسنجر وإنستغرام: sender_action، واتساب: قراءة الرسالة مع مؤشر الكتابة.
  * لا يرمي أبداً: فشله لا يؤخر الرد ولا يمنعه.
  */
-export async function sendTyping({ platform, channelId, token }, userId, { graph = 'v21.0', fetchFn = fetch, mid } = {}) {
+export async function sendTyping({ platform, channelId, token, provider, externalId }, userId, { graph = 'v21.0', fetchFn = fetch, mid } = {}) {
+  if (provider === 'gupshup') return gsTyping({ externalId: externalId ?? channelId, token }, mid, { fetchFn });
   let url, body;
   if (platform === 'whatsapp') {
     if (!mid) return false;
@@ -151,14 +154,43 @@ export async function sendTyping({ platform, channelId, token }, userId, { graph
 const MAX_IMAGE = 4 * 1024 * 1024;
 export const MAX_AUDIO = 8 * 1024 * 1024;
 
+/**
+ * بصمة صوتية من رابط عام (ملف مؤقت عندنا). ماسنجر وإنستغرام: مرفق audio، واتساب: audio.link. true عند النجاح.
+ */
+export async function sendAudio({ platform, channelId, token, provider, externalId }, userId, link, { graph = 'v21.0', fetchFn = fetch } = {}) {
+  if (provider === 'gupshup') return gsSendAudio({ externalId: externalId ?? channelId, token }, userId, link, { fetchFn });
+  let url, body;
+  if (platform === 'whatsapp') {
+    url = `https://graph.facebook.com/${graph}/${channelId}/messages`;
+    body = { messaging_product: 'whatsapp', to: userId, type: 'audio', audio: { link } };
+  } else {
+    url = `https://graph.facebook.com/${graph}/me/messages`;
+    body = { recipient: { id: userId }, messaging_type: 'RESPONSE', message: { attachment: { type: 'audio', payload: { url: link, is_reusable: false } } } };
+  }
+  try {
+    const r = await fetchFn(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** يحمّل صورة الزبون إلى data: URL للنموذج (حد 4 ميغا). null عند الفشل. */
-export async function fetchImage(ref, { token, graph = 'v21.0', fetchFn = fetch }) {
-  const m = await fetchMedia(ref, { token, graph, fetchFn, maxBytes: MAX_IMAGE });
+export async function fetchImage(ref, { token, graph = 'v21.0', fetchFn = fetch, channel }) {
+  const m = await fetchMedia(ref, { token, graph, fetchFn, maxBytes: MAX_IMAGE, channel });
   return m ? `data:${m.type || 'image/jpeg'};base64,${m.b64}` : null;
 }
 
 /** يحمّل ملف وسائط (صورة/بصمة) من رابط ميتا أو بمعرّف واتساب. {type, b64, bytes} أو null. */
-export async function fetchMedia(ref, { token, graph = 'v21.0', fetchFn = fetch, maxBytes = MAX_AUDIO }) {
+export async function fetchMedia(ref, { token, graph = 'v21.0', fetchFn = fetch, maxBytes = MAX_AUDIO, channel }) {
+  if (channel?.provider === 'gupshup') {
+    const g = await gsFetchMedia(ref, { externalId: channel.externalId, token: channel.token ?? token }, { fetchFn, maxBytes });
+    return g ? { type: g.type, b64: bytesToB64(g.buf), bytes: g.buf.byteLength } : null;
+  }
   try {
     let url = ref.url;
     const headers = {};

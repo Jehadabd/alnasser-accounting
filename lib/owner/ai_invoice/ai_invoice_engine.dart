@@ -60,10 +60,16 @@ class AiInvoiceEngine {
     /// 🧠 تصحيحاتك المحفوظة لأسماء هذه الفاتورة بالذات — من القاعدة كلها، لا من
     /// القائمة المحدودة [aliases] فقط (اسم صحّحتَه قبل سنة يُستبدل مثل اسم الأمس).
     Future<List<AiAlias>> Function(List<String> names)? exactAliases,
+    /// 💳 ذكاء الباقة: نموذج ومفتاح بديلان عن إعدادات المحل (انظر ai_server_invoice.dart)
+    List<AiModelEntry>? chainOverride,
+    Map<AiProvider, List<AiKey>>? keysOverride,
+    /// طريقة إرسال الطلبات (افتراضياً AiVisionClient.complete بمفاتيح المحل)
+    AiCompleteFn? complete,
   }) async {
+    final call = complete ?? AiVisionClient.complete;
     final cfg = await AiModelsStore.config();
-    final keys = await AiModelsStore.keysByProvider();
-    final chain = await AiModelsStore.visionChain();
+    final keys = keysOverride ?? await AiModelsStore.keysByProvider();
+    final chain = chainOverride ?? await AiModelsStore.visionChain();
     final file = AiBlob(bytes, mimeType);
     // 🗜️ صور الهاتف الكبيرة تُصغَّر قبل الرفع (أكبر سبب للبطء على إنترنت متوسط)
     final rawImages = file.isPdf ? const <AiBlob>[] : [file, ...moreImages.where((b) => !b.isPdf)];
@@ -93,10 +99,11 @@ class AiInvoiceEngine {
         keys: keys,
         onTry: (e) => onStatus?.call('يقرأ الفاتورة ويطابقها…'),
         onWait: wait,
-        send: (e, k) async => _readAll(e, k, prompt, await filesFor(e)),
+        send: (e, k) async => _readAll(call, e, k, prompt, await filesFor(e)),
       );
       final result = AiInvoiceService.parse(AiInvoiceService.decodeJson(r.text));
       final missing = await _recoverMissing(
+        call: call,
         result: result,
         chain: ordered(chain, r.entry.id),
         keys: keys,
@@ -118,11 +125,12 @@ class AiInvoiceEngine {
       keys: keys,
       onTry: (e) => onStatus?.call('يقرأ الفاتورة…'),
       onWait: wait,
-      send: (e, k) async => _readAll(e, k, readerPrompt, await filesFor(e)),
+      send: (e, k) async => _readAll(call, e, k, readerPrompt, await filesFor(e)),
     );
     final result = AiInvoiceService.parse(AiInvoiceService.decodeJson(read.text));
     // 🔢 سطر فاتته القراءة (فجوة في أرقام التسلسل)؟ نطلبه وحده مرة واحدة
     final missing = await _recoverMissing(
+      call: call,
       result: result,
       chain: ordered(chain, read.entry.id),
       keys: keys,
@@ -165,7 +173,7 @@ class AiInvoiceEngine {
           // ⚡ نص فقط: المطابقة اختيار من مرشحين — لا تحتاج الصورة
           budget: const Duration(seconds: 60),
           send: (e, k) async {
-            final text = await AiVisionClient.complete(
+            final text = await call(
               provider: e.provider,
               model: e.model,
               apiKey: k.key,
@@ -199,6 +207,7 @@ class AiInvoiceEngine {
   /// 🔢 إن وُجدت فجوة في أرقام أسطر الجدول: طلب واحد للأسطر الفائتة وحدها، ثم توضع في
   /// أماكنها. يعيد الأرقام التي بقيت فائتة (تُعرض للمستخدم). أي فشل هنا لا يُفشل القراءة.
   static Future<List<int>> _recoverMissing({
+    required AiCompleteFn call,
     required AiInvoiceResult result,
     required List<AiModelEntry> chain,
     required Map<AiProvider, List<AiKey>> keys,
@@ -216,7 +225,7 @@ class AiInvoiceEngine {
         chain: chain,
         keys: keys,
         onWait: wait,
-        send: (e, k) async => _readAll(e, k, prompt, await filesFor(e)),
+        send: (e, k) async => _readAll(call, e, k, prompt, await filesFor(e)),
       );
       final extra = AiInvoiceService.parse(AiInvoiceService.decodeJson(r.text))
           .lines
@@ -230,10 +239,10 @@ class AiInvoiceEngine {
   }
 
   /// يقرأ كل الصور: دفعة واحدة، أو دفعات بحد المزوّد (Groq: 3 صور) ثم دمج JSON.
-  static Future<String> _readAll(AiModelEntry e, AiKey k, String prompt, List<AiBlob> files) async {
+  static Future<String> _readAll(AiCompleteFn call, AiModelEntry e, AiKey k, String prompt, List<AiBlob> files) async {
     final max = e.provider.maxImages;
     if (files.length <= max) {
-      final text = await AiVisionClient.complete(
+      final text = await call(
           provider: e.provider, model: e.model, apiKey: k.key, prompt: prompt, files: files, timeout: readTimeout(files));
       _mustBeJson(text);
       return text;
@@ -243,7 +252,7 @@ class AiInvoiceEngine {
       final chunk = files.sublist(i, min(i + max, files.length));
       final p = '$prompt\n\n## ملاحظة: هذه الصفحات ${i + 1}–${i + chunk.length} من ${files.length}. '
           'استخرج أسطر هذه الصفحات فقط، والمجاميع إن ظهرت فيها.';
-      final text = await AiVisionClient.complete(
+      final text = await call(
           provider: e.provider, model: e.model, apiKey: k.key, prompt: p, files: chunk, timeout: readTimeout(chunk));
       parts.add(_mustBeJson(text));
     }

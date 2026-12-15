@@ -65,6 +65,7 @@ export class Store {
       settings: safeJson(r.settings_json),
       catalogSyncedAt: r.catalog_synced_at,
       licenseUntil: r.license_until ?? null,
+      plan: r.plan_json ? safeJson(r.plan_json) : null,
       hasSecrets: !!r.secrets_enc,
       _secretsEnc: r.secrets_enc,
     };
@@ -111,6 +112,240 @@ export class Store {
       )
       .bind(until, now, shopId)
       .run();
+  }
+
+  // ───────────────────────── الباقة والعدّادات والمصروف (billing.js) ─────────────────────────
+
+  /** باقة المحل المحفوظة كما هي (أو null). التنظيف والتحقق في billing.js. */
+  async getPlan(shopId) {
+    const r = await this.db.prepare('SELECT plan_json FROM shops WHERE id = ?').bind(shopId).first();
+    return r?.plan_json ? safeJson(r.plan_json) : null;
+  }
+
+  async setPlan(shopId, plan) {
+    await this.ensureShop(shopId);
+    await this.db.prepare('UPDATE shops SET plan_json = ?, updated_at = ? WHERE id = ?')
+      .bind(plan ? JSON.stringify(plan) : null, nowIso(), shopId).run();
+  }
+
+  /** +1 للعدّاد إن لم يبلغ الحد. يعيد العدد بعد الزيادة، أو null إن كان ممتلئاً. */
+  async meterTake(shopId, period, kind, limit) {
+    if (!(limit > 0)) return null;
+    const r = await this.db
+      .prepare(
+        `INSERT INTO meter (shop_id, period, kind, n) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT(shop_id, period, kind) DO UPDATE SET n = n + 1 WHERE n < ?4 RETURNING n`,
+      )
+      .bind(shopId, period, kind, limit)
+      .first();
+    return r ? Number(r.n) : null;
+  }
+
+  /** إرجاع وحدة (عملية فشلت قبل أن تكلّف شيئاً). */
+  async meterGiveBack(shopId, period, kind) {
+    await this.db.prepare('UPDATE meter SET n = n - 1 WHERE shop_id = ? AND period = ? AND kind = ? AND n > 0')
+      .bind(shopId, period, kind).run();
+  }
+
+  /** عدّادات فترات معيّنة: {period: {kind: n}} */
+  async meterRead(shopId, periods) {
+    const out = {};
+    if (!periods.length) return out;
+    const { results } = await this.db
+      .prepare(`SELECT period, kind, n FROM meter WHERE shop_id = ? AND period IN (${periods.map(() => '?').join(',')})`)
+      .bind(shopId, ...periods)
+      .all();
+    for (const r of results ?? []) (out[r.period] ??= {})[r.kind] = Number(r.n);
+    return out;
+  }
+
+  /** يسجّل مصروفاً حقيقياً (لا يرمي: العدّ لا يوقف رداً). */
+  async addSpend(shopId, provider, { units = 0, units2 = 0, usd = 0 } = {}, now = Date.now()) {
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO spend (day, shop_id, provider, units, units2, usd) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(day, shop_id, provider) DO UPDATE SET units = units + excluded.units, units2 = units2 + excluded.units2, usd = usd + excluded.usd`,
+        )
+        .bind(new Date(now).toISOString().slice(0, 10), shopId, provider, Math.round(units), Math.round(units2), Number(usd) || 0)
+        .run();
+    } catch {}
+  }
+
+  /** مصروف فترة [from, to] (YYYY-MM-DD) لكل محل ومنصة. */
+  async spendBetween(from, to) {
+    const { results } = await this.db
+      .prepare('SELECT shop_id, provider, SUM(units) units, SUM(units2) units2, SUM(usd) usd FROM spend WHERE day >= ? AND day <= ? GROUP BY shop_id, provider')
+      .bind(from, to)
+      .all();
+    return results ?? [];
+  }
+
+  /** مصروف محل واحد يوماً بيوم لكل بند (لصفحة تفاصيل الحساب). */
+  async spendDaily(shopId, from, to) {
+    const { results } = await this.db
+      .prepare('SELECT day, provider, units, units2, usd FROM spend WHERE shop_id = ? AND day >= ? AND day <= ? ORDER BY day')
+      .bind(shopId, from, to)
+      .all();
+    return results ?? [];
+  }
+
+  /** إيراد دورة اشتراك: صف واحد لكل (محل، بداية دورة)؛ تغيير الباقة في الدورة نفسها يحدّث الباقة والسعر. */
+  async noteRevenue(shopId, { cycle, month, planId, price, now = Date.now() }) {
+    await this.db
+      .prepare(
+        `INSERT INTO revenue (shop_id, cycle, month, plan_id, price, created_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(shop_id, cycle) DO UPDATE SET plan_id = excluded.plan_id, price = excluded.price`,
+      )
+      .bind(shopId, cycle, month, planId, Math.round(price), now)
+      .run();
+  }
+
+  /** إيراد شهر YYYY-MM: صفوف {shop_id, cycle, plan_id, price}. shopId اختياري. */
+  async revenueIn(month, shopId = null) {
+    const q = shopId
+      ? this.db.prepare('SELECT shop_id, cycle, plan_id, price FROM revenue WHERE month = ? AND shop_id = ?').bind(month, shopId)
+      : this.db.prepare('SELECT shop_id, cycle, plan_id, price FROM revenue WHERE month = ?').bind(month);
+    return (await q.all()).results ?? [];
+  }
+
+  /** يحذف إيراد دورات سُجّلت بعد [since] (إلغاء باقة اختيرت خطأً). */
+  async undoRevenueSince(shopId, since) {
+    await this.db.prepare('DELETE FROM revenue WHERE shop_id = ? AND created_at >= ?').bind(shopId, since).run();
+  }
+
+  /** عدد رسائل واتساب الصادرة لهذا الرقم هذا الشهر (حد ميتا المجاني 1000 لكل رقم). */
+  async waOutThisMonth(shopId, now = Date.now()) {
+    const month = new Date(now).toISOString().slice(0, 7);
+    const r = await this.db
+      .prepare("SELECT SUM(units2) n FROM spend WHERE shop_id = ? AND provider = 'gupshup' AND day >= ? AND day <= ?")
+      .bind(shopId, `${month}-01`, `${month}-31`)
+      .first();
+    return Number(r?.n ?? 0);
+  }
+
+  /** true أول مرة فقط لكل (محل، مفتاح): تنبيه لا يتكرر. */
+  async alertOnce(shopId, key, now = Date.now()) {
+    const r = await this.db
+      .prepare('INSERT INTO alerts_sent (shop_id, key, at) VALUES (?, ?, ?) ON CONFLICT(shop_id, key) DO NOTHING RETURNING at')
+      .bind(shopId, key, now)
+      .first();
+    return !!r;
+  }
+
+  async pruneAlerts(olderThanMs, now = Date.now()) {
+    await this.db.prepare('DELETE FROM alerts_sent WHERE at < ?').bind(now - olderThanMs).run();
+  }
+
+  /** كل المحلات للوحة الأدمن (بلا أسرار). */
+  async allShops() {
+    const { results } = await this.db
+      .prepare('SELECT id, settings_json, plan_json, license_until, seen_at, created_at, secrets_enc FROM shops ORDER BY seen_at DESC')
+      .all();
+    return (results ?? []).map((r) => ({
+      id: r.id,
+      name: safeJson(r.settings_json).shopName || '',
+      settings: safeJson(r.settings_json),
+      plan: r.plan_json ? safeJson(r.plan_json) : null,
+      licenseUntil: r.license_until ?? null,
+      seenAt: r.seen_at ?? null,
+      createdAt: r.created_at,
+      _secretsEnc: r.secrets_enc,
+    }));
+  }
+
+  /** عدّادات كل المحلات لفترات معيّنة: Map(shopId → {period: {kind: n}}) */
+  async meterAll(fromDay) {
+    const out = new Map();
+    const { results } = await this.db.prepare('SELECT shop_id, period, kind, n FROM meter WHERE substr(period, 3) >= ?').bind(fromDay).all();
+    for (const r of results ?? []) {
+      const m = out.get(r.shop_id) ?? {};
+      (m[r.period] ??= {})[r.kind] = Number(r.n);
+      out.set(r.shop_id, m);
+    }
+    return out;
+  }
+
+  async pruneMeter(beforeDay) {
+    await this.db.prepare("DELETE FROM meter WHERE substr(period, 3) < ?").bind(beforeDay).run();
+  }
+
+  // ───────────────────────── طلبات ربط واتساب ─────────────────────────
+
+  async addWaRequest(shopId, { phone, name }, now = Date.now()) {
+    const open = await this.db.prepare("SELECT id FROM wa_requests WHERE shop_id = ? AND status = 'new'").bind(shopId).first();
+    if (open) {
+      await this.db.prepare('UPDATE wa_requests SET phone = ?, name = ?, created_at = ? WHERE id = ?').bind(phone, name ?? null, now, open.id).run();
+      return { id: open.id, updated: true };
+    }
+    const r = await this.db
+      .prepare('INSERT INTO wa_requests (shop_id, phone, name, status, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id')
+      .bind(shopId, phone, name ?? null, 'new', now)
+      .first();
+    return { id: r.id, updated: false };
+  }
+
+  async listWaRequests({ shopId, status } = {}) {
+    const where = [];
+    const args = [];
+    if (shopId) where.push('shop_id = ?'), args.push(shopId);
+    if (status) where.push('status = ?'), args.push(status);
+    const { results } = await this.db
+      .prepare(`SELECT * FROM wa_requests ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT 200`)
+      .bind(...args)
+      .all();
+    return results ?? [];
+  }
+
+  async closeWaRequests(shopId, status, note = null, now = Date.now()) {
+    await this.db.prepare("UPDATE wa_requests SET status = ?, note = ?, done_at = ? WHERE shop_id = ? AND status = 'new'")
+      .bind(status, note, now, shopId).run();
+  }
+
+  // ───────────────────────── تيليغرام (بوت البرنامج) ─────────────────────────
+
+  async createTgLink(shopId, ttlMs = 30 * 60e3, now = Date.now()) {
+    const code = randomId(12);
+    await this.db.prepare('DELETE FROM tg_links WHERE expires < ?').bind(now).run();
+    await this.db.prepare('INSERT INTO tg_links (code, shop_id, expires) VALUES (?, ?, ?)').bind(code, shopId, now + ttlMs).run();
+    return code;
+  }
+
+  /** يستهلك الرمز مرة واحدة. يعيد shopId أو null. */
+  async takeTgLink(code, now = Date.now()) {
+    const r = await this.db.prepare('DELETE FROM tg_links WHERE code = ? AND expires >= ? RETURNING shop_id').bind(String(code), now).first();
+    return r?.shop_id ?? null;
+  }
+
+  // ───────────────────────── وسائط مؤقتة (بصمة الرد) ─────────────────────────
+
+  async putMedia(type, b64, ttlMs = 3600e3, now = Date.now()) {
+    const id = randomId(18);
+    if (Math.random() < 0.2) await this.db.prepare('DELETE FROM media_tmp WHERE expires < ?').bind(now).run();
+    await this.db.prepare('INSERT INTO media_tmp (id, type, b64, expires) VALUES (?, ?, ?, ?)').bind(id, type, b64, now + ttlMs).run();
+    return id;
+  }
+
+  async getMedia(id, now = Date.now()) {
+    return this.db.prepare('SELECT type, b64 FROM media_tmp WHERE id = ? AND expires >= ?').bind(String(id), now).first();
+  }
+
+  // ───────────────────────── تذاكر الذكاء (فاتورة مورد) ─────────────────────────
+
+  async createTicket(shopId, kind, ttlMs = 30 * 60e3, now = Date.now()) {
+    const id = randomId(18);
+    if (Math.random() < 0.1) await this.db.prepare('DELETE FROM ai_tickets WHERE expires < ?').bind(now).run();
+    await this.db.prepare('INSERT INTO ai_tickets (id, shop_id, kind, calls, expires) VALUES (?, ?, ?, 0, ?)').bind(id, shopId, kind, now + ttlMs).run();
+    return id;
+  }
+
+  /** +1 استدعاء على التذكرة إن كانت سارية ولم تبلغ maxCalls. */
+  async useTicket(shopId, id, maxCalls, now = Date.now()) {
+    const r = await this.db
+      .prepare('UPDATE ai_tickets SET calls = calls + 1 WHERE id = ? AND shop_id = ? AND expires >= ? AND calls < ? RETURNING kind, calls')
+      .bind(String(id), shopId, now, maxCalls)
+      .first();
+    return r ?? null;
   }
 
   // ───────────────────────── المشتركون (شاشة المالك) ─────────────────────────
@@ -199,7 +434,7 @@ export class Store {
   // ───────────────────────── القنوات ─────────────────────────
 
   /** appId = تطبيق ميتا الذي صدر منه التوكن، linkedBy = مستخدم فيسبوك الذي ربط (للطريقة الثالثة). */
-  async putChannel(shopId, { platform, externalId, token, label, appId = null, linkedBy = null }) {
+  async putChannel(shopId, { platform, externalId, token, label, appId = null, linkedBy = null, provider = null, hookId = null }) {
     const owner = await this.db
       .prepare('SELECT shop_id FROM channels WHERE platform = ? AND external_id = ?')
       .bind(platform, externalId)
@@ -207,12 +442,13 @@ export class Store {
     if (owner && owner.shop_id !== shopId) return { ok: false, why: 'هذه القناة مربوطة بمحل آخر' };
     await this.db
       .prepare(
-        `INSERT INTO channels (platform, external_id, shop_id, token_enc, label, created_at, app_id, linked_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO channels (platform, external_id, shop_id, token_enc, label, created_at, app_id, linked_by, provider, hook_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(platform, external_id) DO UPDATE SET token_enc = excluded.token_enc, label = excluded.label,
-           app_id = excluded.app_id, linked_by = excluded.linked_by`,
+           app_id = excluded.app_id, linked_by = excluded.linked_by, provider = excluded.provider,
+           hook_id = COALESCE(excluded.hook_id, channels.hook_id)`,
       )
       .bind(platform, externalId, shopId, await encryptText(token, this.encKey), label ?? null, nowIso(),
-        appId == null ? null : String(appId), linkedBy == null ? null : String(linkedBy))
+        appId == null ? null : String(appId), linkedBy == null ? null : String(linkedBy), provider, hookId)
       .run();
     return { ok: true };
   }
@@ -226,7 +462,7 @@ export class Store {
 
   async listChannels(shopId) {
     const { results } = await this.db
-      .prepare('SELECT platform, external_id, label, created_at FROM channels WHERE shop_id = ? ORDER BY platform')
+      .prepare('SELECT platform, external_id, label, created_at, provider FROM channels WHERE shop_id = ? ORDER BY platform')
       .bind(shopId)
       .all();
     return results;
@@ -319,13 +555,14 @@ export class Store {
       .bind(platform, String(externalId))
       .first();
     if (!r) return null;
-    return {
-      shopId: r.shop_id,
-      platform,
-      externalId: r.external_id,
-      appId: r.app_id ?? null,
-      token: await decryptText(r.token_enc, this.encKey),
-    };
+    return channelView(r, platform, await decryptText(r.token_enc, this.encKey));
+  }
+
+  /** قناة واتساب عبر مزوّد برابط ويب هوكها السري. */
+  async channelByHook(hookId) {
+    const r = await this.db.prepare('SELECT * FROM channels WHERE hook_id = ?').bind(String(hookId)).first();
+    if (!r) return null;
+    return channelView(r, r.platform, await decryptText(r.token_enc, this.encKey));
   }
 
   // ───────────────────────── جلسات «تسجيل الدخول بفيسبوك» ─────────────────────────
@@ -987,6 +1224,20 @@ export function msTime(v) {
 function num(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+/** صف قناة ← كائن الإرسال (التوكن مفكوك). */
+function channelView(r, platform, token) {
+  return {
+    shopId: r.shop_id,
+    platform,
+    externalId: r.external_id,
+    appId: r.app_id ?? null,
+    provider: r.provider ?? null,
+    hookId: r.hook_id ?? null,
+    label: r.label ?? null,
+    token,
+  };
 }
 
 function safeJson(s, fallback = {}) {

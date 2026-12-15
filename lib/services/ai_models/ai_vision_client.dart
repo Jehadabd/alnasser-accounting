@@ -40,6 +40,18 @@ enum AiErrorKind {
   empty, // رد فارغ
 }
 
+/// إرسال طلب واحد للنموذج (توقيع AiVisionClient.complete). الافتراضي مفاتيح المحل؛ ذكاء الباقة
+/// يمرر طريقته الخاصة (عبر خادم الموظف) لكل فاتورة على حدة — بلا حالة عامة مشتركة.
+typedef AiCompleteFn = Future<String> Function({
+  required AiProvider provider,
+  required String model,
+  required String apiKey,
+  required String prompt,
+  List<AiBlob> files,
+  bool jsonOutput,
+  Duration timeout,
+});
+
 class AiCallException implements Exception {
   AiCallException(this.kind, this.message, {this.daily = false, this.retryAfter, this.raw = ''});
   final AiErrorKind kind;
@@ -100,6 +112,10 @@ class AiVisionClient {
     if (p == null) throw AiCallException(AiErrorKind.auth, 'مفتاح Cloudflare يجب أن يكون «معرّف الحساب:التوكن»');
     return (base: 'https://api.cloudflare.com/client/v4/accounts/${p.account}/ai', token: p.token);
   }
+
+  /// رسائل الطلب بصيغة OpenAI (نص + صور) لإرسالها عبر الخادم.
+  static List<Object?> serverMessages(String prompt, List<AiBlob> files) =>
+      List<Object?>.from(openAiBody('server', prompt, files)['messages'] as List);
 
   /// طلب واحد: تعليمات + صور (أو PDF لـ Gemini فقط). يُرجع نص الرد.
   static Future<String> complete({

@@ -10,6 +10,7 @@
 // الحماية: الجلسة تُستعمل مرة واحدة وتنتهي خلال 15 دقيقة، ومربوطة بكوكي المتصفح الذي بدأها،
 // ونموذج الاختيار يحمل رمز CSRF، وصفحة الاختيار تعرض اسم المحل الذي ستُربط به الصفحة.
 
+import { channelRoom } from './billing.js';
 import { authorize, dialogUrl, linkPage, parseSignedRequest } from './channels/fblogin.js';
 import { randomId } from './store.js';
 import { hex, json, timingSafeEqual } from './util.js';
@@ -170,6 +171,12 @@ async function link(request, url, deps) {
   let ok = r.ok;
   if (ok) {
     for (const ch of r.channels) {
+      const room = await channelRoom(store, s.shopId, ch.platform, ch.externalId);
+      if (room) {
+        steps.push({ ok: false, title: `${ch.label}: ${room}` });
+        ok = false;
+        continue;
+      }
       const saved = await store.putChannel(s.shopId, { ...ch, token: p.token, appId: app?.appId, linkedBy: s.data.userId || null });
       steps.push(saved.ok ? { ok: true, title: `تم ربط ${ch.label}` } : { ok: false, title: `${ch.label}: ${saved.why}`, fix: 'إن كانت لك فعلاً فافكك ربطها من البرنامج الآخر أولاً' });
       ok = ok && saved.ok;

@@ -38,12 +38,12 @@ import '../../services/pdf_raster.dart';
 import '../../services/ai_models/ai_models_config.dart';
 import '../../services/ai_models/ai_vision_client.dart' show AiBlob;
 import '../../services/purchase_service.dart';
-import '../../services/sync_perks.dart';
 import '../../screens/ai_models_settings_screen.dart';
 import 'ai_alias_store.dart';
 import 'ai_invoice_service.dart';
 import 'ai_supplier_picker.dart'; // 🏪 اختيار المورد
 import 'ai_purchase_prefill.dart';
+import 'ai_server_invoice.dart' show AiInvoiceAccess; // 💳 باقة الموظف
 
 // ───────────────────────── ألوان ─────────────────────────
 const _aiA = Color(0xFF4F46E5);
@@ -653,7 +653,7 @@ class _AiPurchaseInvoiceScreenState extends State<AiPurchaseInvoiceScreen> {
   @override
   Widget build(BuildContext context) {
     // 👑 حماية ثانية: حتى لو فُتحت الشاشة من مكان آخر، غير المالك لا يستطيع استعمالها
-    if (!SyncPerks.enabled) {
+    if (!AiInvoiceAccess.enabled) {
       return Scaffold(
         appBar: AppBar(title: const Text('فاتورة بالذكاء الاصطناعي')),
         body: const Center(

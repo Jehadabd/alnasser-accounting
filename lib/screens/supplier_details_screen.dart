@@ -27,8 +27,8 @@ import '../models/supplier_payment.dart';
 import '../services/purchase_service.dart';
 import '../services/suppliers_service.dart';
 import 'create_purchase_invoice_screen.dart';
-import '../services/sync_perks.dart'; // ⭐ فاتورة الشراء بالذكاء الاصطناعي
 import '../owner/ai_invoice/ai_purchase_invoice_screen.dart';
+import '../owner/ai_invoice/ai_server_invoice.dart' show AiInvoiceAccess; // 💳 باقة الموظف
 import 'delegate_details_screen.dart';
 import 'invoice_details_split_screen.dart';
 import 'suppliers/supplier_report_screen.dart';
@@ -377,6 +377,9 @@ class _SupplierDetailsScreenState extends State<SupplierDetailsScreen> {
     super.initState();
     _supplier = widget.supplier;
     _loadData();
+    AiInvoiceAccess.refresh().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   Future<void> _loadData() async {
@@ -534,8 +537,8 @@ class _SupplierDetailsScreenState extends State<SupplierDetailsScreen> {
         color: const Color(0xFF2563EB),
         onTap: _createInvoice,
       ),
-      // 👑⭐ حساب المالك واشتراك المزامنة
-      if (SyncPerks.enabled)
+      // 👑⭐ حساب المالك واشتراك المزامنة، أو باقة الموظف الذكي
+      if (AiInvoiceAccess.enabled)
         SupActionCard(
           icon: Icons.auto_awesome_rounded,
           label: 'فاتورة شراء بالذكاء الاصطناعي',
