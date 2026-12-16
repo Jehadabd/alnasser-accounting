@@ -22,6 +22,7 @@ import 'product_codes.dart';
 import '../models/invoice_design_settings.dart' show InvoiceColumnConfig; // 🛡️ أعمدة الضمان
 import '../erp/warranty/item_warranty.dart'; // 🛡️ ضمان السطر
 import 'invoice_extras_pdf.dart'; // ⚖️🛡️ وزن الفاتورة وشروط الضمان
+import '../erp/sales/invoice_official.dart'; // 🧾 البيانات الرسمية من «المزيد»
 import '../invoice_designer/summary_placement.dart'; // 📌 مكان الملخص
 
 String _pid5(int? id) {
@@ -486,6 +487,8 @@ class PrintedInvoicePdf {
     required double displayedPaidForSettlementsCase,
     required double remainingForPdf,
     required double currentDebtForPdf,
+    // 🧾 البيانات الرسمية من «المزيد» (InvoiceOfficial.lines) — تحت الجدول إن مُلئت
+    List<String> officialLines = const [],
   }) async {
       const itemsPerPage = 19;
       // 📌 مكان الملخص من الإعدادات: «أسفل الورقة» يدفعه لأسفل الصفحة الأخيرة
@@ -544,7 +547,7 @@ class PrintedInvoicePdf {
                         ),
                         pw.Divider(height: 4, thickness: 0.4),
                         // ⚖️🛡️ وزن الفاتورة وشروط الضمان تحت آخر بند (الصفحة الأخيرة)
-                        if (isLast) ...InvoiceExtrasPdf.block(itemsForPdf, allProducts, font),
+                        if (isLast) ...InvoiceExtrasPdf.block(itemsForPdf, allProducts, font, official: officialLines),
                         if (isLast && !deferSummary && summaryAtBottom) pw.Spacer(),
                         if (isLast && !deferSummary) ...[
                           if (invoiceToManage != null &&
@@ -754,6 +757,16 @@ class PrintedInvoicePdf {
       displayedPaidForSettlementsCase: displayedPaidForSettlementsCase,
       remainingForPdf: remainingForPdf,
       currentDebtForPdf: currentDebtForPdf,
+      officialLines: invoice.id == null ? const [] : await _officialLines(invoice.id!),
     );
+  }
+
+  /// 🧾 البيانات الرسمية المحفوظة للفاتورة (لا شيء إن تعذّرت القراءة: الطباعة لا تتوقف).
+  static Future<List<String>> _officialLines(int invoiceId) async {
+    try {
+      return (await InvoiceOfficialStore().load(invoiceId)).lines();
+    } catch (_) {
+      return const [];
+    }
   }
 }

@@ -8,7 +8,7 @@
 // دفع العمولة للبائع = سند صرف على حساب «عمولات مستحقة للبائعين».
 
 import 'package:flutter/material.dart';
-import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import 'package:sqflite/sqflite.dart' show Database, DatabaseExecutor;
 
 import '../../accounting/ledger.dart';
 import '../../accounting/screens/acc_ui.dart';
@@ -28,8 +28,12 @@ class Seller {
 }
 
 class InvoiceExtrasService {
+  /// [db] للاختبار فقط (قاعدة في الذاكرة)؛ البرنامج يستعمل قاعدته.
+  InvoiceExtrasService({Future<Database> Function()? db}) : _db = db ?? erpDb;
+  final Future<Database> Function() _db;
+
   Future<List<Seller>> sellers({bool activeOnly = true}) async {
-    final db = await erpDb();
+    final db = await _db();
     final r = await db.query('sellers', where: activeOnly ? 'is_active = 1' : null, orderBy: 'name');
     return r.map(Seller.fromMap).toList();
   }
@@ -37,7 +41,7 @@ class InvoiceExtrasService {
   Future<void> saveSeller({int? id, required String name, double commission = 0, String? phone, bool active = true}) async {
     if (name.trim().isEmpty) throw ErpException('اكتب اسم المندوب');
     if (commission < 0 || commission > 100) throw ErpException('نسبة العمولة بين 0 و 100');
-    final db = await erpDb();
+    final db = await _db();
     final row = {'name': name.trim(), 'commission_percent': commission, 'phone': phone, 'is_active': active ? 1 : 0};
     if (id == null) {
       await db.insert('sellers', {...row, 'created_at': DateTime.now().toIso8601String()});
@@ -47,7 +51,7 @@ class InvoiceExtrasService {
   }
 
   Future<Map<String, Object?>?> get(int invoiceId) async {
-    final db = await erpDb();
+    final db = await _db();
     final r = await db.query('invoice_extras', where: 'invoice_id = ?', whereArgs: [invoiceId], limit: 1);
     return r.isEmpty ? null : r.first;
   }
@@ -65,7 +69,7 @@ class InvoiceExtrasService {
     String? quoteRef,
     String? notes2,
   }) async {
-    final db = await erpDb();
+    final db = await _db();
     final inv = await db.query('invoices', columns: ['total_amount', 'discount', 'invoice_date'],
         where: 'id = ?', whereArgs: [invoiceId], limit: 1);
     if (inv.isEmpty) throw ErpException('الفاتورة غير موجودة');
@@ -75,10 +79,16 @@ class InvoiceExtrasService {
     final pct = commissionPercent ?? seller?.commissionPercent ?? 0;
     final amount = commissionAmount ?? roundMoney(net * pct / 100);
     if (amount < 0) throw ErpException('العمولة لا تكون سالبة');
+    // يحدّث أعمدته فقط: «البيانات الرسمية» (الرقم الضريبي، الاستحقاق) في الصف نفسه لا تُمسح
     await db.rawInsert('''
-      INSERT OR REPLACE INTO invoice_extras(invoice_id, seller_id, seller_name, commission_percent, commission_amount,
+      INSERT INTO invoice_extras(invoice_id, seller_id, seller_name, commission_percent, commission_amount,
         delivery_method, shipping_company, shipping_no, order_ref, quote_ref, notes2, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(invoice_id) DO UPDATE SET seller_id = excluded.seller_id, seller_name = excluded.seller_name,
+        commission_percent = excluded.commission_percent, commission_amount = excluded.commission_amount,
+        delivery_method = excluded.delivery_method, shipping_company = excluded.shipping_company,
+        shipping_no = excluded.shipping_no, order_ref = excluded.order_ref, quote_ref = excluded.quote_ref,
+        notes2 = excluded.notes2, updated_at = excluded.updated_at
     ''', [
       invoiceId,
       seller?.id,
@@ -99,7 +109,7 @@ class InvoiceExtrasService {
   /// الحقول الإضافية كما هي، والعمولة = نسبة المندوب × صافي الفاتورة بعد مرتجعاتها.
   /// المندوب نفسه ⇒ تبقى نسبته المسجّلة على الفاتورة (تغيير نسبة المندوب لاحقاً لا يمس القديم).
   Future<void> setSeller(int invoiceId, int? sellerId) async {
-    final db = await erpDb();
+    final db = await _db();
     final cur = await get(invoiceId);
     if (sellerId == null && (cur == null || cur['seller_id'] == null)) return;
     if (cur != null && cur['seller_id'] == sellerId) {
@@ -113,22 +123,19 @@ class InvoiceExtrasService {
     }
     final pct = s?.commissionPercent ?? 0;
     final net = await _netOf(db, invoiceId);
+    // أعمدة المندوب فقط: بقية الحقول الإضافية في الصف نفسه تبقى كما هي
     await db.rawInsert('''
-      INSERT OR REPLACE INTO invoice_extras(invoice_id, seller_id, seller_name, commission_percent, commission_amount,
-        delivery_method, shipping_company, shipping_no, order_ref, quote_ref, notes2, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO invoice_extras(invoice_id, seller_id, seller_name, commission_percent, commission_amount, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(invoice_id) DO UPDATE SET seller_id = excluded.seller_id, seller_name = excluded.seller_name,
+        commission_percent = excluded.commission_percent, commission_amount = excluded.commission_amount,
+        updated_at = excluded.updated_at
     ''', [
       invoiceId,
       s?.id,
       s?.name,
       pct,
       s == null ? 0 : roundMoney(net * pct / 100),
-      cur?['delivery_method'],
-      cur?['shipping_company'],
-      cur?['shipping_no'],
-      cur?['order_ref'],
-      cur?['quote_ref'],
-      cur?['notes2'],
       DateTime.now().toIso8601String(),
     ]);
   }
@@ -176,7 +183,7 @@ class InvoiceExtrasService {
 
   /// مبيعات وعمولات البائعين لفترة.
   Future<List<Map<String, Object?>>> sellerReport(DateTime? from, DateTime to) async {
-    final db = await erpDb();
+    final db = await _db();
     return db.rawQuery('''
       SELECT x.seller_name, COUNT(*) AS n,
              COALESCE(SUM(i.total_amount - COALESCE((SELECT SUM(r.total) FROM sales_returns r
@@ -191,7 +198,7 @@ class InvoiceExtrasService {
 
   /// رصيد العمولات المستحقة (غير المدفوعة) من الدفتر.
   Future<double> commissionsPayable() async {
-    final db = await erpDb();
+    final db = await _db();
     try {
       final acc = await Ledger.systemAccountId(db, 'commissions_payable');
       final r = await db.rawQuery(

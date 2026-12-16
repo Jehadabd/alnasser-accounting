@@ -1,21 +1,22 @@
 // lib/erp/delivery/delivery_screens.dart
 //
-// 🚚 شاشة شركات التوصيل: الطلبات (إضافة، حالة)، الشركات، وحساب كل شركة وتسويته.
-// التسجيل يدوي (لا توجد واجهة ربط عامة لشركات التوصيل العراقية).
+// 🚚 شاشة شركات التوصيل: اللوحة (الوسيط وكل الشركات)، الطلبات (إضافة، حالة)، الشركات وحساب كل
+// شركة وتسويته. «الوسيط» مربوط عبر خادم الناصر (حالاته تصل وحدها)؛ بقية الشركات تُسجَّل يدوياً.
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:provider/provider.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../providers/app_provider.dart';
 import '../../widgets/settings_kit.dart';
-import '../debts/customer_money.dart';
-import '../debts/receipt_screen.dart';
 import '../erp_common.dart';
 import '../pickers.dart';
 import 'delivery_models.dart';
 import 'delivery_store.dart';
+import 'delivery_dashboard.dart';
+import 'delivery_postings.dart' show PendingPostings;
+import 'delivery_settle_flow.dart';
+import 'waseet_account_panel.dart';
 import '../../services/save_lock.dart'; // 🔒 قفل الحفظ
 
 final _n = NumberFormat('#,##0', 'en');
@@ -78,13 +79,15 @@ class _DeliveryHubScreenState extends State<DeliveryHubScreen> {
   }
 
   Future<void> _editOrder([DeliveryOrder? o]) async {
-    if (_companies.where((c) => c.active).isEmpty) {
-      setToast(context, 'أضف شركة توصيل أولاً', error: true);
-      setState(() => _tab = 1);
+    if (_companies.where((c) => c.active && !c.isWaseet).isEmpty) {
+      setToast(context, 'أضف شركة توصيل (تسجيل يدوي) أولاً — طلبات الوسيط تُنشأ من الفاتورة', error: true);
+      setState(() => _tab = 2);
       return;
     }
     final saved = await showDialog<bool>(
-        context: context, builder: (_) => _OrderDialog(store: _store, companies: _companies, order: o));
+        context: context,
+        // 🔗 طلبات الوسيط تُنشأ من الفاتورة («المزيد» ← «التوصيل»)، لا يدوياً
+        builder: (_) => _OrderDialog(store: _store, companies: _companies.where((c) => !c.isWaseet).toList(), order: o));
     if (saved == true) await _load();
   }
 
@@ -95,6 +98,12 @@ class _DeliveryHubScreenState extends State<DeliveryHubScreen> {
 
   Future<void> _changeStatusUnlocked(DeliveryOrder o) async {
     if (o.settled) return;
+    // 🔗 طلبات الوسيط المرسلة: حالتها من الوسيط نفسه (اللوحة)، لا تُغيَّر يدوياً
+    if (o.isSent || o.ext?.ref != null) {
+      setToast(context, 'حالة طلبات الوسيط تصل منه تلقائياً — أفعالها في «اللوحة»');
+      setState(() => _tab = 0);
+      return;
+    }
     final to = await showModalBottomSheet<DeliveryStatus>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -131,24 +140,37 @@ class _DeliveryHubScreenState extends State<DeliveryHubScreen> {
     return SettingsScaffold(
       title: 'شركات التوصيل',
       icon: Icons.local_shipping_rounded,
-      subtitle: 'الطلبات وحالتها، وحساب كل شركة وتسويته',
+      subtitle: 'لوحة الشحنات، الطلبات وحالتها، وحساب كل شركة وتسويته',
       actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded))],
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _tab == 0 ? _editOrder() : _editCompany(),
-        icon: const Icon(Icons.add_rounded),
-        label: Text(_tab == 0 ? 'طلب توصيل' : 'شركة'),
-      ),
+      floatingActionButton: _tab == 0
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _tab == 1 ? _editOrder() : _editCompany(),
+              icon: const Icon(Icons.add_rounded),
+              label: Text(_tab == 1 ? 'طلب توصيل يدوي' : 'شركة'),
+            ),
       children: [
         SegmentedButton<int>(
           segments: const [
-            ButtonSegment(value: 0, label: Text('الطلبات'), icon: Icon(Icons.inventory_rounded)),
-            ButtonSegment(value: 1, label: Text('الشركات والحساب'), icon: Icon(Icons.business_rounded)),
+            ButtonSegment(value: 0, label: Text('اللوحة'), icon: Icon(Icons.dashboard_rounded)),
+            ButtonSegment(value: 1, label: Text('الطلبات'), icon: Icon(Icons.inventory_rounded)),
+            ButtonSegment(value: 2, label: Text('الشركات والحساب'), icon: Icon(Icons.business_rounded)),
           ],
           selected: {_tab},
-          onSelectionChanged: (s) => setState(() => _tab = s.first),
+          onSelectionChanged: (s) {
+            setState(() => _tab = s.first);
+            _load();
+          },
         ),
         const SizedBox(height: 12),
-        if (_loading) const LinearProgressIndicator() else if (_tab == 0) ..._ordersView() else ..._companiesView(),
+        if (_tab == 0)
+          DeliveryDashboard(key: ValueKey('dash_${_orders.length}'), store: _store, onOpenAccount: () => setState(() => _tab = 2))
+        else if (_loading)
+          const LinearProgressIndicator()
+        else if (_tab == 1)
+          ..._ordersView()
+        else
+          ..._companiesView(),
         const SizedBox(height: 80),
       ],
     );
@@ -208,6 +230,8 @@ class _DeliveryHubScreenState extends State<DeliveryHubScreen> {
       ];
 
   List<Widget> _companiesView() => [
+        WaseetAccountPanel(store: _store, onChanged: () => _load()),
+        const SizedBox(height: 12),
         const SetBanner(
           'الطريقة الصحيحة حسابياً: اربط الشركة بحساب في سجل الديون، واحفظ فاتورة الطلب ديناً على ذلك الحساب. '
           'عند التسوية تُسجَّل الأجور على حساب الشركة مصروفاً في «أجور شركات التوصيل»، ويُسجَّل ما تسلّمته '
@@ -241,7 +265,8 @@ class _CompanyCard extends StatefulWidget {
 
 class _CompanyCardState extends State<_CompanyCard> {
   DeliveryBalance? _b;
-  List<({int id, int feeFils, DateTime settledAt})> _unposted = const [];
+  PendingPostings _pending = const PendingPostings([], []);
+  late final _flow = DeliverySettleFlow(widget.store);
 
   @override
   void initState() {
@@ -251,12 +276,13 @@ class _CompanyCardState extends State<_CompanyCard> {
 
   Future<void> _load() async {
     try {
+      final postings = _flow.postings(context.read<AppProvider>());
       final o = await widget.store.orders(companyId: widget.company.id, unsettledOnly: true, limit: 100000);
-      final u = await widget.store.unpostedFees(widget.company.id!);
+      final p = await postings.pending(widget.company.id!);
       if (mounted) {
         setState(() {
           _b = DeliveryBalance.of(o);
-          _unposted = u;
+          _pending = p;
         });
       }
     } catch (e) {
@@ -264,82 +290,16 @@ class _CompanyCardState extends State<_CompanyCard> {
     }
   }
 
-  /// 🚚 أجور التسويات على حساب الشركة: تُنزَل من دينها وتُرحَّل مصروف «أجور شركات التوصيل».
-  /// كل تسوية بمعرّف محجوز مسبقاً ⇒ إعادة المحاولة لا تكرر الأجرة.
-  Future<void> _postFees() async {
-    final c = widget.company;
-    final pend = await widget.store.unpostedFees(c.id!);
-    if (pend.isEmpty || c.customerId == null || !mounted) return;
-    final total = pend.fold<int>(0, (s, p) => s + p.feeFils);
-    final ok = await confirmDialog(
-      context,
-      'أجور التوصيل',
-      'تسجيل أجور ${c.name} (${_m(total)} عن ${pend.length} تسوية) على حسابها في سجل الديون؟\n'
-          'تُنزَل من دين الشركة وتُرحَّل مصروفاً في «أجور شركات التوصيل» — لا خصماً مسموحاً.',
-      ok: 'تسجيل',
-    );
-    if (!ok || !mounted) return;
-    final app = context.read<AppProvider>();
-    try {
-      final done = await SaveLock.run(() async {
-        for (final p in pend) {
-          final uuid = await widget.store.feeTxUuid(p.id, () => const Uuid().v4());
-          await CustomerMoney.post(
-            null,
-            provider: app,
-            customerId: c.customerId!,
-            amount: -fromFils(p.feeFils),
-            kind: CustomerTxKind.deliveryFee,
-            note: 'أجور توصيل ${c.name} — تسوية رقم ${p.id}',
-            date: p.settledAt,
-            refType: 'delivery_settlement',
-            refId: p.id,
-            presetUuid: uuid,
-          );
-        }
-        return true;
-      });
-      if (done == true && mounted) setToast(context, 'سُجّلت أجور التوصيل ${_m(total)} على حساب ${c.name}');
-    } catch (e) {
-      if (mounted) setToast(context, '$e', error: true);
-    }
+  /// قيود تسويات سابقة لم تكتمل (انقطاع، أو شركة لم تكن مربوطة بحساب).
+  Future<void> _postPending() async {
+    await _flow.postPending(context, widget.company);
+    await widget.onChanged();
     await _load();
   }
 
   Future<void> _settle() async {
-    final b = _b;
-    if (b == null || b.orders.isEmpty) return;
-    final c = widget.company;
-    final ok = await confirmDialog(
-      context,
-      'تسوية حساب ${c.name}',
-      '${b.delivered} مسلّم و${b.returned} راجع\n'
-          'التحصيل: ${_m(b.codFils)}\nالأجور: ${_m(b.feeFils)}\nالصافي المستحق لك: ${_m(b.netFils)}\n\n'
-          'تُعلَّم الطلبات «مُسوّاة» ولا تُعدَّل بعدها. قبض المال يُسجَّل بوصل قبض بعدها.',
-      ok: 'تسوية',
-    );
-    if (!ok || !mounted) return;
-    try {
-      // 🔒 التسوية وحدها تحت القفل: وصل القبض بعدها شاشة لها قفلها
-      final r = await SaveLock.run(() => widget.store.settle(c.id!));
-      if (r == null || !mounted) return;
-      setToast(context, 'سُوّيت ${r.balance.orders.length} طلباً — الصافي ${_m(r.balance.netFils)}');
-      await widget.onChanged();
-      await _load();
-      if (c.customerId != null && mounted) {
-        if (r.balance.feeFils > 0) await _postFees();
-        if (!mounted) return;
-        final go = await confirmDialog(context, 'وصل القبض',
-            'افتح «وصل قبض» لحساب ${c.name} الآن؟ اكتب فيه ما تسلّمته فعلاً (الصافي ${_m(r.balance.netFils)}).',
-            ok: 'فتح الوصل');
-        if (go && mounted) {
-          await Navigator.push(context,
-              MaterialPageRoute(builder: (_) => ReceiptScreen(customer: PartyLite(c.customerId!, c.name, c.phone, 0))));
-        }
-      }
-    } catch (e) {
-      if (mounted) setToast(context, '$e', error: true);
-    }
+    if (await _flow.settle(context, widget.company)) await widget.onChanged();
+    await _load();
   }
 
   @override
@@ -358,11 +318,12 @@ class _CompanyCardState extends State<_CompanyCard> {
               Text('قيد التوصيل: ${b.open} • مسلّم غير مُسوّى: ${b.delivered} • راجع: ${b.returned}'),
               Text('التحصيل ${_m(b.codFils)} − الأجور ${_m(b.feeFils)} = الصافي لك ${_m(b.netFils)}',
                   style: const TextStyle(fontWeight: FontWeight.w800)),
-              if (_unposted.isNotEmpty)
+              if (!_pending.isEmpty)
                 Text(
-                  c.customerId == null
-                      ? 'أجور تسويات سابقة غير مسجّلة: ${_m(_unposted.fold<int>(0, (s, p) => s + p.feeFils))} — اربط الشركة بحساب في سجل الديون لتسجيلها'
-                      : 'أجور تسويات سابقة غير مسجّلة على حساب الشركة: ${_m(_unposted.fold<int>(0, (s, p) => s + p.feeFils))}',
+                  'قيود تسويات سابقة لم تُسجَّل: ${[
+                    if (_pending.transfers.isNotEmpty) 'نقل ${_pending.transfers.length} فاتورة (${_m(_pending.transferFils)})',
+                    if (_pending.fees.isNotEmpty) 'أجور ${_m(_pending.feeFils)}',
+                  ].join(' و')}${c.customerId == null && !c.isWaseet ? ' — اربط الشركة بحساب في سجل الديون لتسجيلها' : ''}',
                   style: const TextStyle(color: kSetOrange, fontWeight: FontWeight.w700),
                 ),
               const SizedBox(height: 8),
@@ -372,11 +333,11 @@ class _CompanyCardState extends State<_CompanyCard> {
                   icon: const Icon(Icons.handshake_rounded),
                   label: const Text('تسوية الحساب'),
                 ),
-                if (_unposted.isNotEmpty && c.customerId != null)
+                if (!_pending.isEmpty && (c.customerId != null || c.isWaseet))
                   OutlinedButton.icon(
-                    onPressed: _postFees,
+                    onPressed: _postPending,
                     icon: const Icon(Icons.receipt_long_rounded),
-                    label: const Text('تسجيل الأجور على حساب الشركة'),
+                    label: const Text('تسجيل القيود على سجل الديون'),
                   ),
               ]),
             ]),

@@ -19,6 +19,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:alnaser/erp/control/control_common.dart' show kCountTolerance;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';
@@ -270,6 +271,10 @@ void main() {
             } else if ('${r['err']}'.contains('مرحّل سابقاً')) {
               depMonth++;
               count('رُفض كما يجب: إهلاك شهر مرحّل سابقاً');
+            } else if ('${r['err']}'.contains('الإهلاك بالتسلسل')) {
+              // أُلغيت دورة شهر سابق ⇒ فجوة؛ البرنامج يفرض التسلسل فنعود لنملأها من البداية
+              depMonth = 0;
+              count('رُفض كما يجب: إهلاك يقفز فوق شهر غير مرحّل');
             } else if ('${r['err']}'.contains('لا يوجد ما يُهلك')) {
               depMonth++;
               count('إهلاك: لا أصل قابل في $period');
@@ -348,7 +353,9 @@ void main() {
           final before = box[b]!;
           final bal = (await op('boxBalances')).map((k, v) => MapEntry(int.parse(k), (v as num).toDouble()));
           final moved = (bal[b] ?? 0) - before;
-          if ((moved - (counted - expected)).abs() > 0.005) {
+          // فرق أقل من دينار (kCountTolerance) لا يُرحَّل — أصغر من أي ورقة نقدية
+          final shouldMove = (counted - expected).abs() >= kCountTolerance ? counted - expected : 0.0;
+          if ((moved - shouldMove).abs() > 0.005) {
             bad('$label: ترحيل الجرد حرّك الصندوق $moved والفرق المعدود ${counted - expected}');
           }
           box[b] = bal[b] ?? 0;

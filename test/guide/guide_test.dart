@@ -35,6 +35,20 @@ void main() {
       expect(first('وين الإيصالات بالكاشير'), 'إيصالات الكاشير');
       expect(first('كيف أضيف موظف'), 'إضافة موظف وصلاحياته');
       expect(first('كيف أرجع فاتورة'), 'تعديل فاتورة أو إرجاعها');
+      // داخل الشاشات والشروح اليدوية
+      expect(first('كيف أسحب أموال من رأس المال'), 'سحب المالك (مسحوبات من رأس المال)');
+      expect(first('كيف أضيف دين'), 'إضافة دين أو تسديد لعميل');
+      expect(first('كيف أضيف موعد مطالبة بالسداد'), 'إضافة موعد مطالبة بالسداد وضبطه');
+      expect(first('أين الرقم الضريبي'), 'الرقم الضريبي');
+      expect(first('ما هو فحص السلامة المالية'), 'فحص السلامة المالية للعميل');
+    });
+
+    test('الخريطة تغطي ما داخل الشاشات، والخطوات بعد الأزرار تظهر في الطريق', () {
+      expect(_kb.topics.length, greaterThan(2000));
+      final t = _topic('فحص السلامة المالية للعميل');
+      expect(t.path, ['home:سجل الديون']);
+      expect(t.steps, ['صفحة العميل (اضغط اسم العميل)']);
+      expect(t.breadcrumb, 'الرئيسية ← سجل الديون ← صفحة العميل (اضغط اسم العميل)');
     });
 
     test('الجواب المحلي يكفي للسؤال الواضح، والسؤال الغامض أو خارج البرنامج يذهب للنموذج', () {
@@ -127,6 +141,29 @@ void main() {
       expect(find.text('فاتورة غير محفوظة'), findsOneWidget);
       expect(find.textContaining('أغلق الشاشة المفتوحة أولاً'), findsOneWidget);
       await _end(t);
+    });
+
+    testWidgets('خطوات بعد الأزرار: يصل بالإطار ثم يقول الباقي بالكلمات وينتظر «فهمت»', (t) async {
+      await _app(t);
+      final run = GuideCoach.instance.start(
+          const GuideTopic(
+              id: 'kS',
+              title: 'فحص السلامة',
+              area: '',
+              text: 'يقارن الرصيد',
+              keys: [],
+              path: ['home:المخزون'],
+              steps: ['صفحة العميل (اضغط اسم العميل)', 'خيارات إضافية']),
+          GuideMode.go);
+      await _settle(t);
+      expect(find.text('شاشة المخزون'), findsOneWidget);
+      expect(find.textContaining('① صفحة العميل (اضغط اسم العميل)'), findsOneWidget);
+      expect(find.textContaining('② خيارات إضافية'), findsOneWidget);
+      expect(GuideCoach.instance.active, isTrue, reason: 'يبقى حتى يضغط المستخدم «فهمت»');
+      await t.tap(find.text('فهمت'));
+      await _settle(t);
+      await run;
+      expect(GuideCoach.instance.active, isFalse);
     });
 
     testWidgets('زر غير موجود (لا صلاحية أو غير مفعّل): يقول ذلك ولا يفتح شيئاً', (t) async {

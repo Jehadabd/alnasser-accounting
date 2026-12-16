@@ -461,7 +461,8 @@ class CashFlow {
         kind == 'cheque' ||
         kind == 'cheque_bounce' ||
         kind == 'reconcile' ||
-        kind == 'delivery_fee') {
+        kind == 'delivery_fee' ||
+        kind == 'delivery_transfer') {
       return 'non_cash';
     }
     if (type == 'manual_debt' || type == 'opening_balance' || type == 'Debt_Added') return 'manual_debt';

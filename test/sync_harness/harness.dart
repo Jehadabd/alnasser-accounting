@@ -20,6 +20,14 @@ import 'cloud.dart';
 import 'device.dart';
 import 'protocol.dart';
 
+/// 🛡️ رفض مقصود من حماية المرتجعات (lib/erp/sales/invoice_returns.dart): فاتورة عليها مرتجع
+/// مبيعات مُرحَّل لا يتغيّر عميلها ولا تنقص مادتها تحت ما أُرجع منها. ليس «رفض حفظ سليم».
+bool isReturnGuard(Object? err) {
+  final e = '${err ?? ''}';
+  return e.contains('على هذه الفاتورة مرتجع مبيعات مُرحَّل') ||
+      (e.contains('لا يمكن إنقاص «') && e.contains('بمرتجع مبيعات'));
+}
+
 class DeviceHandle {
   final String name;
   final String dir;

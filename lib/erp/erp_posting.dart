@@ -63,6 +63,9 @@ class ErpPosting {
       case 'delivery_fee':
         // 🚚 أجرة شركة التوصيل تُنزَل من ذمتها: مدين «أجور شركات التوصيل» / دائن الذمم
         return Ledger.systemAccountId(db, 'delivery_expense');
+      case 'delivery_transfer':
+        // 📒 نقل دين فاتورة مسلَّمة من الزبون إلى شركة التوصيل: طرفاه على حساب وسيط يتصفّر
+        return Ledger.systemAccountId(db, 'delivery_transit');
       default:
         throw LedgerException('نوع معاملة غير معروف: $kind');
     }
@@ -82,6 +85,8 @@ class ErpPosting {
         return 'فرق مطابقة رصيد';
       case 'delivery_fee':
         return 'أجور توصيل (شركة التوصيل)';
+      case 'delivery_transfer':
+        return 'نقل دين فاتورة مسلَّمة إلى شركة التوصيل';
       default:
         return kind;
     }

@@ -275,7 +275,11 @@ async function runNotes(store, shopId, deps) {
     const secrets = await store.shopSecrets(shop);
     const llm = shopLlm({ store, env: deps.env, shop, secrets, fetchFn: deps.fetchFn ?? fetch, item: 'other' });
     const cap = Math.floor(Number(shop?.settings?.dailyCap ?? deps.env?.DAILY_LLM_CAP ?? 1500) * NOTES.QUOTA_SHARE);
-    return await enrichNotes({ store, llm, shopId, quota: () => store.takeLlmQuota(shopId, cap) });
+    try {
+      return await enrichNotes({ store, llm, shopId, quota: () => store.takeLlmQuota(shopId, cap) });
+    } finally {
+      await llm.meter.flush();
+    }
   } catch {
     return { done: 0, failed: 0 };
   }

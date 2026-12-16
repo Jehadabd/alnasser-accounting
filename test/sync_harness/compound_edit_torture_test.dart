@@ -485,6 +485,8 @@ void main() {
             count('رُفض كما يجب: رصيد العميل القديم يصير سالباً');
           } else if (neg == 'gray') {
             count('رفض على حدّ الفلس (رصيد ≈ صفر)');
+          } else if (isReturnGuard(r['err'])) {
+            count('رُفض كما يجب: حماية مرتجع مُرحَّل');
           } else {
             problems.add('$label: رُفض حفظ سليم (${'${r['err']}'.split('\n').first})');
           }

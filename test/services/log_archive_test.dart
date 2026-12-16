@@ -27,9 +27,11 @@ void main() {
         kind TEXT NOT NULL, customer_id INTEGER, invoice_id INTEGER, tx_uuid TEXT, tx_type TEXT, tx_date TEXT,
         old_value REAL, new_value REAL, tx_sum REAL, note TEXT)''');
     // 2023 و 2024 قديمة (تُنقل)، 2025 و 2026 تبقى (السنة الماضية + هذه)
+    // دفعة واحدة في معاملة (10,000 إدراج منفرد على القرص يتجاوز مهلة الاختبار في ويندوز)
+    final batch = main.batch();
     for (final y in [2023, 2024, 2025, 2026]) {
       for (var k = 0; k < 2500; k++) {
-        await main.insert('financial_audit_log', {
+        batch.insert('financial_audit_log', {
           'operation_type': 'invoice_create',
           'entity_type': 'invoice',
           'entity_id': y * 10000 + k,
@@ -37,7 +39,7 @@ void main() {
           'created_at': DateTime(y, 3, 1).add(Duration(minutes: k)).toIso8601String(),
         });
       }
-      await main.insert('fin_black_box', {
+      batch.insert('fin_black_box', {
         'at': '$y-02-01T10:00:00',
         'kind': 'debt',
         'customer_id': 7,
@@ -45,6 +47,7 @@ void main() {
         'new_value': y.toDouble(),
       });
     }
+    await batch.commit(noResult: true);
   });
   tearDown(() async {
     await main.close();

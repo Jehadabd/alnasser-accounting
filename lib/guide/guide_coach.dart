@@ -62,7 +62,7 @@ class GuideCoach extends ChangeNotifier {
       if (steps.isNotEmpty && !await _reachStart(steps.first, run)) return;
       for (var i = 0; i < steps.length; i++) {
         if (run != _run) return;
-        final last = i == steps.length - 1 && topic.focus == null;
+        final last = i == steps.length - 1 && topic.focus == null && topic.steps.isEmpty;
         final ok = mode == GuideMode.go ? await _press(steps[i], run) : await _waitUserTap(steps[i], run, i);
         if (!ok) return;
         if (last) break;
@@ -71,6 +71,10 @@ class GuideCoach extends ChangeNotifier {
       final focus = topic.focus;
       if (focus != null) {
         await _showFocus(focus, run);
+      } else if (topic.steps.isNotEmpty) {
+        // ما بعد الأزرار المؤشَّرة يضغطه المستخدم بنفسه: نقوله بالكلمات ولا نخمّن مكانه
+        _say(run, null, _remaining(topic), finalStep: true);
+        await _waitClose(run, const Duration(minutes: 5));
       } else {
         _say(run, null, mode == GuideMode.go ? 'وصلت إلى «${targetLabel(steps.isEmpty ? topic.title : steps.last)}» ✅' : 'أحسنت، وصلت ✅',
             finalStep: true);
@@ -79,6 +83,13 @@ class GuideCoach extends ChangeNotifier {
     } finally {
       if (run == _run) stop();
     }
+  }
+
+  /// «من هنا: ① … ② …» ثم الشرح.
+  static String _remaining(GuideTopic t) {
+    const nums = ['①', '②', '③', '④', '⑤', '⑥'];
+    final lines = [for (var i = 0; i < t.steps.length; i++) '${nums[i.clamp(0, nums.length - 1)]} ${t.steps[i]}'];
+    return 'من هنا أكمل بنفسك:\n${lines.join('\n')}\n\n«${t.title}»: ${t.text}';
   }
 
   /// إنهاء فوري (زر «إنهاء» أو بدء شرح آخر).

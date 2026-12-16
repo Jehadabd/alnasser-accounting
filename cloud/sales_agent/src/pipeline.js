@@ -237,7 +237,9 @@ export async function answerPhoto({ store, env, conv, settings, secrets, shop, c
   let found;
   try {
     found = await matchScreenshot({ store, llm, shopId: conv.shop_id, image });
+    await llm.meter.flush();
   } catch (e) {
+    await llm.meter.flush();
     await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'photo_failed', detail: clip(e?.message, 200) });
     return toHuman('تعذّر تحليل الصورة');
   }
@@ -379,16 +381,22 @@ export async function think({ store, env, conv, settings, secrets, shop, notify,
     if (d) images.push(d);
   }
 
+  // 📏 قياس التوكنز: استدعاءات هذا الرد تُجمع وتُكتب مرة واحدة (لا يوقف الرد إن فشل)
+  llm.meter.startReply();
   try {
     const r = await reply({ store, llm, conv, settings, linkHits, images, notify, onRound });
+    llm.meter.endReply();
+    await llm.meter.flush();
     // after: يستدعيه المستدعي بعد إرسال الرد (تلخيص ما قبل آخر KEEP رسالة)
     const after = async () => {
       try {
         await compactMemory({ store, llm, conv: await store.getConversation(conv.id) });
       } catch {}
+      await llm.meter.flush();
     };
     return { text: r.text, status: r.orderId ? 'order' : r.handoff ? 'handoff' : 'replied', after };
   } catch (e) {
+    await llm.meter.flush();
     // فشل عابر وهناك طابور: الزبون ينتظر قليلاً بدل أن يُحوَّل لموظف فوراً
     if (queue && !final && e?.retryable) {
       await logError(store, { shopId: conv.shop_id, platform: conv.platform, kind: 'llm_queued', detail: clip(e?.message, 300) });

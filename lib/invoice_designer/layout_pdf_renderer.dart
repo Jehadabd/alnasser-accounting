@@ -54,8 +54,10 @@ class LayoutPdfRenderer {
     final rowH = table.d('rowHeight', 8).clamp(3.0, 60.0).toDouble();
     final headH = table.d('headerHeight', rowH).clamp(3.0, 60.0).toDouble();
     final tBottom = table.y + table.h;
-    // 🛡️ «شروط الضمان» تحت آخر بند: تشغل صفوفاً من الجدول في الصفحة الأخيرة
-    final note = table.b('warrantyNote', true) ? data.warrantyNote : '';
+    // 🛡️🧾 «شروط الضمان» والبيانات الرسمية تحت آخر بند: تشغل صفوفاً من الجدول في الصفحة الأخيرة.
+    //    إطفاء «شروط الضمان» في التصميم يُبقي البيانات الرسمية (يحتاجها من طلبها).
+    final note = table.b('warrantyNote', true) ? data.noteUnderTable : data.field('officialInfo').trim();
+    final noteTitle = data.noteUnderTableTitle;
     final noteRows = _noteRows(note, table, rowH);
     bool below(LayoutElement e) =>
         e.type != ElType.watermark && e.type != ElType.pageNo && e.y >= tBottom - 0.5;
@@ -69,7 +71,7 @@ class LayoutPdfRenderer {
         for (final e in layout.elements)
           if (e.type == ElType.table)
             _at(e, 0, e.w, need,
-                _table(e, cols, rows, 0, rows.length, rowH, headH, 0, note: note, noteH: noteRows * rowH))
+                _table(e, cols, rows, 0, rows.length, rowH, headH, 0, note: note, noteTitle: noteTitle, noteH: noteRows * rowH))
           else
             _place(e, data, below(e) ? shift : 0),
       ]));
@@ -99,7 +101,7 @@ class LayoutPdfRenderer {
             _at(e, 0, e.w, e.h - shrink,
                 _table(e, cols, rows, start, end, rowH, headH,
                     fill ? math.max(0, cap - (end - start) - noteHere) : 0,
-                    note: noteHere > 0 ? note : '', noteH: noteHere * rowH))
+                    note: noteHere > 0 ? note : '', noteTitle: noteTitle, noteH: noteHere * rowH))
           else if (!below(e) || last || e.b('everyPage', false))
             _place(e, data, below(e) && !e.b('everyPage', false) ? -shrink : 0, page: p + 1, pages: pages),
       ]));
@@ -345,7 +347,7 @@ class LayoutPdfRenderer {
 
   static pw.Widget _table(LayoutElement t, List<Map<String, dynamic>> cols, List<Map<String, String>> rows,
       int start, int end, double rowH, double headH, int emptyRows,
-      {String note = '', double noteH = 0}) {
+      {String note = '', String noteTitle = 'شروط الضمان', double noteH = 0}) {
     if (cols.isEmpty) return pw.SizedBox();
     final fs = t.d('fontSize', 10);
     final mode = LayoutRules.tableBorders(t);
@@ -408,7 +410,7 @@ class LayoutPdfRenderer {
         row([for (final c in cols) '${c['label'] ?? ''}'], header: true),
         for (var r = start; r < end; r++)
           row([for (final c in cols) rows[r]['${c['id']}'] ?? ''], header: false, index: r),
-        // 🛡️ شروط الضمان تحت آخر بند، بعرض الجدول كله
+        // 🛡️🧾 شروط الضمان والبيانات الرسمية تحت آخر بند، بعرض الجدول كله
         if (note.isNotEmpty && noteH > 0)
           pw.Container(
             height: noteH * mm,
@@ -416,7 +418,7 @@ class LayoutPdfRenderer {
             padding: const pw.EdgeInsets.symmetric(horizontal: 2 * PdfPageFormat.mm, vertical: 1 * PdfPageFormat.mm),
             decoration: pw.BoxDecoration(border: pw.Border(top: side)),
             child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
-              pw.Text('شروط الضمان',
+              pw.Text(noteTitle,
                   style: _style(fs * 0.9, bold: true, color: textColor), textDirection: pw.TextDirection.rtl),
               pw.Text(note,
                   style: _style(fs * 0.9, color: textColor),

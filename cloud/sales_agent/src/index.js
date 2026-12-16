@@ -7,6 +7,7 @@
 //   GET|POST /webhooks/meta/s/<hookId>   نفسه لتطبيق ميتا الخاص بمحل (سرّه ورمز تحققه من meta_apps)
 //   *    /oauth/meta/...         الطريقة الثالثة: ربط ماسنجر وإنستغرام بتسجيل الدخول بفيسبوك — انظر oauth.js
 //   *    /api/v1/...             برنامج الحاسوب (ترخيص موقَّع) — انظر api.js
+//   *    /api/v1/delivery/...    التوصيل عبر الوسيط (أي نسخة مرخّصة) — انظر delivery/delivery_api.js
 //   GET  /api/v1/live            WebSocket: حدث فوري للبرنامج عند طلب أو تعليق جديد — انظر hub.js (ربط HUB)
 //   POST /webhooks/gupshup/<hook> رسائل واتساب عبر Gupshup (رابط سري لكل رقم) — انظر channels/gupshup.js
 //   POST /webhooks/telegram      بوت التنبيهات الموحّد (ربط المحل بضغطة) — انظر channels/telegram.js
@@ -37,8 +38,13 @@ import { handleGuide } from './guide.js';
 import { gsEnrich } from './channels/gupshup.js';
 import { telegramWebhook } from './channels/telegram.js';
 import { daily } from './reports.js';
+import { deliveryService, handleDelivery } from './delivery/delivery_api.js';
+import { pollDeliveries } from './delivery/delivery_poll.js';
 
 export { InboxHub } from './hub.js';
+
+/** يطابق wrangler.toml [triggers]. */
+export const DELIVERY_CRON = '*/15 * * * *';
 
 export function makeHandler({ fetchFn } = {}) {
   return {
@@ -91,6 +97,10 @@ export function makeHandler({ fetchFn } = {}) {
         // ✨ مساعد الناصر: لكل نسخة مرخّصة، بمسار منفصل لا يفتح بقية واجهة المحل
         if (url.pathname === '/api/v1/guide') {
           return await handleGuide(request, deps);
+        }
+        // 🚚 التوصيل (الوسيط): لكل نسخة مرخّصة، بمسار منفصل — انظر delivery/delivery_api.js
+        if (url.pathname.startsWith('/api/v1/delivery/')) {
+          return await handleDelivery(request, url, deps);
         }
         if (url.pathname.startsWith('/api/v1/')) {
           return await handleApi(request, url, deps);
@@ -165,7 +175,13 @@ async function gupshupWebhook(request, ctx, deps, hookId) {
 const handler = makeHandler();
 export default {
   fetch: handler.fetch,
-  async scheduled(_event, env, ctx) {
-    ctx.waitUntil(daily(env, new Store(env.DB, env.ENC_KEY)).catch((e) => console.error('daily', e?.stack || e)));
+  async scheduled(event, env, ctx) {
+    const store = new Store(env.DB, env.ENC_KEY);
+    // كل 15 دقيقة: حالات شحنات الوسيط. يومياً 03:00 UTC: التقرير والتنظيف
+    if (event?.cron === DELIVERY_CRON) {
+      ctx.waitUntil(pollDeliveries(deliveryService({ store, env, fetchFn: fetch })).catch((e) => console.error('delivery', e?.stack || e)));
+      return;
+    }
+    ctx.waitUntil(daily(env, store).catch((e) => console.error('daily', e?.stack || e)));
   },
 };

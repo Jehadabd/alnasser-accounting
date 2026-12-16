@@ -20,6 +20,7 @@ class GuideTopic {
     required this.text,
     required this.keys,
     required this.path,
+    this.steps = const [],
     this.focus,
     this.perm,
   });
@@ -31,6 +32,7 @@ class GuideTopic {
         text: '${j['text'] ?? ''}',
         keys: [for (final k in (j['keys'] as List? ?? const [])) '$k'],
         path: [for (final p in (j['path'] as List? ?? const [])) '$p'],
+        steps: [for (final p in (j['steps'] as List? ?? const [])) '$p'],
         focus: j['focus'] as String?,
         perm: j['perm'] as String?,
       );
@@ -44,12 +46,15 @@ class GuideTopic {
   /// أهداف تُضغط بالترتيب (home:… ثم tile:… …).
   final List<String> path;
 
+  /// خطوات بعد [path] يضغطها المستخدم بنفسه (لا إطار عليها): «صفحة العميل (اضغط اسم العميل)».
+  final List<String> steps;
+
   /// هدف يُؤشَّر عليه في النهاية دون ضغطه.
   final String? focus;
   final String? perm;
 
   /// «الرئيسية ← المخزون ← المواد».
-  String get breadcrumb => ['الرئيسية', ...path.map(targetLabel)].join(' ← ');
+  String get breadcrumb => ['الرئيسية', ...path.map(targetLabel), ...steps].join(' ← ');
 
   /// هل يحتاج المسار شيئاً غير زر «مساعد الناصر» نفسه؟
   bool get navigable => path.isNotEmpty && !(path.length == 1 && path.first == 'ui:مساعد الناصر');

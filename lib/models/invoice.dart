@@ -183,7 +183,8 @@ class Invoice {
       amountPaidOnInvoiceCents: finalPaidCents,
       loadingFee: (map['loading_fee'] as num?)?.toDouble() ?? 0.0,
       createdAt: DateTime.parse(map['created_at']),
-      lastModifiedAt: DateTime.parse(map['last_modified_at']),
+      // سجل قديم/منقول بلا «آخر تعديل» لا يُسقط قائمة الفواتير كلها: يُعدّ آخر تعديل وقتَ إنشائه
+      lastModifiedAt: DateTime.tryParse('${map['last_modified_at'] ?? ''}') ?? DateTime.parse(map['created_at']),
       customerId: map['customer_id'] as int?,
       status: map['status'] as String? ?? 'محفوظة',
       returnAmount: (map['return_amount'] as num?)?.toDouble() ?? 0.0,

@@ -172,6 +172,54 @@ export class Store {
     } catch {}
   }
 
+  /**
+   * 📏 قياس النماذج (usage_meter.js): rows = [[model, {calls, prompt, cached, completion, cacheKnown}]]،
+   * reply = مجاميع الردود المكتملة أو null. كتابة واحدة مجمّعة.
+   */
+  async addLlmUsage(shopId, day, item, rows, reply) {
+    const stmts = rows.map(([model, r]) =>
+      this.db
+        .prepare(
+          `INSERT INTO llm_usage (day, shop_id, item, model, calls, prompt, cached, completion, cache_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(day, shop_id, item, model) DO UPDATE SET calls = calls + excluded.calls, prompt = prompt + excluded.prompt,
+             cached = cached + excluded.cached, completion = completion + excluded.completion, cache_known = cache_known + excluded.cache_known`,
+        )
+        .bind(day, shopId, item, model, r.calls, r.prompt, r.cached, r.completion, r.cacheKnown),
+    );
+    if (reply) {
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT INTO reply_usage (day, shop_id, replies, calls, prompt, cached, completion, max_calls, max_prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(day, shop_id) DO UPDATE SET replies = replies + excluded.replies, calls = calls + excluded.calls,
+               prompt = prompt + excluded.prompt, cached = cached + excluded.cached, completion = completion + excluded.completion,
+               max_calls = MAX(max_calls, excluded.max_calls), max_prompt = MAX(max_prompt, excluded.max_prompt)`,
+          )
+          .bind(day, shopId, reply.replies, reply.calls, reply.prompt, reply.cached, reply.completion, reply.maxCalls, reply.maxPrompt),
+      );
+    }
+    if (stmts.length) await this._batch(stmts);
+  }
+
+  /** قياس فترة [from, to]: {models: لكل محل وبند ونموذج، replies: لكل محل}. shopId اختياري. */
+  async llmUsageBetween(from, to, shopId = null) {
+    const where = `day >= ? AND day <= ?${shopId ? ' AND shop_id = ?' : ''}`;
+    const args = shopId ? [from, to, shopId] : [from, to];
+    const [m, r] = await Promise.all([
+      this.db
+        .prepare(`SELECT shop_id, item, model, SUM(calls) calls, SUM(prompt) prompt, SUM(cached) cached, SUM(completion) completion, SUM(cache_known) cache_known
+                  FROM llm_usage WHERE ${where} GROUP BY shop_id, item, model`)
+        .bind(...args)
+        .all(),
+      this.db
+        .prepare(`SELECT shop_id, SUM(replies) replies, SUM(calls) calls, SUM(prompt) prompt, SUM(cached) cached, SUM(completion) completion,
+                    MAX(max_calls) max_calls, MAX(max_prompt) max_prompt FROM reply_usage WHERE ${where} GROUP BY shop_id`)
+        .bind(...args)
+        .all(),
+    ]);
+    return { models: m.results ?? [], replies: r.results ?? [] };
+  }
+
   /** مصروف فترة [from, to] (YYYY-MM-DD) لكل محل ومنصة. */
   async spendBetween(from, to) {
     const { results } = await this.db

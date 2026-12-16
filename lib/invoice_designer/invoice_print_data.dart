@@ -92,6 +92,19 @@ class InvoicePrintData {
   /// «شروط الضمان» تُطبع تحت جدول المواد (فارغ إن لم تكن).
   String get warrantyNote => field('warrantyTerms');
 
+  /// 🧾 ما يُطبع تحت آخر بند: البيانات الرسمية من «المزيد» (InvoiceOfficial.lines) ثم شروط الضمان.
+  /// فارغ إن خلا منهما — فلا يتغير شكل فاتورة لا تستعملهما.
+  String get noteUnderTable {
+    final official = field('officialInfo').trim();
+    final terms = warrantyNote.trim();
+    if (official.isEmpty) return terms;
+    if (terms.isEmpty) return official;
+    return '$official\nشروط الضمان: $terms';
+  }
+
+  /// عنوان مربع ما تحت الجدول.
+  String get noteUnderTableTitle => field('officialInfo').trim().isEmpty ? 'شروط الضمان' : 'بيانات الفاتورة';
+
   /// ⚖️ مفتاح مخفي في صف المادة: وزنها بالكيلو (الوحدة الأساسية × عددها) — DesignedRows.
   static const String weightKey = '_weightKg';
 

@@ -574,6 +574,8 @@ void main() {
             final after = (oldCust != null && delta < -0.005) ? await localDebt(on, oldCust) : null;
             if (after != null && verdict(delta, after) != 'no') {
               count('رفض بعد وصول مزامنة أثناء الحفظ');
+            } else if (isReturnGuard(r['err'])) {
+              count('رُفض كما يجب: حماية مرتجع مُرحَّل');
             } else {
               problems.add('$label: رُفض حفظ سليم (${'${r['err']}'.split('\n').first})');
             }

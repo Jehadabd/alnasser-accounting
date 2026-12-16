@@ -378,6 +378,8 @@ void main() {
             count('رُفض كما يجب: $reason');
           } else if (policyMayReject || wouldGoNegative(inv, x) || localOnly) {
             count('رفض مشروع: ${'${r['err']}'.split('\n').first}');
+          } else if (isReturnGuard(r['err'])) {
+            count('رُفض كما يجب: حماية مرتجع مُرحَّل');
           } else {
             problems.add('$label: رُفض حفظ سليم (${r['err']})');
           }

@@ -36,8 +36,14 @@ class _Line {
 }
 
 class ReceiptScreen extends StatefulWidget {
-  const ReceiptScreen({super.key, this.customer});
+  const ReceiptScreen({super.key, this.customer, this.amount, this.note});
   final PartyLite? customer;
+
+  /// مبلغ مقترح لسطر [customer] (دينار) — يبقى قابلاً للتعديل (مثلاً صافي تسوية شركة توصيل).
+  final double? amount;
+
+  /// ملاحظة مقترحة للوصل.
+  final String? note;
 
   @override
   State<ReceiptScreen> createState() => _ReceiptScreenState();
@@ -60,9 +66,13 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
   void initState() {
     super.initState();
     if (widget.customer != null) {
-      _lines.add(_Line(widget.customer!));
+      final l = _Line(widget.customer!);
+      final a = widget.amount;
+      if (a != null && a > 0) l.amount.text = a == a.roundToDouble() ? a.toStringAsFixed(0) : '$a';
+      _lines.add(l);
       _refreshBalance(widget.customer!.id);
     }
+    if (widget.note != null) _notes.text = widget.note!;
     CurrencyService().all().then((c) {
       if (mounted) setState(() => _currencies = c);
     });

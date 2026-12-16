@@ -71,3 +71,26 @@ export async function authenticateShop(request, env) {
   if (!allow.ok) throw new HttpError(403, allow.why, 'not_allowed');
   return { shopId: String(payload.lic), payload };
 }
+
+/**
+ * أي ترخيص محل صالح للبرنامج وغير منتهٍ (لا يُشترط فتح ميزة): لمسارات لكل النسخ المرخّصة
+ * (مساعد الناصر، التوصيل) لا تفتح بقية واجهة المحل.
+ */
+export function anyLicenseAllows(p, now = Date.now()) {
+  if (!p || typeof p !== 'object') return false;
+  if (p.typ) return false; // تذكرة أدمن ليست محلاً
+  if (p.app && p.app !== 'alnasser') return false;
+  if (!p.lic) return false;
+  const until = Number(p.grc ?? p.exp ?? 0);
+  return !(until && now > until);
+}
+
+/** «Authorization: License <token>» ← رقم الترخيص، لأي نسخة مرخّصة غير منتهية. */
+export async function authenticateLicensed(request, env) {
+  const m = /^License\s+(.+)$/i.exec(request.headers.get('authorization') || '');
+  if (!m) throw new HttpError(401, 'يلزم ترخيص البرنامج', 'no_license');
+  const p = await verifyLicense(m[1], env.LICENSE_PUBLIC_KEY_HEX);
+  if (!p) throw new HttpError(401, 'توقيع الترخيص غير صالح', 'bad_license');
+  if (!anyLicenseAllows(p)) throw new HttpError(403, 'الترخيص غير صالح أو منتهٍ', 'not_allowed');
+  return String(p.lic);
+}

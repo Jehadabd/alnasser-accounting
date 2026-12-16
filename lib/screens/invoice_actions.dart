@@ -33,6 +33,9 @@ import '../services/invoice_safety/line_math_check.dart'; // 🚨 مبلغ ال�
 // import '../services/drive_service.dart'; // Removed
 import '../erp/report_export.dart'; // 📤 المشاركة الموحّدة
 import '../erp/sales/invoice_extras.dart' show InvoiceExtrasService; // 🏷️ المندوب
+import '../erp/sales/invoice_official.dart'; // 🧾 البيانات الرسمية
+import '../erp/delivery/invoice_delivery_flow.dart'; // 🚚 التوصيل
+import '../erp/delivery/invoice_delivery_section.dart';
 import '../services/printed_invoice_pdf.dart'; // 🖨️ التصميم الأصلي الموحّد (طباعة + تيليجرام)
 import '../erp/sales/roll_invoice_pdf.dart'; // 🧾 طباعة 80mm
 import '../invoice_designer/designed_rows.dart'; // 🎨 مصمم الفاتورة
@@ -88,6 +91,12 @@ abstract class InvoiceActionsInterface {
 
   /// 🏷️ مندوب المبيعات (من «المزيد») — تُحسب عمولته وتُرحَّل
   int? get invoiceSellerId;
+
+  /// 🧾 البيانات الرسمية (من «المزيد») — تُحفظ مع الفاتورة وتُطبع إن مُلئت
+  InvoiceOfficial get invoiceOfficial;
+
+  /// 🚚 «التوصيل» (من «المزيد») — يُسجَّل الطلب بعد الحفظ ويُعرض إرساله للوسيط
+  InvoiceDeliveryDraft get deliveryDraft;
 
   /// 👷 نقاط المؤسس لكل 100,000 لهذه الفاتورة
   double get founderPointsRate;
@@ -302,6 +311,17 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('خطأ في البيانات: ${validation.errorMessage}'),
         backgroundColor: Colors.red,
+      ));
+      return null;
+    }
+
+    // 1.ج 🚚 فاتورة توصيل عبر الوسيط تُحفظ «دين» (المال مع المندوب لا في الصندوق)
+    final deliveryBlock = deliveryDraft.saveBlocker(paymentType: paymentType);
+    if (deliveryBlock != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(deliveryBlock),
+        backgroundColor: Colors.red,
+        duration: const Duration(seconds: 8),
       ));
       return null;
     }
@@ -543,14 +563,24 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
         InvoiceStaff.save(savedId,
                 preparer: preparerController.text, accountant: accountantController.text)
             .catchError((_) {});
-        // 🏷️ المندوب وعمولته على صافي الفاتورة بعد هذا الحفظ
-        InvoiceExtrasService().setSeller(savedId, invoiceSellerId).catchError((_) {});
+        // 🏷️ المندوب وعمولته على صافي الفاتورة بعد هذا الحفظ، ثم البيانات الرسمية (بالترتيب:
+        //    كلاهما يكتب صف الفاتورة نفسه في invoice_extras)
+        final official = invoiceOfficial;
+        InvoiceExtrasService()
+            .setSeller(savedId, invoiceSellerId)
+            .catchError((_) {})
+            .then((_) => InvoiceOfficialStore().save(savedId, official, customerId: savedInvoice?.customerId))
+            .catchError((_) {});
       }
       if (savedId != null) FounderService.refreshInvoicePoints(savedId).catchError((_) => null);
 
       savedOrSuspended = true;
       hasUnsavedChanges = false;
       onInvoicePersisted(); // 📦 يزول الحجز المؤقت: صارت الكميات في الرصيد نفسه
+      // 🚚 فاتورة توصيل: يُسجَّل طلبها، وللوسيط نافذة تأكيد المبلغ والإرسال (فشلها لا يمس الفاتورة)
+      if (savedInvoice != null && savedInvoice.status == 'محفوظة' && deliveryDraft.enabled && mounted) {
+        await InvoiceDeliveryFlow().afterSave(context, deliveryDraft, savedInvoice);
+      }
       // 🛍️ فاتورة فُتحت من طلب زبون: يُغلق الطلب ويُربط برقمها
       if (savedInvoice != null) {
         try {
@@ -983,6 +1013,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
                       ? await VoucherPrint.displayNameOf(await db.database, invoiceToManage!.createdByUsername)
                       : (AuthService().currentUser?.shownName ?? '')),
               'copy': '',
+              ...invoiceOfficial.printFields, // 🧾 البيانات الرسمية من «المزيد»
             },
             rows: rows,
             totals: {
@@ -1028,6 +1059,7 @@ mixin InvoiceActionsMixin on State<CreateInvoiceScreen> implements InvoiceAction
         displayedPaidForSettlementsCase: displayedPaidForSettlementsCase,
         remainingForPdf: remainingForPdf,
         currentDebtForPdf: currentDebtForPdf,
+        officialLines: invoiceOfficial.lines(),
       );
       return pdf;
     } catch (e) {

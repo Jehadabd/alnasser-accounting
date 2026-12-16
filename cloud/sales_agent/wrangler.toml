@@ -32,8 +32,9 @@ ELEVENLABS_USD_PER_1K = "0.1"
 # TELEGRAM_BOT_NAME = "alnasser_alerts_bot"
 
 # ⏰ يومياً 06:00 بغداد: تقرير VIP الأسبوعي (الجمعة) + ملخص مصروف الأمس لصاحب البرنامج + تنظيف
+#    وكل 15 دقيقة: حالات شحنات الوسيط (DELIVERY_CRON في src/index.js)
 [triggers]
-crons = ["0 3 * * *"]
+crons = ["0 3 * * *", "*/15 * * * *"]
 
 # 🧠 البحث بالمعنى (embeddinggemma-300m): ضمن الحصة المجانية لـ Workers AI
 [ai]

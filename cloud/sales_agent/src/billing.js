@@ -12,6 +12,7 @@ import {
   planVersion, removedPlan,
 } from './plans.js';
 import { REVENUE_UNDO_MS, aiSpendKey, noteRevenue } from './ledger.js';
+import { UsageMeter } from './usage_meter.js';
 
 /** باقة المحل المحفوظة بعد التحقق، أو null (محل قديم بلا باقة). */
 export function planOf(shop) {
@@ -59,18 +60,27 @@ export function aiConfigFor(shop, secrets, env, use = 'text') {
   return { ai: secrets?.ai ?? {}, paid: false, plan };
 }
 
-/** نموذج المحل مع تسجيل الكلفة الحقيقية إن كان على حساب صاحب البرنامج. */
+/**
+ * نموذج المحل: يسجّل الكلفة الحقيقية إن كان على حساب صاحب البرنامج،
+ * ويقيس التوكنز لكل المحلات في llm.meter (يُكتب بـ llm.meter.flush()).
+ */
 export function shopLlm({ store, env, shop, secrets, fetchFn = fetch, until, use = 'text', item = 'chat' }) {
   const cfg = aiConfigFor(shop, secrets, env, use);
-  const onUsage = cfg.paid && shop?.id
-    ? ({ model, usage }) => store.addSpend(shop.id, aiSpendKey(item), {
-      units: usage?.prompt_tokens ?? 0,
-      units2: usage?.completion_tokens ?? 0,
-      usd: llmCostUsd(model, usage),
-    })
-    : undefined;
+  const meter = shop?.id ? new UsageMeter({ store, shopId: shop.id, item }) : null;
+  const onUsage = async ({ provider, model, usage }) => {
+    meter?.add(`${provider}/${model}`, usage);
+    if (cfg.paid && shop?.id) {
+      await store.addSpend(shop.id, aiSpendKey(item), {
+        units: usage?.prompt_tokens ?? 0,
+        units2: usage?.completion_tokens ?? 0,
+        usd: llmCostUsd(model, usage),
+      });
+    }
+  };
   const llm = makeLlm(cfg.ai, fetchFn, { until, onUsage });
-  return Object.assign(llm, { paid: cfg.paid, plan: cfg.plan });
+  // عدّاد لا يكتب شيئاً إن لم يكن هناك محل (تجارب بلا هوية)
+  const noop = { add() {}, startReply() {}, endReply() {}, async flush() {} };
+  return Object.assign(llm, { paid: cfg.paid, plan: cfg.plan, meter: meter ?? noop });
 }
 
 /**

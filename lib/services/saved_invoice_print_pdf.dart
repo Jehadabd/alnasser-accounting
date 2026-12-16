@@ -26,6 +26,7 @@ import 'auth_service.dart';
 import 'database/business/customer_name_rule.dart';
 import 'database_service.dart';
 import 'invoice_staff_service.dart';
+import '../erp/sales/invoice_official.dart'; // 🧾 البيانات الرسمية من «المزيد»
 import 'invoice_print_debt.dart'; // 🧾 «الدين السابق» على المطبوع
 import 'invoice_line_product.dart';
 import 'logo_service.dart';
@@ -142,6 +143,7 @@ class SavedInvoicePrintPdf {
         }
       }
       final staff = await InvoiceStaff.load(id);
+      final official = await _official(id);
       final created = invoice.createdAt;
       final dateStr = InvoicePrintData.dateText(selectedDate);
       final accountant = (staff?.accountant ?? '').trim().isNotEmpty
@@ -166,6 +168,7 @@ class SavedInvoicePrintPdf {
             'preparer': (staff?.preparer ?? '').trim(),
             'accountant': accountant,
             'copy': '',
+            ...official.printFields, // 🧾 البيانات الرسمية من «المزيد»
           },
           rows: rows,
           totals: {
@@ -216,7 +219,17 @@ class SavedInvoicePrintPdf {
       displayedPaidForSettlementsCase: displayedPaid,
       remainingForPdf: remainingForPdf,
       currentDebtForPdf: currentDebtForPdf,
+      officialLines: (await _official(id)).lines(),
     );
     return pdf.save();
+  }
+
+  /// 🧾 البيانات الرسمية المحفوظة للفاتورة (فارغة إن تعذّرت القراءة: الطباعة لا تتوقف).
+  static Future<InvoiceOfficial> _official(int invoiceId) async {
+    try {
+      return await InvoiceOfficialStore().load(invoiceId);
+    } catch (_) {
+      return InvoiceOfficial.empty;
+    }
   }
 }

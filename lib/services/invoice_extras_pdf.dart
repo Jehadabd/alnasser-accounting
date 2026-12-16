@@ -43,13 +43,25 @@ class InvoiceExtrasPdf {
   static String termsOf(Iterable<InvoiceItem> items) =>
       ItemWarranty.termsNote([for (final it in items) if (it.hasWarranty) (it.productName, it.warrantyTerms)]);
 
-  /// مربع يوضع تحت الجدول في الصفحة الأخيرة: وزن الفاتورة ثم شروط الضمان. لا شيء إن خلا منهما.
-  static List<pw.Widget> block(Iterable<InvoiceItem> items, List<Product> products, pw.Font font) {
+  /// مربع يوضع تحت الجدول في الصفحة الأخيرة: وزن الفاتورة، ثم البيانات الرسمية من «المزيد»
+  /// ([official] = InvoiceOfficial.lines)، ثم شروط الضمان. لا شيء إن خلا منها كلها.
+  static List<pw.Widget> block(Iterable<InvoiceItem> items, List<Product> products, pw.Font font,
+      {List<String> official = const []}) {
     final kg = weightOf(items, products);
     final terms = termsOf(items);
-    if (kg <= 0 && terms.isEmpty) return const [];
+    if (kg <= 0 && terms.isEmpty && official.isEmpty) return const [];
     final st = pw.TextStyle(font: font, fontSize: 9.5);
     return [
+      if (official.isNotEmpty)
+        pw.Container(
+          width: double.infinity,
+          margin: const pw.EdgeInsets.only(top: 3, bottom: 3),
+          padding: const pw.EdgeInsets.all(5),
+          decoration: pw.BoxDecoration(border: pw.Border.all(width: 0.5)),
+          child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
+            for (final l in official) pw.Text(l, style: st, textDirection: pw.TextDirection.rtl, textAlign: pw.TextAlign.right),
+          ]),
+        ),
       if (kg > 0)
         pw.Align(
           alignment: pw.Alignment.centerRight,

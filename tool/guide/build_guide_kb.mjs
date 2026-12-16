@@ -1,226 +1,147 @@
 // tool/guide/build_guide_kb.mjs
 //
-// 📘 يبني خريطة معرفة «مساعد الناصر» (assets/guide/guide_kb.json) من كود البرنامج نفسه،
-//    فتبقى الأزرار وأسماؤها وشروحها المختصرة مطابقة للبرنامج كلما تغيّر:
-//      • أزرار الرئيسية   ← lib/widgets/home_destinations.dart (HomeDest)
-//      • أزرار الأقسام    ← HubTile('العنوان', …, subtitle: '…', permission: …) في ملفات المراكز
-//      • أقسام الإعدادات  ← _SettingsSection('القسم', …) وأزرارها _buildActionTile(title:, subtitle:)
-//    ثم يضيف الشروح المكتوبة يدوياً (assets/guide/guide_topics.json): معنى الحقول وطريقة العمل.
+// 📘 يبني خريطة معرفة «مساعد الناصر» من كود البرنامج نفسه، فتبقى مطابقة له كلما تغيّر:
+//      1) الأزرار المعروفة وشروحها المختصرة            ← app_entries.mjs
+//      2) ما داخل كل شاشة تفتحها (حقول، تبويبات، مفاتيح…) ← screen_walk.mjs
+//      3) الشروح المكتوبة يدوياً (معنى الحقول وطريقة العمل) ← assets/guide/guide_topics.json
+//    ويكتب نسختين متطابقتين: للبرنامج (assets/guide/guide_kb.json) وللخادم (src/guide_kb.js).
 //
-// التشغيل:   node tool/guide/build_guide_kb.mjs          (يكتب الملف)
-//            node tool/guide/build_guide_kb.mjs --check  (يفشل إن كان الملف قديماً — للتجارب)
-//
-// المسار (path) قائمة أهداف تُضغط بالترتيب؛ كل هدف معرّف «نوع:الاسم الظاهر»:
-//   home:<زر الرئيسية>  tile:<زر قسم>  setsec:<قسم إعدادات>  set:<زر إعداد>  setcard:<بطاقة إعداد>
-//   field:<حقل بطاقة المادة>  ui:<زر مسمّى يدوياً>
-// focus: هدف يُؤشَّر عليه في النهاية دون ضغطه (حقل أو بطاقة).
+// التشغيل:   node tool/guide/build_guide_kb.mjs          (يكتب الملفين)
+//            node tool/guide/build_guide_kb.mjs --check  (يفشل إن كان أحدهما قديماً — للتجارب)
 
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { baseTopics, makeReader, seeds } from './app_entries.mjs';
+import { indexClasses } from './dart_source.mjs';
+import { deepTopics } from './screen_walk.mjs';
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT = join(ROOT, 'assets', 'guide', 'guide_kb.json');
-// نسخة الخادم (الموظف الذكي يقرأ الخريطة نفسها ليختار النموذجُ موضوعاً منها فقط)
+// نسخة الخادم: النموذج يختار موضوعاً منها فقط
 const OUT_SERVER = join(ROOT, 'cloud', 'sales_agent', 'src', 'guide_kb.js');
 const MANUAL = join(ROOT, 'assets', 'guide', 'guide_topics.json');
+const ITEM_CARD = 'lib/inventory/item_card_editor_screen.dart';
+const MAX_TEXT = 900; // الشرح المستخرج من الكود
+const MAX_MANUAL = 1400; // الشرح المكتوب يدوياً
 
-/** ملفات المراكز: كل زر HubTile فيها يُصل إليه بهذا المسار قبله. */
-export const HUBS = [
-  { file: 'lib/erp/inventory/inventory_hub_screen.dart', path: ['home:المخزون'], area: 'المخزون' },
-  { file: 'lib/erp/sales/sales_hub_screen.dart', path: ['home:المبيعات'], area: 'المبيعات' },
-  { file: 'lib/erp/debts/debts_hub_screen.dart', path: ['home:سجل الديون', 'ui:التحصيل والتقارير'], area: 'التحصيل والتقارير' },
-  { file: 'lib/accounting/screens/accounting_home_screen.dart', path: ['home:المحاسبة'], area: 'المحاسبة' },
-  { file: 'lib/screens/reports_screen.dart', path: ['home:التقارير'], area: 'التقارير' },
-  { file: 'lib/erp/control/control_screens.dart', path: ['home:التقارير', 'tile:الرقابة والأدوات المالية'], area: 'الرقابة والأدوات المالية' },
-];
-const HOME_FILE = 'lib/widgets/home_destinations.dart';
-const SETTINGS_FILE = 'lib/screens/general_settings_screen.dart';
+const hash = (s, n) => createHash('sha1').update(s).digest('hex').slice(0, n);
+const clip = (t, n = MAX_TEXT) => (t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t);
+const pathKey = (t) => [...t.path, ...(t.steps ?? []).map((s) => `step:${s}`)].join('>');
 
-const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
-
-/** نص الاستدعاء من «(» حتى قوسه المقابل، مع تجاهل ما داخل النصوص. */
-export function callArgs(src, openIdx) {
-  let depth = 0;
-  let q = null;
-  for (let i = openIdx; i < src.length; i++) {
-    const c = src[i];
-    if (q) {
-      if (c === '\\') i++;
-      else if (c === q) q = null;
-      continue;
-    }
-    if (c === "'" || c === '"') q = c;
-    else if (c === '(' || c === '[' || c === '{') depth++;
-    else if (c === ')' || c === ']' || c === '}') {
-      depth--;
-      if (depth === 0) return src.slice(openIdx + 1, i);
-    }
-  }
-  return null;
+/** رقم ثابت للموضوع: الزر بمساره، والعنصر داخل شاشة بمساره وخطواته واسمه. */
+export function topicId(t) {
+  const parts = t.auto || t.steps?.length ? [pathKey(t), `el:${t.title}`, t.focus ?? ''] : [...t.path, t.focus ?? ''];
+  return 'k' + hash(parts.join('>'), 7);
 }
 
-/** نص Dart حرفي (أو عدة نصوص متجاورة) يبدأ عند idx؛ null إن لم يكن حرفياً أو فيه $ (متغيّر). */
-export function literalAt(s, idx = 0) {
-  const re = /\s*'((?:[^'\\]|\\.)*)'/y;
-  let out = '';
-  let pos = idx;
-  let n = 0;
-  for (;;) {
-    re.lastIndex = pos;
-    const m = re.exec(s);
-    if (!m) break;
-    out += m[1];
-    pos = re.lastIndex;
-    n++;
-  }
-  if (!n || out.includes('$')) return null;
-  return out.replace(/\\'/g, "'").replace(/\\n/g, ' ').trim();
-}
-
-function named(args, name) {
-  const m = new RegExp(`(?:^|[,(\\s])${name}:`).exec(args);
-  return m ? literalAt(args, m.index + m[0].length) : null;
-}
-
-function* calls(src, name) {
-  const re = new RegExp(`(?<![\\w.])${name}\\(`, 'g');
-  let m;
-  while ((m = re.exec(src))) {
-    const args = callArgs(src, m.index + m[0].length - 1);
-    if (args != null) yield { args, at: m.index };
-  }
-}
-
-const idOf = (path, focus) => 'k' + createHash('sha1').update([...path, focus ?? ''].join('>')).digest('hex').slice(0, 7);
-
-export function homeTopics(src = read(HOME_FILE)) {
-  const out = [];
-  const re = /static const (\w+) = HomeDest\(/g;
-  let m;
-  while ((m = re.exec(src))) {
-    const args = callArgs(src, m.index + m[0].length - 1);
-    const title = literalAt(args);
-    if (!title) continue;
-    const sub = named(args, 'subtitle');
-    const key = named(args, 'shortcut');
-    out.push({
-      title,
-      area: 'الرئيسية',
-      text: [sub, key ? `اختصاره من لوحة المفاتيح ${key}.` : null].filter(Boolean).join('. '),
-      path: [`home:${title}`],
-    });
-  }
-  return out;
-}
-
-export function hubTopics(hub, src = read(hub.file)) {
-  const out = [];
-  for (const { args } of calls(src, 'HubTile')) {
-    const title = literalAt(args);
-    if (!title) continue;
-    const perm = /permission:\s*AppPermissions\.(\w+)/.exec(args)?.[1] ?? null;
-    out.push({ title, area: hub.area, text: named(args, 'subtitle') ?? '', path: [...hub.path, `tile:${title}`], perm });
-  }
-  return out;
-}
-
-export function settingsTopics(src = read(SETTINGS_FILE)) {
-  const out = [];
-  for (const { args } of calls(src, '_SettingsSection')) {
-    const section = literalAt(args);
-    if (!section) continue;
-    // الوصف هو النص الثالث (بعد العنوان والأيقونة)
-    const rest = args.slice(args.indexOf(',', args.indexOf(',') + 1) + 1);
-    const desc = literalAt(rest) ?? '';
-    const base = ['home:الإعدادات', `setsec:${section}`];
-    out.push({ title: `الإعدادات: ${section}`, area: 'الإعدادات', text: desc, path: base });
-    for (const c of calls(args, '_buildSettingsCard')) {
-      const t = named(c.args, 'title');
-      if (!t) continue;
-      const inner = [...calls(c.args, '_buildActionTile')];
-      if (!inner.length) out.push({ title: t, area: `الإعدادات ← ${section}`, text: '', path: base, focus: `setcard:${t}` });
-    }
-    for (const a of calls(args, '_buildActionTile')) {
-      const t = named(a.args, 'title');
-      if (!t) continue;
-      out.push({ title: t, area: `الإعدادات ← ${section}`, text: named(a.args, 'subtitle') ?? '', path: [...base, `set:${t}`] });
-    }
-  }
-  return out;
-}
-
-/** كل أسماء الأهداف التي يضعها الكود فعلاً (للتحقق من الشروح اليدوية). */
-export function knownTargets(auto) {
-  const s = new Set();
-  for (const t of auto) {
-    for (const p of t.path) s.add(p);
-    if (t.focus) s.add(t.focus);
-  }
-  return s;
-}
-
-export function build() {
-  const auto = [...homeTopics(), ...HUBS.flatMap((h) => hubTopics(h)), ...settingsTopics()];
-  const manual = JSON.parse(readFileSync(MANUAL, 'utf8'));
-  // حقول بطاقة المادة: _field('العنوان' …) هدفها field:العنوان، أو guideId: '…' الثابت إن كان العنوان متغيّراً
-  const card = read('lib/inventory/item_card_editor_screen.dart');
-  const fieldLabels = new Set([
+/** حقول بطاقة المادة التي عليها إطار: _field('العنوان' …) أو guideId: '…'. */
+function cardFieldTargets(read) {
+  const card = read(ITEM_CARD);
+  return new Set([
     ...[...card.matchAll(/_field\(\s*'([^'$]+)'/g)].map((m) => `field:${m[1]}`),
     ...[...card.matchAll(/guideId:\s*'([^'$]+)'/g)].map((m) => m[1]),
   ]);
-  const known = knownTargets(auto);
-  const uiTargets = new Set(manual.uiTargets ?? []);
-  const problems = [];
-  const check = (target, where) => {
-    if (known.has(target) || fieldLabels.has(target) || uiTargets.has(target)) return;
-    problems.push(`${where}: الهدف «${target}» غير موجود في الكود`);
-  };
+}
 
+/** الأزرار + ما داخل شاشاتها (ملخص كل شاشة يُلحق بشرح الزر الذي يفتحها). */
+function autoTopics(read, fieldTargets, names) {
+  const base = baseTopics(read);
+  const idx = indexClasses(ROOT);
+  const deep = deepTopics(idx, seeds(idx, read), {
+    names,
+    focusFor: (e, ctx) =>
+      ctx.steps.length === 0 && ctx.path.at(-1) === 'home:إدخال بضاعة' && fieldTargets.has(`field:${e.title}`) ? `field:${e.title}` : null,
+  });
+  for (const t of base) {
+    const more = deep.extra.get(t.path.join('>'));
+    if (more && !t.focus) t.text = clip([t.text, more].filter(Boolean).join(' — '));
+  }
+  const baseKeys = new Set(base.map((t) => `${t.path.join('>')}|${t.title}`));
+  const inner = deep.topics.filter((t) => !(t.steps.length === 0 && baseKeys.has(`${t.path.join('>')}|${t.title}`)));
+  if (process.env.GUIDE_DEBUG) console.log('شاشات بلا اسم معروف:', deep.unnamed.join(' '));
+  return [...base, ...inner.map((t) => ({ ...t, text: clip(t.text) }))];
+}
+
+/** أخطاء الشروح اليدوية: أهداف غير موجودة في الكود، شروح قصيرة، أسماء أهداف خاطئة. */
+export function manualProblems(manual, known) {
+  const problems = [];
+  const ui = new Set(manual.uiTargets ?? []);
+  const check = (target, where) => {
+    if (!known.has(target) && !ui.has(target)) problems.push(`${where}: الهدف «${target}» غير موجود في الكود`);
+  };
+  for (const t of manual.topics) {
+    for (const p of t.path) check(p, t.title);
+    if (t.focus) check(t.focus, t.title);
+    if (!t.text || t.text.length < 20) problems.push(`${t.title}: الشرح قصير`);
+    if (t.text?.length > MAX_MANUAL) problems.push(`${t.title}: الشرح أطول من ${MAX_MANUAL} حرف`);
+  }
+  for (const u of ui) if (!u.startsWith('ui:')) problems.push(`uiTargets: «${u}» يجب أن يبدأ بـ ui:`);
+  return problems;
+}
+
+/**
+ * يجمع التلقائي واليدوي: الشرح اليدوي يكمّل شرح زره التلقائي، ويحل محل عنصر الشاشة الذي يشرحه
+ * (نفس المسار والعنوان أو نفس الحقل)، ولا يتكرر موضوعان بنفس الرقم.
+ */
+export function mergeTopics(auto, manualTopics) {
+  // covers: عناوين عناصر الشاشة التي يغني عنها الشرح اليدوي (في نفس مساره وخطواته)
+  const shadow = new Set(
+    manualTopics.flatMap((t) => [
+      `${pathKey(t)}|${t.title}`,
+      ...(t.covers ?? []).map((c) => `${pathKey(t)}|${c}`),
+      t.focus ? `${t.path.join('>')}|${t.focus}` : '',
+    ]),
+  );
   const topics = [];
-  const seen = new Map();
-  const manualIds = new Set();
-  const add = (t, manualTopic = false) => {
-    let id = t.id ?? idOf(t.path, t.focus);
-    // شرحان يدويان لنفس الزر أو الحقل (الكمية الافتتاحية ومصاريف الشحن): لكلٍّ رقمه
-    if (manualTopic && manualIds.has(id)) id = idOf([...t.path, t.title], t.focus);
-    const prev = seen.get(id);
-    if (prev) {
-      if (!manualTopic) return; // نفس الزر من مركزين: يبقى الأول
-      if (manualIds.has(id)) throw new Error(`شرحان يدويان بنفس الرقم: ${t.title}`);
-      // الشرح اليدوي يكمّل شرح الزر التلقائي (العنوان والكلمات من اليدوي)
-      Object.assign(prev, { ...t, id, text: [prev.text, t.text].filter(Boolean).join(' ') });
-      manualIds.add(id);
-      return;
-    }
-    if (manualTopic) manualIds.add(id);
+  const byId = new Map();
+  const put = (t) => {
     const topic = {
-      id,
+      id: t.id,
       title: t.title,
       area: t.area ?? '',
       text: t.text ?? '',
       keys: t.keys ?? [],
       path: t.path,
+      ...(t.steps?.length ? { steps: t.steps } : {}),
       ...(t.focus ? { focus: t.focus } : {}),
       ...(t.perm ? { perm: t.perm } : {}),
     };
-    seen.set(id, topic);
+    byId.set(t.id, topic);
     topics.push(topic);
   };
-  for (const t of auto) add(t);
-  for (const t of manual.topics) {
-    for (const p of t.path) check(p, t.title);
-    if (t.focus) check(t.focus, t.title);
-    if (!t.text || t.text.length < 20) problems.push(`${t.title}: الشرح قصير`);
-    add(t, true);
+  for (const t of auto) {
+    if (t.auto === 'el' && (shadow.has(`${pathKey(t)}|${t.title}`) || (t.focus && shadow.has(`${t.path.join('>')}|${t.focus}`)))) continue;
+    const id = topicId(t);
+    if (!byId.has(id)) put({ ...t, id }); // نفس الزر من مكانين: يبقى الأول
   }
-  for (const u of uiTargets) if (!u.startsWith('ui:')) problems.push(`uiTargets: «${u}» يجب أن يبدأ بـ ui:`);
-  if (problems.length) throw new Error('خريطة المساعد فيها أخطاء:\n' + problems.join('\n'));
+  const manualIds = new Set();
+  for (const t of manualTopics) {
+    let id = t.id ?? topicId(t);
+    // شرحان يدويان لنفس الزر أو الحقل (الكمية الافتتاحية ومصاريف الشحن): لكلٍّ رقمه
+    if (manualIds.has(id)) id = 'k' + hash([pathKey(t), t.title, t.focus ?? ''].join('>'), 7);
+    if (manualIds.has(id)) throw new Error(`شرحان يدويان بنفس الرقم: ${t.title}`);
+    manualIds.add(id);
+    const prev = byId.get(id);
+    if (prev) Object.assign(prev, { ...t, id, text: [prev.text, t.text].filter(Boolean).join(' ') });
+    else put({ ...t, id });
+  }
+  return topics;
+}
 
-  const body = { topics, uiTargets: [...uiTargets].sort() };
-  const v = createHash('sha1').update(JSON.stringify(body)).digest('hex').slice(0, 10);
-  return { v, ...body };
+export function build(root = ROOT) {
+  const read = makeReader(root);
+  const manual = JSON.parse(readFileSync(MANUAL, 'utf8'));
+  const fieldTargets = cardFieldTargets(read);
+  const { _about, ...names } = manual.screenNames ?? {};
+  const auto = autoTopics(read, fieldTargets, names);
+  const known = new Set([...fieldTargets, ...auto.flatMap((t) => [...t.path, ...(t.focus ? [t.focus] : [])])]);
+  const problems = manualProblems(manual, known);
+  if (problems.length) throw new Error('خريطة المساعد فيها أخطاء:\n' + problems.join('\n'));
+  const body = { topics: mergeTopics(auto, manual.topics), uiTargets: [...(manual.uiTargets ?? [])].sort() };
+  return { v: hash(JSON.stringify(body), 10), ...body };
 }
 
 export function serverModule(kb) {
@@ -231,10 +152,10 @@ export function serverModule(kb) {
   );
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+function main() {
   const kb = build();
   const files = [
-    [OUT, JSON.stringify(kb, null, 1) + '\n'],
+    [OUT, JSON.stringify(kb) + '\n'],
     [OUT_SERVER, serverModule(kb)],
   ];
   if (process.argv.includes('--check')) {
@@ -249,8 +170,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       }
     }
     console.log(`guide kb up to date: ${kb.topics.length} topics, v=${kb.v}`);
-  } else {
-    for (const [f, text] of files) writeFileSync(f, text);
-    console.log(`wrote guide kb: ${kb.topics.length} topics, v=${kb.v}`);
+    return;
   }
+  for (const [f, text] of files) writeFileSync(f, text);
+  console.log(`wrote guide kb: ${kb.topics.length} topics, v=${kb.v}`);
 }
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();

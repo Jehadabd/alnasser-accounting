@@ -583,6 +583,13 @@ class ErpSchema {
     ...WarrantySchema.statements,
     // 🛡️ الرقابة والأدوات المالية (عدّ الدرج، الطباعة، الموافقات، الأصول، البنك، الشحن)
     ...ControlSchema.statements,
+    // 🧾 الرقم الضريبي للعميل: يُكتب مرة في «المزيد» ويُقترح في فواتيره التالية
+    '''
+    CREATE TABLE IF NOT EXISTS customer_tax_ids (
+      customer_id INTEGER PRIMARY KEY,
+      tax_no TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )''',
   ];
 
   /// أعمدة تُضاف لجداول موجودة: [جدول، عمود، تعريف].
@@ -648,6 +655,12 @@ class ErpSchema {
     ['purchase_invoice_items', 'warranty_terms', 'TEXT'],
     // 📅 صلاحية القطعة المبيعة (من دفعتها) مثبَّتة على سطر البيع — تُطبع وتظهر في الشاشة
     ['invoice_items', 'batch_expiry', 'TEXT'],
+    // 🧾 «بيانات رسمية» من «المزيد» (lib/erp/sales/invoice_official.dart): الرقم الضريبي للعميل
+    //    مثبَّتاً على الفاتورة، وتاريخ استحقاق فاتورة الدين (yyyy-MM-dd)
+    ['invoice_extras', 'customer_tax', 'TEXT'],
+    ['invoice_extras', 'due_date', 'TEXT'],
+    // 🚚 ما كُتب في قسم «التوصيل» لفاتورة معلّقة (JSON) — يُعاد عند فتحها لإكمالها
+    ['invoice_extras', 'delivery_draft', 'TEXT'],
   ];
 
   /// حسابات يحتاجها النظام الجديد: [المفتاح، الاسم، رمز مفضّل، رمز الأب، النوع، مراقبة؟]
@@ -665,6 +678,8 @@ class ErpSchema {
     ['manufacturing_absorbed', 'مصاريف صناعية محمّلة على الإنتاج', '59', '5', 'expense', 0],
     // 🚚 أجور شركات التوصيل (مصروف بيع وتوزيع — لا «خصم مسموح» للعميل)
     ['delivery_expense', 'أجور شركات التوصيل', '5207', '52', 'expense', 0],
+    // 📒 وسيط نقل الديون من الزبائن إلى شركات التوصيل (طرفا كل نقل عليه ⇒ رصيده صفر دائماً)
+    ['delivery_transit', 'ديون منقولة إلى شركات التوصيل', '1209', '12', 'asset', 0],
   ];
 
   static Future<void> ensure(DatabaseExecutor db) async {

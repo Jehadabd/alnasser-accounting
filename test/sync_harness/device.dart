@@ -192,10 +192,11 @@ Future<Object?> _exec(DeviceCommand c, FakeConnectivity connectivity, List<Strin
       final name = a['name'] as String;
       await AppProvider().addCustomer(Customer(name: name, phone: a['phone'] as String?));
       final db = await DatabaseService().database;
+      // البرنامج يحفظ الاسم بلا مسافات حوله — يُبحث عنه كما حُفظ
       final r = await db.query('customers',
           columns: ['sync_uuid'],
           where: 'name = ? AND (is_created_by_me = 1 OR is_created_by_me IS NULL)',
-          whereArgs: [name],
+          whereArgs: [name.trim()],
           orderBy: 'id DESC',
           limit: 1);
       return r.isEmpty ? null : r.first['sync_uuid'];

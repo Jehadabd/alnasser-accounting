@@ -11,7 +11,7 @@
 //   • الذاكرة: الجواب محفوظ ببصمة السؤال (SHA-256) لا بنصه، 30 يوماً، وتتغيّر مع نسخة الخريطة.
 
 import KB from './guide_kb.js';
-import { verifyLicense } from './auth.js';
+import { anyLicenseAllows, authenticateLicensed } from './auth.js';
 import { makeLlm } from './agent/llm.js';
 import { HttpError, json } from './util.js';
 
@@ -28,31 +28,16 @@ export const GUIDE_DEFAULT_MODELS = [
 export const GUIDE_DEFAULTS = { enabled: true, perShopMinute: 4, perShopDay: 40, globalDay: 1500 };
 export const GUIDE_LIMITS = { question: 300, body: 4096, hints: 6, keys: 30, models: 12, answer: 1200 };
 const CACHE_TTL_MS = 30 * 24 * 3600e3;
-const TOPICS_FOR_MODEL = 8;
+const TOPICS_FOR_MODEL = 10;
 
 const byId = new Map(KB.topics.map((t) => [t.id, t]));
 export const guideKbVersion = () => KB.v;
 
 // ───────────────────────── الهوية
 
-/** أي ترخيص محل صالح للبرنامج وغير منتهٍ (لا يُشترط فتح ميزة). */
-export function guideAllows(p, now = Date.now()) {
-  if (!p || typeof p !== 'object') return false;
-  if (p.typ) return false; // تذكرة أدمن ليست محلاً
-  if (p.app && p.app !== 'alnasser') return false;
-  if (!p.lic) return false;
-  const until = Number(p.grc ?? p.exp ?? 0);
-  return !(until && now > until);
-}
-
-async function guideShop(request, env) {
-  const m = /^License\s+(.+)$/i.exec(request.headers.get('authorization') || '');
-  if (!m) throw new HttpError(401, 'يلزم ترخيص البرنامج', 'no_license');
-  const p = await verifyLicense(m[1], env.LICENSE_PUBLIC_KEY_HEX);
-  if (!p) throw new HttpError(401, 'توقيع الترخيص غير صالح', 'bad_license');
-  if (!guideAllows(p)) throw new HttpError(403, 'الترخيص غير صالح أو منتهٍ', 'not_allowed');
-  return String(p.lic);
-}
+/** أي ترخيص محل صالح للبرنامج وغير منتهٍ (لا يُشترط فتح ميزة) — في auth.js، مشترك مع التوصيل. */
+export const guideAllows = anyLicenseAllows;
+const guideShop = authenticateLicensed;
 
 // ───────────────────────── الإعداد (مشفّر)
 
@@ -187,7 +172,7 @@ export function candidates(question, hints) {
   return out;
 }
 
-const crumb = (t) => ['الرئيسية', ...t.path.map((p) => p.slice(p.indexOf(':') + 1))].join(' ← ');
+const crumb = (t) => ['الرئيسية', ...t.path.map((p) => p.slice(p.indexOf(':') + 1)), ...(t.steps ?? [])].join(' ← ');
 
 export function guideMessages(question, topics) {
   const info = topics

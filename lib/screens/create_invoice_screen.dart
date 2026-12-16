@@ -77,6 +77,10 @@ import '../services/invoice_price_tools.dart'; // 🧮 رفع الأسعار و�
 import '../services/invoice_clipboard.dart'; // 📋 نسخ/لصق عناصر الفاتورة
 import '../erp/control/discount_limit.dart'; // 🏷️ أقصى خصم للموظف (من الإعدادات)
 import '../erp/sales/invoice_extras.dart' show InvoiceExtrasService, Seller; // 🏷️ المندوب
+import '../erp/sales/invoice_official.dart'; // 🧾 البيانات الرسمية (الرقم الضريبي، المرجع، الاستحقاق)
+import '../erp/sales/invoice_official_fields.dart';
+import '../erp/delivery/invoice_delivery_flow.dart'; // 🚚 التوصيل (الوسيط)
+import '../erp/delivery/invoice_delivery_section.dart';
 import '../erp/stock_reservations.dart'; // 📦 حجز المسودّات المفتوحة (متاح = الرصيد − المحجوز)
 
 // Helper: format product ID - show raw value without zero-padding
@@ -282,6 +286,15 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   // 🏷️ مندوب المبيعات (من «المزيد»)
   @override
   int? invoiceSellerId;
+
+  /// 🧾 «بيانات رسمية» من «المزيد»: الرقم الضريبي للعميل، مرجعه، ملاحظة مطبوعة، الاستحقاق
+  final officialFields = InvoiceOfficialFields();
+  @override
+  InvoiceOfficial get invoiceOfficial => officialFields.value(isDebt: paymentType == 'دين');
+
+  /// 🚚 «التوصيل» من «المزيد»: يُسجَّل الطلب ويُعرض إرساله للوسيط بعد الحفظ
+  @override
+  final InvoiceDeliveryDraft deliveryDraft = InvoiceDeliveryDraft();
   @override
   final installerNameController = TextEditingController();
 
@@ -1061,7 +1074,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
   int get _invoiceExtrasCount =>
       (customerPhoneController.text.trim().isNotEmpty ? 1 : 0) +
-      (customerAddressController.text.trim().isNotEmpty ? 1 : 0);
+      (customerAddressController.text.trim().isNotEmpty ? 1 : 0) +
+      invoiceOfficial.filledCount +
+      (deliveryDraft.enabled ? 1 : 0);
 
   Widget _buildHeaderInfoChip(IconData icon, String text) => Padding(
         padding: const EdgeInsetsDirectional.only(end: 6),
@@ -1320,6 +1335,10 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
 
   List<({String name, String title})> _staffCache = const [];
 
+  /// 🚚 أزرار قسم التوصيل لفاتورة محفوظة لم يُرسل طلبها (المنطق في invoice_delivery_flow.dart).
+  List<Widget> _deliveryActions(BuildContext ctx, StateSetter setD) => InvoiceDeliveryFlow.sendButtons(ctx, setD,
+      draft: deliveryDraft, invoice: invoiceToManage, hasUnsavedChanges: hasUnsavedChanges);
+
   Future<void> _openInvoiceMore() async {
     // 👷 المحاسب الافتراضي: المستخدم الحالي
     if (accountantController.text.trim().isEmpty && !isViewOnly) {
@@ -1442,6 +1461,39 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                       const SizedBox(height: 10),
                       _staffField(ctx, setD, accountantController, 'المحاسب', Icons.calculate_outlined, 'محاسب',
                           enabled: editable, dec: dec),
+                    ]),
+                    // 🧾 تُطبع تحت جدول المواد فقط إن مُلئت
+                    section(
+                        'بيانات رسمية وشروط الدفع',
+                        paymentType == 'دين'
+                            ? 'الرقم الضريبي ومرجع العميل وملاحظة مطبوعة وتاريخ الاستحقاق — يُطبع ما يُملأ فقط'
+                            : 'الرقم الضريبي ومرجع العميل وملاحظة مطبوعة — يُطبع ما يُملأ فقط',
+                        Icons.verified_outlined,
+                        const Color(0xFF0E7490),
+                        officialFields.build(ctx, setD,
+                            editable: editable,
+                            isDebt: paymentType == 'دين',
+                            invoiceDate: selectedDate,
+                            dec: (l, i) => dec(l, i),
+                            onChanged: () {
+                              if (invoiceToManage != null) hasUnsavedChanges = true;
+                              setState(() {});
+                            })),
+                    // 🚚 يُسجَّل طلب التوصيل ويُعرض إرساله للوسيط بعد الحفظ
+                    section(
+                        'التوصيل',
+                        'الوسيط يُرسل له الطلب مباشرة، وتتابع حالته من «شركات التوصيل»',
+                        Icons.local_shipping_outlined,
+                        const Color(0xFF15803D), [
+                      ...deliveryDraft.build(ctx, setD,
+                          editable: editable,
+                          address: customerAddressController.text,
+                          dec: (l, i) => dec(l, i),
+                          onChanged: () {
+                            if (invoiceToManage != null) hasUnsavedChanges = true;
+                            setState(() {});
+                          }),
+                      ..._deliveryActions(ctx, setD),
                     ]),
                     if (sellers.isNotEmpty)
                       section('المندوب', 'عمولته = نسبته × صافي الفاتورة (بعد المرتجعات)، وتُرحَّل تلقائياً',
@@ -2422,6 +2474,14 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
           InvoiceExtrasService().get(staffId).then((x) {
             if (mounted) invoiceSellerId = x?['seller_id'] as int?;
           }).catchError((_) {});
+          // 🧾 البيانات الرسمية المحفوظة
+          InvoiceOfficialStore().load(staffId).then((o) {
+            if (mounted) setState(() => officialFields.set(o));
+          }).catchError((_) {});
+          // 🚚 طلب التوصيل المرتبط بالفاتورة
+          deliveryDraft.loadFor(staffId).then((_) {
+            if (mounted) setState(() {});
+          }).catchError((_) {});
         }
         _totalAmountController.text = formatNumber(invoiceToManage!.totalAmount);
         paidAmountController.text =
@@ -2535,6 +2595,16 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         if (lt is String && lt.isNotEmpty) _selectedListType = lt;
         final sid = data['sellerId'];
         invoiceSellerId = sid is num ? sid.toInt() : null;
+        final off = data['official'];
+        officialFields.set(off is Map
+            ? InvoiceOfficial(
+                customerTax: '${off['tax'] ?? ''}',
+                customerRef: '${off['ref'] ?? ''}',
+                printNote: '${off['note'] ?? ''}',
+                dueDate: DateTime.tryParse('${off['due'] ?? ''}'))
+            : InvoiceOfficial.empty);
+        // 🚚 قسم التوصيل كما كُتب (المسودة لفاتورة جديدة فقط: لا طلب محفوظ يُستبدل)
+        deliveryDraft.restoreDraft(data['delivery']);
 
         final rawItems = data['invoiceItems'];
         invoiceItems = [
@@ -2593,6 +2663,13 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         'loadingFee': loadingFeeController.text,
         'listType': _selectedListType,
         'sellerId': invoiceSellerId, // 🏷️ المندوب (كان يضيع من المسودة فتُحفظ الفاتورة بلا عمولة)
+        'official': {
+          'tax': officialFields.tax.text,
+          'ref': officialFields.ref.text,
+          'note': officialFields.note.text,
+          'due': officialFields.dueDate?.toIso8601String(),
+        },
+        'delivery': deliveryDraft.toDraft(),
         'invoiceItems': invoiceItems
             .map((item) => {
                   'productId': item.productId,
@@ -2854,6 +2931,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
     }
     // late: قد لا يكون أُنشئ إن أُغلقت الشاشة مبكراً — داخل الخطوة كي لا يوقف الباقي
     _disposeStep('أجور النقل', () => loadingFeeController.dispose());
+    _disposeStep('البيانات الرسمية', officialFields.dispose);
+    _disposeStep('التوصيل', deliveryDraft.dispose);
 
     // 5. عقد التركيز (ومنها عقدة السعر التي لم تكن تُتلف)
     _disposeStep('عقدة الكمية', _quantityFocusNode.dispose);
@@ -3612,6 +3691,13 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       savedSellerId = (await InvoiceExtrasService().get(originalInvoice.id!))?['seller_id'] as int?;
       sellerKnown = true;
     } catch (_) {}
+    var savedOfficial = InvoiceOfficial.empty;
+    try {
+      savedOfficial = await InvoiceOfficialStore().load(originalInvoice.id!);
+    } catch (_) {}
+    try {
+      await deliveryDraft.loadFor(originalInvoice.id!);
+    } catch (_) {}
     if (!mounted) return;
     // 🔒 انتهى التعديل ⇒ يُحرَّر حجز الفاتورة لبقية الأجهزة
     _invoiceLockHeartbeat?.cancel();
@@ -3631,6 +3717,7 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
       preparerController.text = savedStaff?.preparer ?? '';
       accountantController.text = savedStaff?.accountant ?? '';
       if (sellerKnown) invoiceSellerId = savedSellerId;
+      officialFields.set(savedOfficial); // 🚚 والتوصيل أُعيد تحميله أعلاه
 
       // استعادة التاريخ
       selectedDate = originalInvoice.invoiceDate;
@@ -3717,6 +3804,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
   Future<bool> _holdCurrentInvoiceUnlocked() async {
     // 👷🏷️ تُؤخذ قبل التعليق: التعليق يفرّغ الشاشة
     final heldSellerId = invoiceSellerId;
+    final heldOfficial = invoiceOfficial;
+    final heldDelivery = deliveryDraft;
     final heldPreparer = preparerController.text;
     final heldAccountant = accountantController.text;
     try {
@@ -3745,6 +3834,12 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         } catch (_) {}
         try {
           await InvoiceExtrasService().setSeller(heldId, heldSellerId);
+        } catch (_) {}
+        try {
+          await InvoiceOfficialStore().save(heldId, heldOfficial);
+        } catch (_) {}
+        try {
+          await heldDelivery.saveHeld(heldId); // 🚚 قبل أن يُفرَّغ القسم مع الشاشة
         } catch (_) {}
       }
       if (!mounted) return true;
@@ -3980,6 +4075,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
         preparerController.clear();
         accountantController.clear();
         invoiceSellerId = null;
+        officialFields.clear();
+        deliveryDraft.clear();
         _scanPricedLines.clear();
         _entryDiscountController.clear();
         _entryGift = false;
@@ -5803,6 +5900,12 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> with InvoiceA
                           customerNameController.text = selection;
                           _onFieldChanged();
                           await _fillPhoneFromCustomerCard(selection);
+                          // 🧾 الرقم الضريبي المحفوظ للعميل يُقترح إن كان الحقل فارغاً
+                          final cid = selectedCustomer?.id;
+                          if (cid != null && !isViewOnly) {
+                            final tax = await InvoiceOfficialStore().taxOf(cid).catchError((_) => '');
+                            if (mounted) setState(() => officialFields.suggestTax(tax));
+                          }
                         },
                         optionsViewBuilder: (context, onSelected, options) {
                           return Align(

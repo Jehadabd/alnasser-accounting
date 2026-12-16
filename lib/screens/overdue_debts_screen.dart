@@ -17,6 +17,8 @@ import '../services/database_service.dart';
 import '../services/reports_service.dart';
 import '../widgets/report_kit.dart' show SourceMenu;
 import 'customer_details_screen.dart';
+import '../erp/sales/invoice_official.dart'; // 📅 فواتير تجاوزت استحقاقها
+import '../erp/sales/past_due_card.dart';
 
 class _K {
   static const bg = Color(0xFFF3F6FB);
@@ -153,6 +155,7 @@ class _OverdueDebtsScreenState extends State<OverdueDebtsScreen> {
   final DatabaseService _db = DatabaseService();
   final _search = TextEditingController();
   List<_Row> _rows = [];
+  List<PastDueInvoice> _pastDue = const [];
   bool _isLoading = true;
   late int _selectedMonths;
   double _minimumDebt = 0;
@@ -183,9 +186,12 @@ class _OverdueDebtsScreenState extends State<OverdueDebtsScreen> {
         monthsInactivity: _selectedMonths,
         minimumDebt: _minimumDebt,
       );
+      // 📅 فواتير تجاوزت تاريخ استحقاقها — لا يوقف القائمة إن تعذّرت قراءتها
+      final pastDue = await InvoiceOfficialStore().pastDue().catchError((_) => <PastDueInvoice>[]);
       if (!mounted) return;
       setState(() {
         _rows = [for (final d in debts) _Row(Map<String, dynamic>.from(d))];
+        _pastDue = pastDue;
         _isLoading = false;
       });
     } catch (e) {
@@ -252,6 +258,11 @@ class _OverdueDebtsScreenState extends State<OverdueDebtsScreen> {
           constraints: const BoxConstraints(maxWidth: 1100),
           child: Column(children: [
             Padding(padding: const EdgeInsets.fromLTRB(16, 14, 16, 0), child: _controls()),
+            if (!_isLoading && _pastDue.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: PastDueCard(items: _pastDue, onOpenCustomer: _openCustomerById),
+              ),
             if (!_isLoading && _rows.isNotEmpty)
               Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: _summary(rows)),
             Expanded(child: _list(rows)),
@@ -521,9 +532,12 @@ class _OverdueDebtsScreenState extends State<OverdueDebtsScreen> {
   }
 
   Future<void> _openCustomerDetails(_Row r) async {
-    if (r.id == null) return;
+    if (r.id != null) await _openCustomerById(r.id!);
+  }
+
+  Future<void> _openCustomerById(int id) async {
     try {
-      final customer = await _db.getCustomerById(r.id!);
+      final customer = await _db.getCustomerById(id);
       if (customer != null && mounted) {
         await Navigator.push(context, MaterialPageRoute(builder: (context) => CustomerDetailsScreen(customer: customer)));
         if (mounted) _loadData();

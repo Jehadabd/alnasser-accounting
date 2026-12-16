@@ -299,6 +299,7 @@ export async function handleComment(ev, deps) {
       });
       draft = await finishDraft(parseDraft(r.message?.content), { store, shopId: channel.shopId });
     } catch {}
+    await llm.meter.flush();
   }
   if (!draft) return pending(null, 'تعذّر على الموظف الذكي كتابة رد: اكتبه بنفسك');
   if (draft.skip) {

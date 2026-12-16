@@ -71,9 +71,52 @@ class DeliveryStore {
         note TEXT,
         created_by TEXT
       )''');
-    final cols = await db.rawQuery('PRAGMA table_info(delivery_settlements)');
-    if (!cols.any((c) => c['name'] == 'fee_tx_uuid')) {
-      await db.execute('ALTER TABLE delivery_settlements ADD COLUMN fee_tx_uuid TEXT');
+    // expense_fils: أجور يتحملها المحل (null في تسويات قديمة = fee_fils)
+    await _addColumns(db, 'delivery_settlements', const {'fee_tx_uuid': 'TEXT', 'expense_fils': 'INTEGER'});
+    // 📒 نقل دين فاتورة «الوسيط» المسلَّمة من الزبون إلى حساب الشركة: سطر لكل طلب، بمعرّفي
+    //    معاملتيه محجوزين قبل التسجيل (الإعادة لا تكرر).
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS delivery_transfers (
+        order_id INTEGER PRIMARY KEY,
+        settlement_id INTEGER NOT NULL,
+        customer_id INTEGER NOT NULL,
+        amount_fils INTEGER NOT NULL,
+        out_uuid TEXT,
+        in_uuid TEXT,
+        created_at TEXT NOT NULL
+      )''');
+    // 🔗 الربط مع الوسيط (أعمدة تُضاف لقواعد قديمة؛ القيم الفارغة = طلب يدوي)
+    await _addColumns(db, 'delivery_companies', const {'provider': 'TEXT'});
+    await _addColumns(db, 'delivery_orders', const {
+      'ext_ref': 'TEXT',
+      'ext_qr': 'TEXT',
+      'ext_state': 'TEXT',
+      'ext_status': 'TEXT',
+      'ext_note': 'TEXT',
+      'phone2': 'TEXT',
+      'city_id': 'TEXT',
+      'city_name': 'TEXT',
+      'region_id': 'TEXT',
+      'region_name': 'TEXT',
+      'goods': 'TEXT',
+      'items': 'INTEGER',
+      'package_size': 'TEXT',
+      'fee_payer': 'TEXT',
+      'ext_paid': 'INTEGER',
+      'ext_invoice': 'TEXT',
+      'synced_at': 'TEXT',
+      'return_stock': 'TEXT',
+      'inv_customer_id': 'INTEGER',
+      'due_fils': 'INTEGER',
+    });
+    await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS ux_delivery_orders_ref ON delivery_orders (ext_ref) WHERE ext_ref IS NOT NULL');
+    await db.execute('CREATE INDEX IF NOT EXISTS ix_delivery_orders_invoice ON delivery_orders (invoice_id)');
+  }
+
+  static Future<void> _addColumns(DatabaseExecutor db, String table, Map<String, String> cols) async {
+    final have = {for (final c in await db.rawQuery('PRAGMA table_info($table)')) c['name']};
+    for (final e in cols.entries) {
+      if (!have.contains(e.key)) await db.execute('ALTER TABLE $table ADD COLUMN ${e.key} ${e.value}');
     }
   }
 
@@ -95,7 +138,103 @@ class DeliveryStore {
     return c.id!;
   }
 
+  /// 🔗 شركة «الوسيط» (تُنشأ أول مرة). واحدة فقط مهما استُدعيت.
+  Future<DeliveryCompany> waseetCompany() async {
+    final db = await _db();
+    return db.transaction((txn) async {
+      final r = await txn.query('delivery_companies', where: 'provider = ?', whereArgs: [DeliveryExt.waseet], orderBy: 'id', limit: 1);
+      if (r.isNotEmpty) return DeliveryCompany.fromMap(r.first);
+      final c = DeliveryCompany(name: 'الوسيط', provider: DeliveryExt.waseet, notes: 'مربوطة عبر خادم الناصر');
+      final id = await txn.insert('delivery_companies', c.toMap());
+      return DeliveryCompany.fromMap({...c.toMap(), 'id': id});
+    });
+  }
+
   // ───────────── الطلبات ─────────────
+
+  /// طلب التوصيل المرتبط بفاتورة (الأحدث غير الملغى)، أو null.
+  Future<DeliveryOrder?> orderOfInvoice(int invoiceId) async {
+    final db = await _db();
+    final r = await db.query('delivery_orders',
+        where: "invoice_id = ? AND status != 'cancelled'", whereArgs: [invoiceId], orderBy: 'id DESC', limit: 1);
+    return r.isEmpty ? null : DeliveryOrder.fromMap(r.first);
+  }
+
+  Future<DeliveryOrder?> orderById(int id) async {
+    final db = await _db();
+    final r = await db.query('delivery_orders', where: 'id = ?', whereArgs: [id], limit: 1);
+    return r.isEmpty ? null : DeliveryOrder.fromMap(r.first);
+  }
+
+  Future<DeliveryOrder?> orderByRef(String ref) async {
+    final db = await _db();
+    final r = await db.query('delivery_orders', where: 'ext_ref = ?', whereArgs: [ref], limit: 1);
+    return r.isEmpty ? null : DeliveryOrder.fromMap(r.first);
+  }
+
+  /// يحجز مفتاح إرسال للطلب مرة واحدة (يبقى هو نفسه لكل إعادة).
+  Future<String> sendRef(int orderId, String Function() fresh) async {
+    final db = await _db();
+    return db.transaction((txn) async {
+      final r = await txn.query('delivery_orders', columns: ['ext_ref'], where: 'id = ?', whereArgs: [orderId]);
+      if (r.isEmpty) throw ErpException('الطلب غير موجود');
+      final cur = r.first['ext_ref'] as String?;
+      if (cur != null && cur.isNotEmpty) return cur;
+      final ref = fresh();
+      await txn.update('delivery_orders', {'ext_ref': ref, 'ext_state': ExtState.sending.name}, where: 'id = ?', whereArgs: [orderId]);
+      return ref;
+    });
+  }
+
+  /// يترك مفتاح إرسال «غير مؤكد» بعد أن تحقق المستخدم أنه لم يصل للوسيط.
+  Future<void> dropRef(int orderId) async {
+    final db = await _db();
+    await db.update('delivery_orders', {'ext_ref': null, 'ext_state': null}, where: 'id = ? AND ext_qr IS NULL', whereArgs: [orderId]);
+  }
+
+  /// 🔄 حالة من الخادم (بمفتاح الإرسال): تُحدَّث بيانات الشركة دائماً، والحالة والأجرة
+  /// المحليتان فقط لطلب غير مُسوّى (أرقام تسوية دُفعت لا تتغيّر). يعيد الطلب بعد التحديث أو null.
+  Future<DeliveryOrder?> applyRemote({
+    required String ref,
+    required ExtState state,
+    String? qrId,
+    String statusText = '',
+    String driverNote = '',
+    int? feeFils,
+    int? codFils,
+    bool paidByDriver = false,
+    String? extInvoiceId,
+  }) async {
+    final db = await _db();
+    return db.transaction((txn) async {
+      final r = await txn.query('delivery_orders', where: 'ext_ref = ?', whereArgs: [ref], limit: 1);
+      if (r.isEmpty) return null;
+      final o = DeliveryOrder.fromMap(r.first);
+      final ext = (o.ext ?? DeliveryExt.none).copyWith(
+        qrId: qrId,
+        state: state,
+        statusText: statusText,
+        driverNote: driverNote == 'لا يوجد' ? '' : driverNote,
+        paidByDriver: paidByDriver,
+        extInvoiceId: extInvoiceId,
+        syncedAt: DateTime.now(),
+      );
+      final row = <String, Object?>{...ext.toMap()};
+      if (!o.settled) {
+        row['status'] = state.local.name;
+        if (feeFils != null && feeFils >= 0) row['fee_fils'] = feeFils;
+        if (codFils != null && codFils >= 0) row['cod_fils'] = codFils;
+      }
+      if (row['status'] != o.status.name || o.ext?.state != state) row['updated_at'] = DateTime.now().toIso8601String();
+      await txn.update('delivery_orders', row, where: 'id = ?', whereArgs: [o.id]);
+      return DeliveryOrder.fromMap({...r.first, ...row});
+    });
+  }
+
+  Future<void> setReturnStock(int orderId, ReturnStock v) async {
+    final db = await _db();
+    await db.update('delivery_orders', {'return_stock': v.name}, where: 'id = ?', whereArgs: [orderId]);
+  }
 
   Future<List<DeliveryOrder>> orders({int? companyId, DeliveryStatus? status, bool unsettledOnly = false, int limit = 1000}) async {
     final db = await _db();
@@ -149,18 +288,27 @@ class DeliveryStore {
 
   /// يسوّي طلبات الشركة غير المُسوّاة (سُلّم/راجع) في معاملة واحدة، ويعيد رقم التسوية
   /// والأرقام المحسوبة من قاعدة البيانات لحظة التسوية (لا من الشاشة).
-  Future<({int id, DeliveryBalance balance})> settle(int companyId, {String note = ''}) async {
+  /// [orderIds] لتسوية طلبات بعينها (فاتورة الوسيط)؛ null = كل ما ينتظر.
+  Future<({int id, DeliveryBalance balance})> settle(int companyId, {String note = '', List<int>? orderIds}) async {
+    if (orderIds != null && orderIds.isEmpty) throw ErpException('لا طلبات للتسوية');
     final db = await _db();
     return db.transaction((txn) async {
+      final only = orderIds == null ? '' : ' AND id IN (${List.filled(orderIds.length, '?').join(',')})';
       final rows = await txn.query('delivery_orders',
-          where: "company_id = ? AND settlement_id IS NULL AND status IN ('delivered', 'returned')", whereArgs: [companyId]);
+          where: "company_id = ? AND settlement_id IS NULL AND status IN ('delivered', 'returned')$only",
+          whereArgs: [companyId, ...?orderIds]);
       final b = DeliveryBalance.of(rows.map(DeliveryOrder.fromMap));
       if (b.orders.isEmpty) throw ErpException('لا طلبات مسلّمة أو راجعة تنتظر التسوية');
+      if (orderIds != null && b.orders.length != orderIds.length) {
+        throw ErpException('بعض طلبات الفاتورة غير مسلّمة أو مُسوّاة من قبل — حدّث من الوسيط ثم أعد المحاولة');
+      }
+      final now = DateTime.now().toIso8601String();
       final id = await txn.insert('delivery_settlements', {
         'company_id': companyId,
-        'settled_at': DateTime.now().toIso8601String(),
+        'settled_at': now,
         'cod_fils': b.codFils,
         'fee_fils': b.feeFils,
+        'expense_fils': b.expenseFils,
         'net_fils': b.netFils,
         'orders_count': b.orders.length,
         'note': note.trim(),
@@ -171,6 +319,19 @@ class DeliveryStore {
           'UPDATE delivery_orders SET settlement_id = ? WHERE settlement_id IS NULL AND id IN (${List.filled(ids.length, '?').join(',')})',
           [id, ...ids]);
       if (n != ids.length) throw ErpException('تغيّرت الطلبات أثناء التسوية — أعد المحاولة');
+      for (final o in b.orders) {
+        if (o.transferFils <= 0) continue;
+        await txn.insert(
+            'delivery_transfers',
+            {
+              'order_id': o.id,
+              'settlement_id': id,
+              'customer_id': o.ext!.customerId,
+              'amount_fils': o.transferFils,
+              'created_at': now,
+            },
+            conflictAlgorithm: ConflictAlgorithm.abort);
+      }
       return (id: id, balance: b);
     });
   }
@@ -179,8 +340,8 @@ class DeliveryStore {
   Future<List<({int id, int feeFils, DateTime settledAt})>> unpostedFees(int companyId) async {
     final db = await _db();
     final rows = await db.rawQuery('''
-      SELECT s.id, s.fee_fils, s.settled_at FROM delivery_settlements s
-      WHERE s.company_id = ? AND s.fee_fils > 0
+      SELECT s.id, COALESCE(s.expense_fils, s.fee_fils) AS fee_fils, s.settled_at FROM delivery_settlements s
+      WHERE s.company_id = ? AND COALESCE(s.expense_fils, s.fee_fils) <> 0
         AND (s.fee_tx_uuid IS NULL OR NOT EXISTS (
           SELECT 1 FROM transactions t WHERE t.transaction_uuid = s.fee_tx_uuid AND COALESCE(t.is_deleted, 0) = 0))
       ORDER BY s.id''', [companyId]);
@@ -195,22 +356,57 @@ class DeliveryStore {
   }
 
   /// يحجز (أو يعيد) معرّف معاملة أجور التسوية — قبل تسجيلها.
-  Future<String> feeTxUuid(int settlementId, String Function() fresh) async {
+  Future<String> feeTxUuid(int settlementId, String Function() fresh) =>
+      _reserveUuid('delivery_settlements', 'id', settlementId, 'fee_tx_uuid', fresh);
+
+  /// يحجز (أو يعيد) معرّف إحدى معاملتي نقل الدين: [leg] = 'out_uuid' (الزبون) أو 'in_uuid' (الشركة).
+  Future<String> transferUuid(int orderId, String leg, String Function() fresh) {
+    if (leg != 'out_uuid' && leg != 'in_uuid') throw ArgumentError.value(leg, 'leg');
+    return _reserveUuid('delivery_transfers', 'order_id', orderId, leg, fresh);
+  }
+
+  /// المعرّف المحجوز إن وُجد؛ وإن كانت معاملته حُذفت يُحجز غيره (المحذوفة لا تُعاد بمعرّفها).
+  Future<String> _reserveUuid(String table, String key, int id, String col, String Function() fresh) async {
     final db = await _db();
     return db.transaction((txn) async {
-      final r = await txn.query('delivery_settlements', columns: ['fee_tx_uuid'], where: 'id = ?', whereArgs: [settlementId]);
-      if (r.isEmpty) throw ErpException('التسوية غير موجودة');
-      final cur = r.first['fee_tx_uuid'] as String?;
+      final r = await txn.query(table, columns: [col], where: '$key = ?', whereArgs: [id]);
+      if (r.isEmpty) throw ErpException('السجل غير موجود');
+      final cur = r.first[col] as String?;
       if (cur != null && cur.isNotEmpty) {
-        // معاملة بالمعرّف نفسه حُذفت ⇒ معرّف جديد (المحذوفة لا تُعاد)
         final del = await txn.query('transactions',
             columns: ['id'], where: 'transaction_uuid = ? AND COALESCE(is_deleted, 0) = 1', whereArgs: [cur], limit: 1);
         if (del.isEmpty) return cur;
       }
       final u = fresh();
-      await txn.update('delivery_settlements', {'fee_tx_uuid': u}, where: 'id = ?', whereArgs: [settlementId]);
+      await txn.update(table, {col: u}, where: '$key = ?', whereArgs: [id]);
       return u;
     });
+  }
+
+  /// نقل ديون لم تكتمل معاملتاه (لم يُسجَّل أحد طرفيه أو حُذف) لطلبات الشركة.
+  Future<List<({int orderId, int settlementId, int customerId, int amountFils, String invoiceNumber, DateTime at})>>
+      pendingTransfers(int companyId) async {
+    final db = await _db();
+    const done = 'SELECT 1 FROM transactions t WHERE t.transaction_uuid = %s AND COALESCE(t.is_deleted, 0) = 0';
+    final rows = await db.rawQuery('''
+      SELECT x.order_id, x.settlement_id, x.customer_id, x.amount_fils, x.created_at, o.invoice_number
+      FROM delivery_transfers x JOIN delivery_orders o ON o.id = x.order_id
+      WHERE o.company_id = ? AND (
+        x.out_uuid IS NULL OR x.in_uuid IS NULL
+        OR NOT EXISTS (${done.replaceFirst('%s', 'x.out_uuid')})
+        OR NOT EXISTS (${done.replaceFirst('%s', 'x.in_uuid')}))
+      ORDER BY x.order_id''', [companyId]);
+    return [
+      for (final r in rows)
+        (
+          orderId: (r['order_id'] as num).toInt(),
+          settlementId: (r['settlement_id'] as num).toInt(),
+          customerId: (r['customer_id'] as num).toInt(),
+          amountFils: (r['amount_fils'] as num).toInt(),
+          invoiceNumber: '${r['invoice_number'] ?? ''}',
+          at: DateTime.tryParse('${r['created_at']}') ?? DateTime.now(),
+        )
+    ];
   }
 
   Future<List<Map<String, Object?>>> settlements(int companyId) async {

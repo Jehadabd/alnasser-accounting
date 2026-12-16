@@ -14,7 +14,7 @@ void main() {
   setUp(() async {
     db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath,
         options: OpenDatabaseOptions(singleInstance: false));
-    await db.execute('CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, sync_uuid TEXT)');
+    await db.execute('CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, sync_uuid TEXT, is_deleted INTEGER DEFAULT 0)');
     await db.execute('CREATE TABLE sales_returns (id INTEGER PRIMARY KEY, return_no INTEGER, return_date TEXT, '
         'original_invoice_id INTEGER, refund_mode TEXT, total REAL, cash_amount REAL, notes TEXT, status TEXT)');
     await db.execute('CREATE TABLE sales_return_items (id INTEGER PRIMARY KEY, return_id INTEGER, product_id INTEGER, '

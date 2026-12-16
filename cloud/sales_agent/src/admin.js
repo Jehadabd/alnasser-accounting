@@ -30,6 +30,7 @@ import { paymentCycles, priceCycles, sumSpend } from './ledger.js';
 import { gsSubscribe, validAppId } from './channels/gupshup.js';
 import { OWNER_SHOP, linkUrl, makeNotifier } from './channels/telegram.js';
 import { handleGuideAdmin } from './guide.js';
+import { tokenReport } from './usage_report.js';
 
 
 /** أطول عمر مقبول لتذكرة الأدمن (سيرفر التراخيص يعطي 12 ساعة). */
@@ -119,6 +120,9 @@ export async function handleAdmin(request, url, deps) {
 
     case 'GET /overview':
       return json(await overview(store, env, url));
+
+    case 'GET /tokens':
+      return json(await tokens(store, url));
 
     case 'GET /whatsapp/requests':
       return json({ requests: await store.listWaRequests({ status: url.searchParams.get('status') || undefined }) });
@@ -296,6 +300,19 @@ export async function overview(store, env, url) {
     waRequests: (await store.listWaRequests({ status: 'new' })).length,
     shops: rows.sort((a, b) => (b.revenue - a.revenue) || (b.costIqd - a.costIqd)),
   };
+}
+
+/**
+ * 📏 قياس التوكنز لشهر (لكل المحلات، حتى بمفاتيحها الخاصة): الإدخال، الكاش، الإخراج،
+ * الاستدعاءات في كل رد، ولكل بند ونموذج ومحل. ?shop= لمحل واحد.
+ */
+export async function tokens(store, url) {
+  const { month, from, to } = monthRange(url.searchParams.get('month'));
+  const shopId = url.searchParams.get('shop') || null;
+  if (shopId && shopId.length > 80) throw new HttpError(400, 'معرّف محل غير صالح');
+  const data = await store.llmUsageBetween(from, to, shopId);
+  const names = new Map((await store.allShops()).map((sh) => [sh.id, sh.name ?? '']));
+  return { month, from, to, ...tokenReport(data, names) };
 }
 
 /** تفاصيل حساب واحد لشهر: الباقة والمتبقي من كل بند، المصروف لكل بند بالتوكنات والمال، يوماً بيوم، والربح. */
